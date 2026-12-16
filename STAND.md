@@ -30,11 +30,15 @@
 - Fenster: Größe an Rändern/Ecken ziehen (oder Super + rechte Maustaste), an Bildschirmränder
   andocken (Ziehen an den Rand, Super+Pfeile, Doppelklick auf Titelzeile maximiert),
   4 Arbeitsflächen (Super+1–4, mit Umschalt Fenster verschieben, Punkte in der Leiste)
+- Fremde Wayland-Apps: xkb-Belegung, Popup-Menüs, Unterflächen, Zwischenablage,
+  xdg-decoration (GTK zeichnet selbst, foot/eigene Apps bekommen die LucentOS-Titelzeile);
+  in CI geprüft mit foot, gtk4-demo und gtk4-widget-factory (`lucent-shell --headless`)
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Apps-Grundlagen: mehr Wayland-Protokolle, D-Bus, Sound (PipeWire), Arch-Container
+1. Apps-Grundlagen: D-Bus, Sound (PipeWire), Arch-Container; später GPU-Puffer (dmabuf),
+   Bildschirmskalierung, Texteingabe (IME)
 2. WLAN (Kernel-Treiber + eigener WPA-Client)
 3. Installer auf die Festplatte, Updates
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
