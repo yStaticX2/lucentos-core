@@ -61,7 +61,7 @@ kill $DEMO 2>/dev/null
 sleep 1
 
 echo "== gtk4-widget-factory"
-gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
+WAYLAND_DEBUG=1 gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
 WF=$!
 sleep 5
 cmd shot fremd-gtk4-widgets
@@ -83,8 +83,10 @@ echo "---- Compositor ----"
 cat "$OUT/shell.log"
 for f in foot gtk4-demo gtk4-widget-factory; do
   echo "---- $f ----"
-  tail -n 15 "$OUT/$f.log"
+  grep -v '^\[' "$OUT/$f.log" | tail -n 15
 done
+echo "---- Protokoll rund um den Klick (gtk4-widget-factory) ----"
+grep -n -E 'wl_pointer@[0-9]+\.(enter|button)|xdg_popup|get_popup|xdg_positioner|grab' "$OUT/gtk4-widget-factory.log" | head -40
 if [ $ok -ne 0 ]; then
   echo "FEHLER: Der Compositor ist abgestürzt." >&2
   exit 1
