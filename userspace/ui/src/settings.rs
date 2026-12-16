@@ -1,0 +1,113 @@
+//! Einstellungen: einfache Textdatei `~/.config/lucent/settings.conf`.
+//!
+//! ```text
+//! glass.mode = liquid
+//! appearance.accent = #0A84FF
+//! ```
+//!
+//! Bewusst kein JSON: Das Format ist mit wenigen Zeilen zu lesen und zu schreiben,
+//! und man kann es von Hand bearbeiten.
+
+use std::collections::BTreeMap;
+
+pub const DEFAULTS: &[(&str, &str)] = &[
+    ("appearance.scheme", "dark"),
+    ("appearance.accent", "#0A84FF"),
+    ("glass.mode", "liquid"),
+    ("glass.tint", "#5E5CE6"),
+    ("glass.intensity", "60"),
+    ("glass.blur", "30"),
+    ("glass.windows", "true"),
+    ("bar.position", "top"),
+    ("bar.height", "38"),
+    ("bar.margin", "8"),
+    ("bar.clock_date", "true"),
+    ("bar.seconds", "false"),
+    ("windows.layout", "float"),
+    ("windows.radius", "14"),
+    ("windows.gaps_in", "6"),
+    ("windows.gaps_out", "12"),
+    ("windows.shadows", "true"),
+    ("anim.enabled", "true"),
+    ("anim.speed", "1.0"),
+    ("input.keyboard", "de"),
+    ("input.pointer_speed", "0"),
+    ("input.natural_scroll", "false"),
+    ("input.left_handed", "false"),
+    ("input.repeat_delay", "300"),
+    ("input.repeat_rate", "30"),
+    ("power.dim_after", "5"),
+    ("power.screen_off_after", "10"),
+    ("notifications.dnd", "false"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    values: BTreeMap<String, String>,
+}
+
+impl Settings {
+    pub fn path() -> String {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into())));
+        format!("{base}/lucent/settings.conf")
+    }
+
+    pub fn defaults() -> Settings {
+        Settings { values: DEFAULTS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+    }
+
+    pub fn load() -> Settings {
+        Settings::load_from(&Settings::path())
+    }
+
+    pub fn load_from(path: &str) -> Settings {
+        let mut s = Settings::defaults();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            s.merge_text(&text);
+        }
+        s
+    }
+
+    pub fn merge_text(&mut self, text: &str) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                self.values.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Settings::path();
+        if let Some(dir) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut out = String::from("# LucentOS Einstellungen – wird von „Einstellungen“ geschrieben, darf aber von Hand bearbeitet werden.\n");
+        for (k, v) in &self.values {
+            out.push_str(&format!("{k} = {v}\n"));
+        }
+        // Erst in eine Hilfsdatei schreiben und dann umbenennen: Die Shell liest nie eine halbe Datei.
+        let tmp = format!("{path}.tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn get(&self, key: &str) -> &str {
+        self.values.get(key).map(|s| s.as_str()).unwrap_or("")
+    }
+    pub fn set(&mut self, key: &str, value: &str) {
+        self.values.insert(key.to_string(), value.to_string());
+    }
+    pub fn bool(&self, key: &str) -> bool {
+        matches!(self.get(key), "true" | "1" | "yes" | "an")
+    }
+    pub fn num(&self, key: &str, default: f32) -> f32 {
+        self.get(key).parse().unwrap_or(default)
+    }
+}

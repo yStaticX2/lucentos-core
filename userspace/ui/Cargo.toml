@@ -1,0 +1,7 @@
+[package]
+name = "lucent-ui"
+version.workspace = true
+edition.workspace = true
+description = "Eigenes UI-Toolkit von LucentOS Core: Zeichnen, Glas, Schrift, Symbole, Animation"
+
+[dependencies]

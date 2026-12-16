@@ -1,0 +1,7 @@
+[package]
+name = "lucent-init"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lsys = { path = "../sys" }

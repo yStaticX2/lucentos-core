@@ -1,0 +1,8 @@
+[package]
+name = "lucent-wayland"
+version.workspace = true
+edition.workspace = true
+description = "Eigene Wayland-Implementierung (Übertragung, Protokollkonstanten, Client) für LucentOS Core"
+
+[dependencies]
+lsys = { path = "../sys" }

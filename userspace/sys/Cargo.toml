@@ -1,0 +1,5 @@
+[package]
+name = "lsys"
+version.workspace = true
+edition.workspace = true
+description = "Eigene, dünne Linux-Systemaufrufe für LucentOS Core (x86_64, ohne libc-Crate)"

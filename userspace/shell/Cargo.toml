@@ -1,0 +1,9 @@
+[package]
+name = "lucent-shell"
+version.workspace = true
+edition.workspace = true
+description = "Compositor und Desktop von LucentOS Core"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }

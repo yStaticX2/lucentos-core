@@ -1,0 +1,1155 @@
+//! Der Desktop: Hintergrund, Fenster, Pill-Leiste, Suche („Spotlight“) und Systemmenü.
+//!
+//! Plattformunabhängig: Diese Datei kennt weder DRM noch evdev. Sie bekommt Eingaben,
+//! meldet geänderte Bereiche (Damage) und zeichnet auf eine beliebige Zeichenfläche.
+
+use crate::apps::{self, App};
+use crate::calc;
+use lucent_ui::anim::{self, Anim};
+use lucent_ui::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
+use lucent_ui::font::Fonts;
+use lucent_ui::glass;
+use lucent_ui::icons::{AppIcon, Icon, IconCache};
+use lucent_ui::keymap::{self, Key, Layout, Mods};
+use lucent_ui::settings::Settings;
+use lucent_ui::theme::Palette;
+use lucent_ui::time::{DateTime, Zone};
+
+pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Launch(String),
+    PowerOff,
+    Reboot,
+    Lock,
+    Close(u32),
+    /// Taste an das fokussierte Fenster weiterreichen
+    KeyToClient(u32, u16, bool),
+    /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
+    PointerToClient(u32, f32, f32),
+    ButtonToClient(u32, u16, bool),
+    ScrollToClient(u32, f32, f32),
+    Focus(Option<u32>),
+}
+
+pub struct Window {
+    pub id: u32,
+    pub title: String,
+    pub app_id: String,
+    /// Gesamtes Fenster inkl. Titelzeile
+    pub frame: Rect,
+    pub content: Option<Image>,
+    pub open: Anim,
+    pub closing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BarKind {
+    Logo,
+    Sep,
+    App(usize),
+    Wifi,
+    Volume,
+    Clock,
+}
+
+struct BarItem {
+    kind: BarKind,
+    rect: Rect,
+}
+
+#[derive(Clone)]
+struct Hit {
+    title: String,
+    sub: &'static str,
+    icon: HitIcon,
+    action: Option<Action>,
+}
+
+#[derive(Clone, Copy)]
+enum HitIcon {
+    App(AppIcon),
+    Sym(Icon),
+    Calc,
+}
+
+struct MenuEntry {
+    label: &'static str,
+    icon: Option<Icon>,
+    action: Option<Action>, // None = Trennlinie
+}
+
+enum Overlay {
+    None,
+    Search { query: String, sel: usize, hits: Vec<Hit>, all: bool },
+    Menu { hover: Option<usize> },
+}
+
+pub struct Desktop {
+    pub w: i32,
+    pub h: i32,
+    pub s: f32,
+    pub settings: Settings,
+    pal: Palette,
+    fonts: Fonts,
+    icons: IconCache,
+    wallpaper: Image,
+    zone: Zone,
+    pub apps: Vec<App>,
+    pub windows: Vec<Window>,
+    pub pointer: (f32, f32),
+    pub sw_cursor: bool,
+    cursor_img: Option<Image>,
+    bar_hover: Option<usize>,
+    close_hover: Option<u32>,
+    overlay: Overlay,
+    ov_anim: Anim,
+    ov_closing: bool,
+    ov_last: Rect,
+    drag: Option<(u32, f32, f32)>,
+    pub mods: Mods,
+    layout: Layout,
+    super_alone: bool,
+    damage: Rect,
+    pub actions: Vec<Action>,
+    clock_text: String,
+    net_up: bool,
+    next_id: u32,
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl Desktop {
+    pub fn new(w: i32, h: i32, font_dir: &str) -> Desktop {
+        let settings = Settings::load();
+        // Bedienelemente skalieren mit der Bildschirmhöhe (1080p = 1,0; 1440p = 1,25; 4K = 2,0).
+        let s = ((h as f32 / 1080.0) * 4.0).round() / 4.0;
+        let s = s.clamp(1.0, 2.0);
+        let mut d = Desktop {
+            w,
+            h,
+            s,
+            pal: Palette::from_settings(&settings),
+            layout: Layout::parse(settings.get("input.keyboard")),
+            settings,
+            fonts: Fonts::load(font_dir),
+            icons: IconCache::new(),
+            wallpaper: glass::aurora(w, h),
+            zone: Zone::load(),
+            apps: apps::load(),
+            windows: Vec::new(),
+            pointer: (w as f32 / 2.0, h as f32 / 2.0),
+            sw_cursor: false,
+            cursor_img: None,
+            bar_hover: None,
+            close_hover: None,
+            overlay: Overlay::None,
+            ov_anim: Anim::fixed(0.0),
+            ov_closing: false,
+            ov_last: Rect::default(),
+            drag: None,
+            mods: Mods::default(),
+            super_alone: false,
+            damage: Rect::new(0, 0, w, h),
+            actions: Vec::new(),
+            clock_text: String::new(),
+            net_up: false,
+            next_id: 1,
+        };
+        d.refresh_status();
+        d
+    }
+
+    pub fn use_software_cursor(&mut self, img: Vec<u32>) {
+        self.sw_cursor = true;
+        self.cursor_img = Some(Image { w: 64, h: 64, px: img });
+    }
+
+    fn px(&self, v: f32) -> i32 {
+        (v * self.s).round() as i32
+    }
+
+    pub fn damage_all(&mut self) {
+        self.damage = Rect::new(0, 0, self.w, self.h);
+    }
+    fn add_damage(&mut self, r: Rect) {
+        self.damage = self.damage.union(&r.intersect(&Rect::new(0, 0, self.w, self.h)));
+    }
+    pub fn take_damage(&mut self) -> Rect {
+        std::mem::take(&mut self.damage)
+    }
+    pub fn has_damage(&self) -> bool {
+        !self.damage.is_empty()
+    }
+
+    /// Einstellungen neu laden (Datei wurde geändert).
+    pub fn reload_settings(&mut self) {
+        self.settings = Settings::load();
+        self.pal = Palette::from_settings(&self.settings);
+        self.layout = Layout::parse(self.settings.get("input.keyboard"));
+        self.damage_all();
+    }
+
+    /// Uhrzeit und Netzwerkstatus aktualisieren. Gibt die Sekunden bis zur nächsten Minute zurück.
+    pub fn refresh_status(&mut self) -> u64 {
+        let t = now_unix();
+        let local = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
+        let text = if self.settings.bool("bar.clock_date") {
+            format!("{}  {}", local.date_de(), local.time_hm())
+        } else {
+            local.time_hm()
+        };
+        let net = net_is_up();
+        if text != self.clock_text || net != self.net_up {
+            self.clock_text = text;
+            self.net_up = net;
+            let b = self.bar_rect();
+            self.add_damage(b.inset(-self.px(30.0)));
+        }
+        60 - local.second as u64
+    }
+
+    // ------------------------------------------------------------------ Leiste
+
+    fn bar_rect(&self) -> Rect {
+        let items = self.bar_items();
+        let l = items.first().map(|i| i.rect.x).unwrap_or(0) - self.px(6.0);
+        let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + self.px(6.0);
+        let h = self.px(self.settings.num("bar.height", 38.0));
+        let m = self.px(self.settings.num("bar.margin", 8.0));
+        let y = if self.settings.get("bar.position") == "bottom" { self.h - m - h } else { m };
+        Rect::new(l, y, r - l, h)
+    }
+
+    /// Apps in der Leiste: angeheftete und geöffnete.
+    fn bar_apps(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.apps.len()).filter(|&i| self.apps[i].pinned).collect();
+        for w in &self.windows {
+            if let Some(i) = self.apps.iter().position(|a| a.id == w.app_id) {
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }
+        }
+        v
+    }
+
+    fn bar_items(&self) -> Vec<BarItem> {
+        let s = self.s;
+        let bh = self.px(self.settings.num("bar.height", 38.0));
+        let ih = self.px(30.0);
+        let m = self.px(self.settings.num("bar.margin", 8.0));
+        let top = if self.settings.get("bar.position") == "bottom" { self.h - m - bh } else { m };
+        let iy = top + (bh - ih) / 2;
+        let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * s)).unwrap_or(80.0) as i32 + self.px(20.0);
+
+        let mut kinds = vec![(BarKind::Logo, self.px(40.0)), (BarKind::Sep, self.px(13.0))];
+        for i in self.bar_apps() {
+            kinds.push((BarKind::App(i), self.px(34.0)));
+        }
+        kinds.push((BarKind::Sep, self.px(13.0)));
+        kinds.push((BarKind::Wifi, self.px(37.0)));
+        kinds.push((BarKind::Volume, self.px(37.0)));
+        kinds.push((BarKind::Sep, self.px(13.0)));
+        kinds.push((BarKind::Clock, clock_w));
+
+        let gap = self.px(2.0);
+        let total: i32 = kinds.iter().map(|k| k.1).sum::<i32>() + gap * (kinds.len() as i32 - 1);
+        let mut x = (self.w - total) / 2;
+        kinds
+            .into_iter()
+            .map(|(kind, w)| {
+                let r = Rect::new(x, iy, w, ih);
+                x += w + gap;
+                BarItem { kind, rect: r }
+            })
+            .collect()
+    }
+
+    fn draw_bar(&mut self, cv: &mut Canvas) {
+        let bar = self.bar_rect();
+        if !bar.overlaps(&cv.clip()) {
+            return;
+        }
+        let s = self.s;
+        glass::panel(cv, bar, bar.h as f32 / 2.0, &self.pal, false);
+        let items = self.bar_items();
+        let focused_app = self.windows.last().map(|w| w.app_id.clone());
+        for (i, it) in items.iter().enumerate() {
+            let r = it.rect;
+            let hovered = self.bar_hover == Some(i) && it.kind != BarKind::Sep;
+            let active = matches!(it.kind, BarKind::App(a) if Some(&self.apps[a].id) == focused_app.as_ref());
+            if active {
+                cv.fill_rrect(r, r.h as f32 / 2.0, &Paint::Solid(self.pal.active_bg), false);
+            } else if hovered {
+                cv.fill_rrect(r, r.h as f32 / 2.0, &Paint::Solid(self.pal.hover), false);
+            }
+            let cy = r.y + r.h / 2;
+            match it.kind {
+                BarKind::Logo => {
+                    let sz = self.px(19.0);
+                    self.icons.draw(cv, Icon::Logo, r.x + self.px(9.0), cy - sz / 2, sz, self.pal.accent);
+                }
+                BarKind::Sep => {
+                    let lh = self.px(16.0);
+                    cv.fill_rect(Rect::new(r.x + r.w / 2, cy - lh / 2, 1.max(self.px(1.0)), lh), self.pal.fg.with_alpha(0.16));
+                }
+                BarKind::App(a) => {
+                    let sz = self.px(20.0);
+                    AppIcon::for_app(&self.apps[a].icon).draw(cv, r.x + (r.w - sz) / 2, cy - sz / 2, sz);
+                    // Punkt unter geöffneten Apps
+                    if self.windows.iter().any(|w| w.app_id == self.apps[a].id) && !active {
+                        cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.px(2.0)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
+                    }
+                }
+                BarKind::Wifi => {
+                    let sz = self.px(17.0);
+                    let c = if self.net_up { self.pal.text } else { self.pal.text.mul_alpha(0.55) };
+                    let icon = if self.net_up { Icon::Wifi } else { Icon::WifiOff };
+                    self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, c);
+                }
+                BarKind::Volume => {
+                    let sz = self.px(17.0);
+                    self.icons.draw(cv, Icon::Volume, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
+                }
+                BarKind::Clock => {
+                    if let Some(f) = self.fonts.bold() {
+                        let size = 13.0 * s;
+                        let base = cy as f32 + (f.ascent(size) + f.descent(size)) / 2.0;
+                        f.draw(cv, (r.x + self.px(10.0)) as f32, base, &self.clock_text.clone(), size, self.pal.text);
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Suche & Menü
+
+    fn search_rect(&self) -> Rect {
+        let w = self.px(640.0).min(self.w - self.px(40.0));
+        let x = (self.w - w) / 2;
+        let y = (self.h as f32 * 0.18) as i32;
+        let n = match &self.overlay {
+            Overlay::Search { hits, .. } => hits.len().min(8) as i32,
+            _ => 0,
+        };
+        let mut h = self.px(14.0) * 2 + self.px(46.0);
+        if n > 0 {
+            h += self.px(10.0) + n * self.px(40.0);
+        }
+        Rect::new(x, y, w, h)
+    }
+
+    fn menu_entries(&self) -> Vec<MenuEntry> {
+        let e = |label, icon, action| MenuEntry { label, icon, action };
+        vec![
+            e("Einstellungen …", None, Some(Action::Launch("/bin/lucent-settings".into()))),
+            e("Terminal", None, Some(Action::Launch("/bin/lucent-term".into()))),
+            e("", None, None),
+            e("Sperren", Some(Icon::Lock), Some(Action::Lock)),
+            e("Neu starten …", Some(Icon::Restart), Some(Action::Reboot)),
+            e("Ausschalten …", Some(Icon::Power), Some(Action::PowerOff)),
+        ]
+    }
+
+    fn menu_rect(&self) -> Rect {
+        let bar = self.bar_rect();
+        let entries = self.menu_entries();
+        let h: i32 = entries.iter().map(|e| if e.action.is_some() { self.px(34.0) } else { self.px(9.0) }).sum::<i32>() + self.px(6.0) * 2;
+        let w = self.px(250.0);
+        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
+        Rect::new(bar.x, y, w, h)
+    }
+
+    fn overlay_rect(&self) -> Rect {
+        match self.overlay {
+            Overlay::None => Rect::default(),
+            Overlay::Search { .. } => self.search_rect(),
+            Overlay::Menu { .. } => self.menu_rect(),
+        }
+    }
+
+    fn overlay_damage(&mut self) {
+        let pad = self.px(40.0);
+        let r = self.overlay_rect().inset(-pad);
+        let last = self.ov_last;
+        self.add_damage(r.union(&last));
+        self.ov_last = r;
+    }
+
+    pub fn open_search(&mut self, now: u64) {
+        self.overlay = Overlay::Search { query: String::new(), sel: 0, hits: Vec::new(), all: false };
+        self.start_overlay(now);
+    }
+
+    fn open_menu(&mut self, now: u64) {
+        self.overlay = Overlay::Menu { hover: None };
+        self.start_overlay(now);
+    }
+
+    fn start_overlay(&mut self, now: u64) {
+        self.ov_closing = false;
+        self.ov_anim = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(380), curve: anim::SPRING };
+        self.overlay_damage();
+    }
+
+    pub fn close_overlay(&mut self, now: u64) {
+        if matches!(self.overlay, Overlay::None) || self.ov_closing {
+            return;
+        }
+        self.ov_closing = true;
+        self.ov_anim = Anim { from: self.ov_anim.value(now), to: 0.0, start_ms: now, dur_ms: self.anim_ms(180), curve: anim::EXIT };
+        self.overlay_damage();
+    }
+
+    fn anim_ms(&self, ms: u64) -> u64 {
+        if !self.settings.bool("anim.enabled") {
+            return 0;
+        }
+        (ms as f32 / self.settings.num("anim.speed", 1.0).clamp(0.25, 4.0)) as u64
+    }
+
+    fn update_hits(&mut self) {
+        let Overlay::Search { query, hits, sel, all } = &mut self.overlay else { return };
+        hits.clear();
+        *sel = 0;
+        let q = query.trim();
+        if q.is_empty() {
+            if *all {
+                for a in &self.apps {
+                    hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(AppIcon::for_app(&a.icon)), action: Some(Action::Launch(a.exec.clone())) });
+                }
+            }
+            return;
+        }
+        if let Some(v) = calc::eval(q) {
+            hits.push(Hit { title: format!("= {}", calc::format(v)), sub: "Rechner", icon: HitIcon::Calc, action: None });
+        }
+        let mut scored: Vec<(u32, &App)> = self.apps.iter().filter_map(|a| apps::score(a, q).map(|s| (s, a))).collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+        for (_, a) in scored {
+            hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(AppIcon::for_app(&a.icon)), action: Some(Action::Launch(a.exec.clone())) });
+        }
+        let ql = q.to_lowercase();
+        let sys: [(&str, &str, Icon, Action); 3] = [
+            ("Sperren", "sperren lock bildschirm", Icon::Lock, Action::Lock),
+            ("Neu starten", "neu starten neustart reboot restart", Icon::Restart, Action::Reboot),
+            ("Ausschalten", "ausschalten herunterfahren shutdown poweroff", Icon::Power, Action::PowerOff),
+        ];
+        for (t, kw, ic, act) in sys {
+            if t.to_lowercase().starts_with(&ql) || kw.split_whitespace().any(|w| w.starts_with(&ql)) {
+                hits.push(Hit { title: t.into(), sub: "System", icon: HitIcon::Sym(ic), action: Some(act) });
+            }
+        }
+        hits.truncate(8);
+    }
+
+    /// Inhalt der Suche ohne Glas (wird für die Animation skaliert gezeichnet).
+    fn draw_search_content(&mut self, cv: &mut Canvas, r: Rect, opacity: f32) {
+        let Overlay::Search { query, sel, hits, .. } = &self.overlay else { return };
+        let (query, sel, hits) = (query.clone(), *sel, hits.clone());
+        let s = self.s;
+        let p = self.px(14.0);
+        let field = Rect::new(r.x + p, r.y + p, r.w - 2 * p, self.px(46.0));
+        cv.fill_rrect(field, 12.0 * s, &Paint::Solid(self.pal.hover.mul_alpha(opacity)), true);
+        cv.stroke_rrect(field, 12.0 * s, 1.0, &Paint::Solid(self.pal.border.mul_alpha(opacity)), true);
+        let isz = self.px(18.0);
+        self.icons.draw(cv, Icon::Search, field.x + self.px(14.0), field.y + (field.h - isz) / 2, isz, self.pal.text_dim.mul_alpha(opacity));
+        if let Some(f) = self.fonts.ui() {
+            let size = 17.0 * s;
+            let base = field.y as f32 + field.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+            let tx = (field.x + self.px(44.0)) as f32;
+            let end = if query.is_empty() {
+                f.draw(cv, tx, base, "Suchen …", size, self.pal.text_dim.mul_alpha(opacity));
+                tx
+            } else {
+                f.draw(cv, tx, base, &query, size, self.pal.text.mul_alpha(opacity))
+            };
+            // Einfügemarke
+            cv.fill_rect(Rect::new(end as i32 + 1, (base - f.ascent(size)) as i32 + 1, self.px(2.0).max(1), (f.ascent(size) - f.descent(size)) as i32 - 2), self.pal.accent.mul_alpha(opacity));
+        }
+        let mut y = field.bottom() + self.px(10.0);
+        let rowh = self.px(40.0);
+        for (i, hit) in hits.iter().enumerate() {
+            let row = Rect::new(field.x, y, field.w, rowh);
+            let selected = i == sel;
+            if selected {
+                cv.fill_rrect(row, 10.0 * s, &Paint::Solid(self.pal.accent.with_alpha(0.85 * opacity)), true);
+            }
+            let isz = self.px(26.0);
+            let ix = row.x + self.px(10.0);
+            let iy = row.y + (rowh - isz) / 2;
+            match hit.icon {
+                HitIcon::App(a) => a.draw(cv, ix, iy, isz),
+                HitIcon::Sym(ic) => {
+                    cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(self.pal.fg.with_alpha(0.12 * opacity)), true);
+                    let ss = self.px(16.0);
+                    self.icons.draw(cv, ic, ix + (isz - ss) / 2, iy + (isz - ss) / 2, ss, self.pal.text.mul_alpha(opacity));
+                }
+                HitIcon::Calc => {
+                    cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(Color::rgb(0xFF, 0x9F, 0x0A).mul_alpha(opacity)), true);
+                    if let Some(f) = self.fonts.bold() {
+                        let fs = 15.0 * s;
+                        let w = f.measure("=", fs);
+                        f.draw(cv, ix as f32 + (isz as f32 - w) / 2.0, iy as f32 + isz as f32 / 2.0 + f.ascent(fs) * 0.36, "=", fs, Color::WHITE.mul_alpha(opacity));
+                    }
+                }
+            }
+            let fg = if selected { Color::WHITE } else { self.pal.text };
+            let dim = if selected { Color::WHITE.with_alpha(0.8) } else { self.pal.text_dim };
+            if let Some(f) = self.fonts.ui() {
+                let size = 14.0 * s;
+                let base = row.y as f32 + rowh as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+                let tw = row.w as f32 - self.px(120.0) as f32;
+                let t = f.ellipsize(&hit.title, size, tw);
+                f.draw(cv, (ix + isz + self.px(12.0)) as f32, base, &t, size, fg.mul_alpha(opacity));
+                let ss = 12.0 * s;
+                let sw = f.measure(hit.sub, ss);
+                f.draw(cv, row.right() as f32 - self.px(12.0) as f32 - sw, base, hit.sub, ss, dim.mul_alpha(opacity));
+            }
+            y += rowh;
+        }
+    }
+
+    fn draw_menu_content(&mut self, cv: &mut Canvas, r: Rect, opacity: f32) {
+        let hover = match self.overlay {
+            Overlay::Menu { hover } => hover,
+            _ => None,
+        };
+        let s = self.s;
+        let mut y = r.y + self.px(6.0);
+        for (i, e) in self.menu_entries().iter().enumerate() {
+            if e.action.is_none() {
+                cv.fill_rect(Rect::new(r.x + self.px(12.0), y + self.px(4.0), r.w - self.px(24.0), 1), self.pal.line.mul_alpha(opacity * 1.5));
+                y += self.px(9.0);
+                continue;
+            }
+            let row = Rect::new(r.x + self.px(6.0), y, r.w - self.px(12.0), self.px(34.0));
+            let hot = hover == Some(i);
+            if hot {
+                cv.fill_rrect(row, 8.0 * s, &Paint::Solid(self.pal.accent.with_alpha(0.85 * opacity)), true);
+            }
+            let fg = if hot { Color::WHITE } else { self.pal.text };
+            let mut tx = row.x + self.px(12.0);
+            if let Some(ic) = e.icon {
+                let sz = self.px(16.0);
+                self.icons.draw(cv, ic, tx, row.y + (row.h - sz) / 2, sz, fg.mul_alpha(opacity));
+            }
+            tx += self.px(26.0);
+            if let Some(f) = self.fonts.ui() {
+                let size = 14.0 * s;
+                let base = row.y as f32 + row.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+                f.draw(cv, tx as f32, base, e.label, size, fg.mul_alpha(opacity));
+            }
+            y += row.h;
+        }
+    }
+
+    fn menu_hit(&self, x: f32, y: f32) -> Option<usize> {
+        let r = self.menu_rect();
+        if !r.contains(x as i32, y as i32) {
+            return None;
+        }
+        let mut yy = r.y + self.px(6.0);
+        for (i, e) in self.menu_entries().iter().enumerate() {
+            let h = if e.action.is_some() { self.px(34.0) } else { self.px(9.0) };
+            if (y as i32) >= yy && (y as i32) < yy + h {
+                return if e.action.is_some() { Some(i) } else { None };
+            }
+            yy += h;
+        }
+        None
+    }
+
+    fn draw_overlay(&mut self, cv: &mut Canvas, now: u64) {
+        if matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        let t = self.ov_anim.value(now);
+        if self.ov_closing && !self.ov_anim.running(now) {
+            self.overlay = Overlay::None;
+            return;
+        }
+        let full = self.overlay_rect();
+        if !full.inset(-self.px(40.0)).overlaps(&cv.clip()) {
+            return;
+        }
+        // Auftauchen: von 86 % auf 100 % skalieren und einblenden.
+        let scale = 0.86 + 0.14 * t;
+        let opacity = (if self.ov_closing { t } else { t * 1.6 }).clamp(0.0, 1.0);
+        let sw = (full.w as f32 * scale) as i32;
+        let sh = (full.h as f32 * scale) as i32;
+        let r = Rect::new(full.x + (full.w - sw) / 2, full.y + (full.h - sh) / 2, sw, sh);
+        let radius = match self.overlay {
+            Overlay::Search { .. } => (self.settings.num("windows.radius", 14.0) + 8.0) * self.s,
+            _ => 14.0 * self.s,
+        };
+        let before = if opacity < 1.0 { Some(cv.snapshot(r)) } else { None };
+        glass::panel(cv, r, radius * scale, &self.pal, true);
+        if (scale - 1.0).abs() < 0.005 {
+            match self.overlay {
+                Overlay::Search { .. } => self.draw_search_content(cv, full, 1.0),
+                Overlay::Menu { .. } => self.draw_menu_content(cv, full, 1.0),
+                Overlay::None => {}
+            }
+        } else {
+            // Inhalt in ein eigenes Bild zeichnen und skaliert einblenden.
+            let mut img = Image::new(full.w, full.h);
+            {
+                let mut c = img.canvas();
+                let local = Rect::new(0, 0, full.w, full.h);
+                match self.overlay {
+                    Overlay::Search { .. } => self.draw_search_content(&mut c, local, 1.0),
+                    Overlay::Menu { .. } => self.draw_menu_content(&mut c, local, 1.0),
+                    Overlay::None => {}
+                }
+            }
+            cv.draw_image_scaled(&img, r, 1.0);
+        }
+        if let Some(b) = before {
+            fade_over(cv, &b, r, opacity);
+        }
+    }
+
+    // ------------------------------------------------------------------ Fenster
+
+    pub fn add_window(&mut self, title: &str, app_id: &str, w: i32, h: i32, now: u64) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let title_h = self.px(44.0);
+        let fw = w.min(self.w - self.px(40.0));
+        let fh = (h + title_h).min(self.h - self.px(80.0));
+        let n = self.windows.len() as i32;
+        let x = (self.w - fw) / 2 + n * self.px(28.0);
+        let y = (self.h - fh) / 2 + n * self.px(28.0) + self.px(20.0);
+        self.windows.push(Window {
+            id,
+            title: title.into(),
+            app_id: app_id.into(),
+            frame: Rect::new(x, y, fw, fh),
+            content: None,
+            open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
+            closing: false,
+        });
+        self.damage_window(id);
+        self.bar_changed();
+        id
+    }
+
+    pub fn body_rect(&self, w: &Window) -> Rect {
+        let th = self.px(44.0);
+        Rect::new(w.frame.x, w.frame.y + th, w.frame.w, w.frame.h - th)
+    }
+
+    pub fn set_content(&mut self, id: u32, img: Image) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.content = Some(img);
+        }
+        self.damage_window(id);
+    }
+
+    pub fn set_title(&mut self, id: u32, title: &str) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.title = title.into();
+        }
+        self.damage_window(id);
+    }
+
+    pub fn remove_window(&mut self, id: u32, now: u64) {
+        let dur = self.anim_ms(200);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.closing = true;
+            w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: dur, curve: anim::EXIT };
+        }
+        self.damage_window(id);
+        self.bar_changed();
+    }
+
+    pub fn focused(&self) -> Option<u32> {
+        self.windows.iter().rev().find(|w| !w.closing).map(|w| w.id)
+    }
+
+    fn focus(&mut self, id: u32) {
+        if let Some(i) = self.windows.iter().position(|w| w.id == id) {
+            if i + 1 != self.windows.len() {
+                let w = self.windows.remove(i);
+                self.windows.push(w);
+                self.damage_window(id);
+                self.bar_changed();
+            }
+            self.actions.push(Action::Focus(Some(id)));
+        }
+    }
+
+    fn damage_window(&mut self, id: u32) {
+        if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+            let pad = self.px(48.0);
+            let r = w.frame.inset(-pad);
+            self.add_damage(r);
+        }
+    }
+
+    fn bar_changed(&mut self) {
+        // Leiste kann breiter/schmaler werden: großzügig neu zeichnen.
+        let b = self.bar_rect();
+        let r = Rect::new(0, b.y - self.px(20.0), self.w, b.h + self.px(40.0));
+        self.add_damage(r);
+    }
+
+    fn window_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.windows.iter().rposition(|w| !w.closing && w.frame.contains(x as i32, y as i32))
+    }
+
+    fn close_button(&self, w: &Window) -> Rect {
+        let sz = self.px(24.0);
+        Rect::new(w.frame.right() - self.px(10.0) - sz, w.frame.y + self.px(10.0), sz, sz)
+    }
+
+    fn draw_window(&mut self, cv: &mut Canvas, idx: usize, now: u64) {
+        let s = self.s;
+        let (frame, active, title, id, open, content_some) = {
+            let w = &self.windows[idx];
+            (w.frame, idx + 1 == self.windows.len(), w.title.clone(), w.id, w.open.value(now), w.content.is_some())
+        };
+        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) {
+            return;
+        }
+        let scale = 0.86 + 0.14 * open;
+        let opacity = open.clamp(0.0, 1.0);
+        let fw = (frame.w as f32 * scale) as i32;
+        let fh = (frame.h as f32 * scale) as i32;
+        let r = Rect::new(frame.x + (frame.w - fw) / 2, frame.y + (frame.h - fh) / 2, fw, fh);
+        let radius = self.settings.num("windows.radius", 14.0) * s * scale;
+        let before = if opacity < 0.999 { Some(cv.snapshot(r.inset(-self.px(48.0)))) } else { None };
+
+        if self.settings.bool("windows.shadows") {
+            let c = self.pal.shadow.mul_alpha(if active { 1.0 } else { 0.6 });
+            cv.shadow(r, radius, 28.0 * s, 10.0 * s, c);
+        }
+        let bg = if active { self.pal.window } else { self.pal.window_inactive };
+        if bg.a < 0.999 && self.pal.blur > 0.0 {
+            glass::blur_behind(cv, r, radius, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+        }
+        cv.fill_rrect(r, radius, &Paint::Solid(bg), true);
+
+        // Titelzeile
+        let th = (self.px(44.0) as f32 * scale) as i32;
+        cv.fill_rect(Rect::new(r.x, r.y + th - 1, r.w, 1), self.pal.line);
+        if let Some(f) = self.fonts.bold() {
+            let size = 13.0 * s * scale;
+            let t = f.ellipsize(&title, size, r.w as f32 - 120.0 * s);
+            let tw = f.measure(&t, size);
+            let base = r.y as f32 + th as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+            f.draw(cv, r.x as f32 + (r.w as f32 - tw) / 2.0, base, &t, size, if active { self.pal.text } else { self.pal.text_dim });
+        }
+        if scale > 0.99 {
+            let w = &self.windows[idx];
+            let cb = self.close_button(w);
+            let hot = self.close_hover == Some(id);
+            let bgc = if hot { Color::rgb(0xFF, 0x45, 0x3A) } else { self.pal.hover };
+            cv.fill_circle(cb.x as f32 + cb.w as f32 / 2.0, cb.y as f32 + cb.h as f32 / 2.0, cb.w as f32 / 2.0, bgc);
+            let isz = self.px(14.0);
+            let ic = if hot { Color::WHITE } else { self.pal.text_dim };
+            self.icons.draw(cv, Icon::Close, cb.x + (cb.w - isz) / 2, cb.y + (cb.h - isz) / 2, isz, ic);
+        }
+
+        // Inhalt (mit abgerundeten unteren Ecken)
+        if content_some {
+            let body = Rect::new(r.x, r.y + th, r.w, r.h - th);
+            let shape = RRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32, radius, true);
+            let w = &self.windows[idx];
+            if let Some(img) = &w.content {
+                if (scale - 1.0).abs() < 0.005 {
+                    blit_rounded(cv, img, body.x, body.y, &shape, radius);
+                } else {
+                    let dst = Rect::new(body.x, body.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
+                    let old = cv.clip();
+                    cv.set_clip(old.intersect(&body));
+                    cv.draw_image_scaled(img, dst, 1.0);
+                    cv.set_clip(old);
+                }
+            }
+        }
+
+        let border = if active { self.pal.glow.mul_alpha(0.8) } else { self.pal.border.mul_alpha(0.6) };
+        cv.stroke_rrect(r, radius, 1.0, &Paint::Solid(border), true);
+
+        if let Some(b) = before {
+            fade_over(cv, &b, r.inset(-self.px(48.0)), opacity);
+        }
+    }
+
+    // ------------------------------------------------------------------ Zeichnen
+
+    /// Alles im Bereich `damage` neu zeichnen.
+    pub fn render(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
+        cv.set_clip(damage);
+        cv.copy_image(&self.wallpaper, 0, 0);
+        for i in 0..self.windows.len() {
+            self.draw_window(cv, i, now);
+        }
+        // Fertig geschlossene Fenster entfernen
+        self.windows.retain(|w| !(w.closing && !w.open.running(now)));
+        self.draw_bar(cv);
+        self.draw_overlay(cv, now);
+        if self.sw_cursor {
+            if let Some(img) = &self.cursor_img {
+                cv.draw_image(img, self.pointer.0 as i32 - 1, self.pointer.1 as i32 - 1, 1.0);
+            }
+        }
+        cv.reset_clip();
+    }
+
+    /// Laufen Animationen? Dann braucht es weitere Bilder.
+    pub fn animating(&mut self, now: u64) -> bool {
+        let mut any = false;
+        if !matches!(self.overlay, Overlay::None) && (self.ov_anim.running(now) || self.ov_closing) {
+            self.overlay_damage();
+            any = true;
+        }
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.open.running(now) || w.closing).map(|w| w.id).collect();
+        for id in ids {
+            self.damage_window(id);
+            any = true;
+        }
+        any
+    }
+
+    // ------------------------------------------------------------------ Eingabe
+
+    pub fn pointer_motion(&mut self, x: f32, y: f32) {
+        let old = self.pointer;
+        self.pointer = (x.clamp(0.0, self.w as f32 - 1.0), y.clamp(0.0, self.h as f32 - 1.0));
+        let (x, y) = self.pointer;
+        if self.sw_cursor {
+            self.add_damage(Rect::new(old.0 as i32 - 2, old.1 as i32 - 2, 36, 36));
+            self.add_damage(Rect::new(x as i32 - 2, y as i32 - 2, 36, 36));
+        }
+        if let Some((id, ox, oy)) = self.drag {
+            self.damage_window(id);
+            let top_min = self.bar_rect().bottom() - self.px(40.0);
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                w.frame.x = (x - ox) as i32;
+                w.frame.y = ((y - oy) as i32).max(top_min);
+            }
+            self.damage_window(id);
+            return;
+        }
+        // Hover in der Leiste
+        let items = self.bar_items();
+        let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && it.kind != BarKind::Sep);
+        if hover != self.bar_hover {
+            self.bar_hover = hover;
+            self.bar_changed();
+        }
+        if let Overlay::Menu { hover } = self.overlay {
+            let h = self.menu_hit(x, y);
+            if h != hover {
+                self.overlay = Overlay::Menu { hover: h };
+                self.overlay_damage();
+            }
+        }
+        // Schließen-Knopf
+        let ch = self.window_at(x, y).and_then(|i| {
+            let w = &self.windows[i];
+            self.close_button(w).contains(x as i32, y as i32).then_some(w.id)
+        });
+        if ch != self.close_hover {
+            for id in [self.close_hover, ch].into_iter().flatten() {
+                self.damage_window(id);
+            }
+            self.close_hover = ch;
+        }
+        // An das Fenster unter dem Zeiger weitergeben
+        if matches!(self.overlay, Overlay::None) {
+            if let Some(i) = self.window_at(x, y) {
+                let body = self.body_rect(&self.windows[i]);
+                if body.contains(x as i32, y as i32) {
+                    self.actions.push(Action::PointerToClient(self.windows[i].id, x - body.x as f32, y - body.y as f32));
+                }
+            }
+        }
+    }
+
+    pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
+        let (x, y) = self.pointer;
+        if !pressed {
+            if self.drag.take().is_some() {
+                return;
+            }
+            if let Some(id) = self.focused() {
+                self.actions.push(Action::ButtonToClient(id, code, false));
+            }
+            return;
+        }
+        // Offenes Menü / Suche
+        match self.overlay {
+            Overlay::Menu { .. } => {
+                if let Some(i) = self.menu_hit(x, y) {
+                    if let Some(a) = self.menu_entries().swap_remove(i).action {
+                        self.actions.push(a);
+                    }
+                }
+                self.close_overlay(now);
+                return;
+            }
+            Overlay::Search { .. } => {
+                let r = self.search_rect();
+                if !r.contains(x as i32, y as i32) {
+                    self.close_overlay(now);
+                } else {
+                    let row0 = r.y + self.px(14.0) + self.px(46.0) + self.px(10.0);
+                    if y as i32 >= row0 {
+                        let i = ((y as i32 - row0) / self.px(40.0)) as usize;
+                        self.activate_hit(Some(i), now);
+                    }
+                }
+                return;
+            }
+            Overlay::None => {}
+        }
+        // Leiste
+        let items = self.bar_items();
+        if let Some(it) = items.iter().find(|it| it.rect.contains(x as i32, y as i32)) {
+            match it.kind {
+                BarKind::Logo => self.open_menu(now),
+                BarKind::App(a) => {
+                    let app = self.apps[a].clone();
+                    if let Some(w) = self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing).map(|w| w.id) {
+                        self.focus(w);
+                    } else {
+                        self.actions.push(Action::Launch(app.exec));
+                    }
+                }
+                BarKind::Clock => self.open_search(now),
+                _ => {}
+            }
+            return;
+        }
+        // Fenster
+        if let Some(i) = self.window_at(x, y) {
+            let id = self.windows[i].id;
+            self.focus(id);
+            let w = self.windows.iter().find(|w| w.id == id).unwrap();
+            if self.close_button(w).contains(x as i32, y as i32) {
+                self.actions.push(Action::Close(id));
+                return;
+            }
+            let body = self.body_rect(w);
+            if !body.contains(x as i32, y as i32) || self.mods.logo {
+                // Titelzeile (oder Super + Ziehen überall): verschieben
+                self.drag = Some((id, x - w.frame.x as f32, y - w.frame.y as f32));
+            } else {
+                self.actions.push(Action::ButtonToClient(id, code, true));
+            }
+        } else {
+            self.actions.push(Action::Focus(None));
+        }
+    }
+
+    pub fn scroll(&mut self, dx: f32, dy: f32) {
+        let (x, y) = self.pointer;
+        if let Some(i) = self.window_at(x, y) {
+            self.actions.push(Action::ScrollToClient(self.windows[i].id, dx, dy));
+        }
+    }
+
+    fn activate_hit(&mut self, idx: Option<usize>, now: u64) {
+        let Overlay::Search { hits, sel, .. } = &self.overlay else { return };
+        let i = idx.unwrap_or(*sel);
+        if let Some(hit) = hits.get(i) {
+            if let Some(a) = hit.action.clone() {
+                self.actions.push(a);
+                self.close_overlay(now);
+            }
+        }
+    }
+
+    /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
+    pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        let was_mod = self.mods.update(code, pressed);
+        if was_mod {
+            if code == 125 || code == 126 {
+                if pressed {
+                    self.super_alone = true;
+                } else if self.super_alone {
+                    // Super allein gedrückt: Suche öffnen/schließen
+                    self.super_alone = false;
+                    if matches!(self.overlay, Overlay::Search { .. }) && !self.ov_closing {
+                        self.close_overlay(now);
+                    } else {
+                        self.open_search(now);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        self.super_alone = false;
+        let key = keymap::translate(self.layout, code, &self.mods);
+
+        // Systemweite Kürzel
+        if pressed && self.mods.logo {
+            match key {
+                Key::Char(' ') => {
+                    self.open_search(now);
+                    return true;
+                }
+                Key::Enter => {
+                    self.actions.push(Action::Launch("/bin/lucent-term".into()));
+                    return true;
+                }
+                Key::Char(',') => {
+                    self.actions.push(Action::Launch("/bin/lucent-settings".into()));
+                    return true;
+                }
+                Key::Char('q') | Key::Char('Q') => {
+                    if let Some(id) = self.focused() {
+                        self.actions.push(Action::Close(id));
+                    }
+                    return true;
+                }
+                Key::Char('l') | Key::Char('L') => {
+                    self.actions.push(Action::Lock);
+                    return true;
+                }
+                Key::Escape => {
+                    self.open_menu(now);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if pressed && self.mods.alt && key == Key::Tab {
+            // Alt+Tab: unterstes Fenster nach oben holen
+            if self.windows.len() > 1 {
+                let id = self.windows[0].id;
+                self.focus(id);
+            }
+            return true;
+        }
+
+        match &mut self.overlay {
+            Overlay::Search { query, sel, hits, all } => {
+                if !pressed {
+                    return true;
+                }
+                match key {
+                    Key::Escape => self.close_overlay(now),
+                    Key::Enter => self.activate_hit(None, now),
+                    Key::Down => {
+                        if hits.is_empty() && query.is_empty() {
+                            *all = true;
+                            self.update_hits();
+                        } else if *sel + 1 < hits.len() {
+                            *sel += 1;
+                        }
+                        self.overlay_damage();
+                    }
+                    Key::Up => {
+                        *sel = sel.saturating_sub(1);
+                        self.overlay_damage();
+                    }
+                    Key::Backspace => {
+                        query.pop();
+                        *all = false;
+                        self.update_hits();
+                        self.overlay_damage();
+                    }
+                    Key::Char(c) if !self.mods.ctrl && !self.mods.logo => {
+                        query.push(c);
+                        *all = false;
+                        self.update_hits();
+                        self.overlay_damage();
+                    }
+                    _ => {}
+                }
+                true
+            }
+            Overlay::Menu { .. } => {
+                if pressed && key == Key::Escape {
+                    self.close_overlay(now);
+                }
+                true
+            }
+            Overlay::None => {
+                if let Some(id) = self.focused() {
+                    self.actions.push(Action::KeyToClient(id, code, pressed));
+                }
+                false
+            }
+        }
+    }
+
+    /// Für die Vorschau: Suche mit Text füllen.
+    pub fn preview_query(&mut self, q: &str) {
+        if let Overlay::Search { query, .. } = &mut self.overlay {
+            *query = q.into();
+        }
+        self.update_hits();
+    }
+    pub fn preview_menu(&mut self) {
+        self.open_menu(0);
+        self.ov_anim = Anim::fixed(1.0);
+        if let Overlay::Menu { hover } = &mut self.overlay {
+            *hover = Some(1);
+        }
+    }
+    pub fn finish_animations(&mut self) {
+        self.ov_anim = Anim::fixed(1.0);
+        for w in &mut self.windows {
+            w.open = Anim::fixed(1.0);
+        }
+    }
+}
+
+/// Ergebnis mit dem vorherigen Inhalt mischen (für Ein-/Ausblenden).
+fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
+    let r = r.intersect(&cv.bounds());
+    let t = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
+    let clip = cv.clip();
+    for y in r.y.max(clip.y)..r.bottom().min(clip.bottom()) {
+        for x in r.x.max(clip.x)..r.right().min(clip.right()) {
+            let bi = ((y - r.y) * before.w + (x - r.x)) as usize;
+            if bi >= before.px.len() {
+                continue;
+            }
+            let i = (y * cv.stride + x) as usize;
+            cv.px[i] = lerp_px(before.px[bi], cv.px[i], t);
+        }
+    }
+}
+
+/// Fensterinhalt zeichnen; Pixel außerhalb der abgerundeten Form werden ausgeblendet.
+fn blit_rounded(cv: &mut Canvas, img: &Image, x: i32, y: i32, shape: &RRect, radius: f32) {
+    let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip());
+    let zone = (radius * 1.2).ceil() as i32 + 1;
+    let bottom = y + img.h;
+    for py in dst.y..dst.bottom() {
+        let corner_row = py >= bottom - zone;
+        let srow = ((py - y) * img.w) as usize;
+        for px in dst.x..dst.right() {
+            let mut s = img.px[srow + (px - x) as usize];
+            if corner_row && (px < x + zone || px >= x + img.w - zone) {
+                let c = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
+                if c <= 0.0 {
+                    continue;
+                }
+                s = lucent_ui::canvas::scale_px(s, (c * 256.0) as u32);
+            }
+            let i = (py * cv.stride + px) as usize;
+            cv.px[i] = lucent_ui::canvas::blend(cv.px[i], s);
+        }
+    }
+}
+
+fn net_is_up() -> bool {
+    let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return false };
+    rd.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name != "lo" && std::fs::read_to_string(e.path().join("operstate")).map(|s| s.trim() == "up").unwrap_or(false)
+    })
+}

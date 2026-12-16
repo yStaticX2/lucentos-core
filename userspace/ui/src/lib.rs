@@ -1,0 +1,28 @@
+//! lucent-ui – das eigene UI-Toolkit von LucentOS Core.
+//!
+//! Alles läuft auf der CPU, ohne externe Bibliotheken:
+//!  * [`canvas`]  – Pixelpuffer (ARGB, vormultipliert), abgerundete Rechtecke, Verläufe, Schatten
+//!  * [`raster`]  – Flächen-Rasterizer mit Kantenglättung (für Schrift und Symbole)
+//!  * [`font`]    – TrueType-Leser und Glyphen-Cache
+//!  * [`path`]    – SVG-Pfade (Füllen und Konturen)
+//!  * [`glass`]   – Glas-Effekt: Unschärfe, Tönung, Glanzkante
+//!  * [`theme`]   – Farbpaletten (Liquid, Frosted, Tinted, Solid) wie im LucentOS-Vorbild
+//!  * [`settings`]– Einstellungsdatei lesen und schreiben
+//!  * [`anim`]    – Feder- und Bézier-Kurven für Animationen
+//!  * [`icons`]   – Symbole der Leiste und App-Icons
+//!  * [`png`]     – PNG schreiben (Screenshots, Vorschau)
+
+pub mod anim;
+pub mod canvas;
+pub mod font;
+pub mod glass;
+pub mod icons;
+pub mod keymap;
+pub mod path;
+pub mod png;
+pub mod raster;
+pub mod settings;
+pub mod theme;
+pub mod time;
+
+pub use canvas::{Canvas, Color, Image, Paint, Rect};

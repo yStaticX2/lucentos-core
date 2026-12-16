@@ -1,0 +1,66 @@
+name: LucentOS Core bauen
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Werkzeuge installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
+            dosfstools mtools fdisk zstd cpio jq unzip musl-tools \
+            qemu-system-x86 ovmf socat netpbm
+          rustup target add x86_64-unknown-linux-musl
+          # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+
+      - name: Cache (Kernel-Quellen, Firmware, Schriften)
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/linux-firmware
+            work/fonts
+          key: lucent-deps-v1
+
+      - name: Rust-Tests
+        working-directory: userspace
+        run: cargo test --release --workspace --exclude lucent-init
+
+      - name: Image bauen
+        run: bash image/build.sh
+
+      - name: Vorschaubilder rendern
+        run: |
+          mkdir -p out/preview
+          cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
+          for s in desktop search calc menu windows; do
+            userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
+          done
+
+      - name: In QEMU starten
+        run: bash image/qemu-test.sh out/lucentos-core.img out/test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lucentos-core-image
+          path: |
+            out/lucentos-core.img
+            out/BOOTX64.EFI
+            out/kernel.config
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bildschirmfotos
+          path: |
+            out/preview
+            out/test

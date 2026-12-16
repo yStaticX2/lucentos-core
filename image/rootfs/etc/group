@@ -1,0 +1,6 @@
+root:x:0:
+tty:x:5:lucent
+video:x:44:lucent
+input:x:97:lucent
+audio:x:92:lucent
+lucent:x:1000:

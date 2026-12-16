@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# LucentOS Core – bootfähiges Image bauen (auf Linux x86_64, z. B. in GitHub Actions).
+#
+#   image/build.sh            alles bauen → out/lucentos-core.img + out/BOOTX64.EFI
+#
+# Schritte:
+#   1. Eigenes Userspace (Rust, statisch gegen musl)
+#   2. Root-Dateisystem zusammenstellen (Programme, Schriften, Firmware, Zeitzone)
+#   3. Linux-Kernel mit eigener Konfiguration; das Root-Dateisystem steckt als Initramfs darin
+#   4. Datenträger-Image: GPT mit einer EFI-Partition, darin nur EFI/BOOT/BOOTX64.EFI
+#
+# Benötigt: rustup (Ziel x86_64-unknown-linux-musl), gcc, make, flex, bison, bc, libelf-dev,
+#           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${WORK:-$ROOT/work}"
+OUT="${OUT:-$ROOT/out}"
+JOBS="$(nproc)"
+mkdir -p "$WORK" "$OUT"
+
+log() { printf '\n==> %s\n' "$*"; }
+
+# ---------------------------------------------------------------- 1. Userspace
+log "Userspace bauen"
+TARGET=x86_64-unknown-linux-musl
+( cd "$ROOT/userspace" && cargo build --release --target "$TARGET" )
+BIN="$ROOT/userspace/target/$TARGET/release"
+
+# ---------------------------------------------------------------- 2. Root-Dateisystem
+log "Root-Dateisystem zusammenstellen"
+RFS="$WORK/rootfs"
+rm -rf "$RFS"
+mkdir -p "$RFS"/{bin,dev,proc,sys,run,tmp,root,home/lucent,lib/firmware,usr/share/fonts/lucent}
+cp -a "$ROOT/image/rootfs/." "$RFS/"
+for b in lucent-init lucent-shell; do
+  install -m 0755 "$BIN/$b" "$RFS/bin/$b"
+done
+for b in lucent-term lucent-settings lsh; do
+  [ -f "$BIN/$b" ] && install -m 0755 "$BIN/$b" "$RFS/bin/$b" || true
+done
+
+# Schriften (SIL Open Font License): Inter und JetBrains Mono
+FONTS="$WORK/fonts"
+if [ ! -f "$FONTS/Inter-Regular.ttf" ]; then
+  mkdir -p "$FONTS/dl"
+  curl -fsSL -o "$FONTS/dl/inter.zip" https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+  curl -fsSL -o "$FONTS/dl/jbm.zip" https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+  unzip -qo "$FONTS/dl/inter.zip" -d "$FONTS/dl/inter"
+  unzip -qo "$FONTS/dl/jbm.zip" -d "$FONTS/dl/jbm"
+  find "$FONTS/dl/inter" -name 'Inter-Regular.ttf' -path '*ttf*' | head -1 | xargs -I{} cp {} "$FONTS/Inter-Regular.ttf"
+  find "$FONTS/dl/inter" -name 'Inter-SemiBold.ttf' -path '*ttf*' | head -1 | xargs -I{} cp {} "$FONTS/Inter-SemiBold.ttf"
+  find "$FONTS/dl/jbm" -name 'JetBrainsMono-Regular.ttf' | head -1 | xargs -I{} cp {} "$FONTS/JetBrainsMono-Regular.ttf"
+fi
+cp "$FONTS"/*.ttf "$RFS/usr/share/fonts/lucent/"
+
+# Zeitzone
+cp /usr/share/zoneinfo/Europe/Berlin "$RFS/etc/localtime"
+
+# Grafik-Firmware nur für die Zielhardware (spart RAM, das Initramfs liegt im Speicher):
+# RDNA4 (RX 9070 XT) und die iGPU der Ryzen-9000-Prozessoren.
+FW="$WORK/linux-firmware"
+if [ ! -d "$FW/amdgpu" ]; then
+  git clone -q --depth 1 --filter=blob:none --sparse \
+    https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git "$FW"
+  ( cd "$FW" && git sparse-checkout set amdgpu )
+fi
+mkdir -p "$RFS/lib/firmware/amdgpu"
+for pat in 'gc_12_0_*' 'psp_14_0_2*' 'psp_14_0_3*' 'smu_14_0_2*' 'smu_14_0_3*' 'dcn_4_0_1*' 'sdma_7_0_*' 'vcn_5_0_0*' \
+           'gc_10_3_6*' 'psp_13_0_5*' 'dcn_3_1_5*' 'sdma_5_2_6*' 'vcn_3_1_2*'; do
+  for f in "$FW"/amdgpu/$pat; do
+    [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/amdgpu/"
+  done
+done
+du -sh "$RFS/lib/firmware" || true
+
+# Initramfs-Liste (gen_init_cpio): so entstehen Gerätedateien und Besitzer ohne root-Rechte.
+LIST="$WORK/initramfs.list"
+{
+  echo "dir /dev 0755 0 0"
+  echo "nod /dev/console 0600 0 0 c 5 1"
+  echo "nod /dev/null 0666 0 0 c 1 3"
+  echo "slink /init /bin/lucent-init 0777 0 0"
+  ( cd "$RFS" && find . -mindepth 1 | sort ) | while read -r p; do
+    p="${p#.}"
+    [ "$p" = "/dev" ] && continue
+    src="$RFS$p"
+    uid=0; gid=0
+    case "$p" in /home/lucent*) uid=1000; gid=1000 ;; esac
+    if [ -L "$src" ]; then
+      echo "slink $p $(readlink "$src") 0777 $uid $gid"
+    elif [ -d "$src" ]; then
+      mode=0755; case "$p" in /tmp) mode=1777 ;; /root) mode=0700 ;; esac
+      echo "dir $p $mode $uid $gid"
+    else
+      mode=0644; [ -x "$src" ] && mode=0755
+      echo "file $p $src $mode $uid $gid"
+    fi
+  done
+} > "$LIST"
+
+# ---------------------------------------------------------------- 3. Kernel
+log "Linux-Kernel holen"
+KVER="${KVER:-$(curl -fsSL https://www.kernel.org/releases.json | jq -r '.latest_stable.version')}"
+KSRC="$WORK/linux-$KVER"
+if [ ! -d "$KSRC" ]; then
+  MAJOR="${KVER%%.*}"
+  curl -fsSL "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-$KVER.tar.xz" | tar -xJ -C "$WORK"
+fi
+echo "Kernel $KVER"
+
+log "Kernel konfigurieren"
+cd "$KSRC"
+make -s x86_64_defconfig
+{
+  cat "$ROOT/kernel/lucent.config"
+  echo "CONFIG_INITRAMFS_SOURCE=\"$LIST\""
+  echo "CONFIG_INITRAMFS_ROOT_UID=0"
+  echo "CONFIG_INITRAMFS_ROOT_GID=0"
+} > "$WORK/lucent-full.config"
+./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
+make -s olddefconfig
+# Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
+for opt in CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
+  grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
+done
+cp .config "$OUT/kernel.config"
+
+log "Kernel bauen ($JOBS Kerne)"
+make -s -j"$JOBS" bzImage
+cp arch/x86/boot/bzImage "$OUT/BOOTX64.EFI"
+ls -lh "$OUT/BOOTX64.EFI"
+
+# ---------------------------------------------------------------- 4. Image
+log "Datenträger-Image erstellen"
+IMG="$OUT/lucentos-core.img"
+EFI_SIZE_MB=$(( $(stat -c %s "$OUT/BOOTX64.EFI") / 1048576 + 16 ))
+ESP="$WORK/esp.img"
+rm -f "$ESP" "$IMG"
+truncate -s "${EFI_SIZE_MB}M" "$ESP"
+mkfs.vfat -F 32 -n LUCENTOS "$ESP" > /dev/null
+mmd -i "$ESP" ::/EFI ::/EFI/BOOT
+mcopy -i "$ESP" "$OUT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+# GPT: 1 MiB Vorlauf, eine EFI-Systempartition, 1 MiB Platz für die Sicherungstabelle.
+truncate -s $(( EFI_SIZE_MB + 2 ))M "$IMG"
+printf 'label: gpt\nstart=2048, size=%d, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="LucentOS"\n' \
+  $(( EFI_SIZE_MB * 2048 )) | sfdisk -q "$IMG"
+dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc status=none
+ls -lh "$IMG"
+log "Fertig: $IMG"
