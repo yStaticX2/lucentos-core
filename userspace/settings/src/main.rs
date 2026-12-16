@@ -424,7 +424,7 @@ impl App {
             }
             Ctl::Range(key, lo, hi, dec, unit) => {
                 let v = self.settings.num(key, *lo).clamp(*lo, *hi);
-                let label = format!("{}{}", format!("{:.*}", *dec as usize, v).replace('.', ","), unit);
+                let label = if v == 0.0 && *unit == " min" { "Nie".to_string() } else { format!("{}{}", format!("{:.*}", *dec as usize, v).replace('.', ","), unit) };
                 let lw = 64.0;
                 self.text(cv, right - lw + (lw - self.measure(&label, 12.5, false)), cy + 4.5, &label, 12.5, pal.text_dim, false);
                 let (x1, x0) = (right - lw - 10.0, right - lw - 10.0 - 180.0);

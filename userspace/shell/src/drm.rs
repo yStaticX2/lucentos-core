@@ -166,6 +166,26 @@ const PAGE_FLIP: usize = iowr(DRM, 0xB0, size_of::<PageFlip>());
 const DIRTY_FB: usize = iowr(DRM, 0xB1, size_of::<DirtyCmd>());
 const CREATE_DUMB: usize = iowr(DRM, 0xB2, size_of::<CreateDumb>());
 const MAP_DUMB: usize = iowr(DRM, 0xB3, size_of::<MapDumb>());
+const GET_PROPERTY: usize = iowr(DRM, 0xAA, size_of::<GetProperty>());
+const SET_CONN_PROPERTY: usize = iowr(DRM, 0xAB, size_of::<ConnSetProperty>());
+
+#[repr(C)]
+struct GetProperty {
+    values_ptr: u64,
+    enum_blob_ptr: u64,
+    prop_id: u32,
+    flags: u32,
+    name: [u8; 32],
+    count_values: u32,
+    count_enum_blobs: u32,
+}
+
+#[repr(C)]
+struct ConnSetProperty {
+    value: u64,
+    prop_id: u32,
+    connector_id: u32,
+}
 const CURSOR2: usize = iowr(DRM, 0xBB, size_of::<Cursor2>());
 
 const CURSOR_BO: u32 = 1;
@@ -194,6 +214,10 @@ pub struct Drm {
     pub flip_pending: bool,
     can_flip: bool,
     cursor: Option<(u32, *mut u32, i32, i32)>, // (handle, map, hot_x, hot_y)
+    conn: u32,
+    /// Eigenschaft "DPMS" des Anschlusses (Bildschirm ein/aus)
+    dpms: Option<u32>,
+    pub screen_on: bool,
 }
 
 fn ioc<T>(fd: i32, req: usize, arg: &mut T) -> Result<usize, Errno> {
@@ -294,12 +318,53 @@ impl Drm {
                 flip_pending: false,
                 can_flip: true,
                 cursor: None,
+                conn: conn_id,
+                dpms: Drm::find_property(fd, conn_id, b"DPMS"),
+                screen_on: true,
             };
             d.init_cursor();
             return Ok(d);
         }
         lsys::close(fd);
         Err("kein Bildschirm angeschlossen".into())
+    }
+
+    fn find_property(fd: i32, conn: u32, name: &[u8]) -> Option<u32> {
+        let mut c: GetConnector = lsys::zeroed_pod();
+        c.connector_id = conn;
+        ioc(fd, GET_CONNECTOR, &mut c).ok()?;
+        let mut props = vec![0u32; c.count_props as usize];
+        let mut vals = vec![0u64; c.count_props as usize];
+        let mut modes: Vec<ModeInfo> = (0..c.count_modes).map(|_| lsys::zeroed_pod()).collect();
+        let mut encs = vec![0u32; c.count_encs as usize];
+        c.props_ptr = props.as_mut_ptr() as u64;
+        c.prop_values_ptr = vals.as_mut_ptr() as u64;
+        c.modes_ptr = modes.as_mut_ptr() as u64;
+        c.enc_ptr = encs.as_mut_ptr() as u64;
+        ioc(fd, GET_CONNECTOR, &mut c).ok()?;
+        props.truncate(c.count_props as usize);
+        props.into_iter().find(|&id| {
+            let mut p: GetProperty = lsys::zeroed_pod();
+            p.prop_id = id;
+            ioc(fd, GET_PROPERTY, &mut p).is_ok() && p.name.split(|&b| b == 0).next() == Some(name)
+        })
+    }
+
+    /// Bildschirm ein- oder ausschalten (DPMS). Solange er aus ist, wird nicht gezeichnet.
+    pub fn set_screen(&mut self, on: bool) {
+        if on == self.screen_on {
+            return;
+        }
+        if let Some(prop) = self.dpms {
+            let mut sp = ConnSetProperty { value: if on { 0 } else { 3 }, prop_id: prop, connector_id: self.conn };
+            if let Err(e) = ioc(self.fd, SET_CONN_PROPERTY, &mut sp) {
+                eprintln!("lucent-shell: Bildschirm {}: {e}", if on { "ein" } else { "aus" });
+                return;
+            }
+        }
+        self.screen_on = on;
+        // Ein ausstehender Seitenwechsel kommt bei ausgeschaltetem Bildschirm nicht mehr an.
+        self.flip_pending = false;
     }
 
     fn probe_connector(fd: i32, id: u32) -> Option<(ModeInfo, u32, Vec<u32>)> {

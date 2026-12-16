@@ -6,6 +6,7 @@
 use crate::apps::{self, App};
 use crate::calc;
 use crate::lock::{self, Lock};
+use crate::notify::{Geo, Notes};
 use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
 use lucent_ui::font::Fonts;
@@ -120,6 +121,11 @@ pub struct Desktop {
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
+    pub notes: Notes,
+    last_input: u64,
+    /// 0 aktiv, 1 abgedunkelt, 2 Bildschirm aus
+    idle: u8,
+    dim: Anim,
 }
 
 fn now_unix() -> i64 {
@@ -163,6 +169,10 @@ impl Desktop {
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
+            notes: Notes::default(),
+            last_input: 0,
+            idle: 0,
+            dim: Anim::fixed(0.0),
         };
         d.refresh_status();
         d
@@ -208,6 +218,18 @@ impl Desktop {
             local.time_hm()
         };
         let net = net_info();
+        // Verbindung hergestellt oder verloren: kurz Bescheid geben (nicht beim Start).
+        if !self.clock_text.is_empty() && net.up != self.net.up && !self.settings.bool("notifications.dnd") {
+            if net.up {
+                let ip = std::fs::read_to_string("/run/lucent/net")
+                    .ok()
+                    .and_then(|t| t.lines().find_map(|l| l.strip_prefix("ip=").map(|v| v.split('/').next().unwrap_or("").to_string())))
+                    .unwrap_or_default();
+                self.notes.push("network", "Netzwerk verbunden", &format!("Kabel · {ip}"));
+            } else {
+                self.notes.push("network", "Netzwerk getrennt", "Keine Verbindung zum Internet");
+            }
+        }
         if text != self.clock_text || net != self.net {
             self.clock_text = text;
             self.net = net;
@@ -820,6 +842,14 @@ impl Desktop {
             self.draw_bar(cv);
             self.draw_overlay(cv, now);
         }
+        if !covered {
+            let geo = self.notes_geo();
+            self.notes.draw(cv, &geo, &self.fonts, &self.pal, now);
+        }
+        let dim = self.dim.value(now);
+        if dim > 0.001 {
+            cv.fill_rect(damage, Color::BLACK.with_alpha(0.55 * dim));
+        }
         if let Some(l) = &self.lock {
             let t = now_unix();
             let local = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
@@ -836,6 +866,19 @@ impl Desktop {
     /// Laufen Animationen? Dann braucht es weitere Bilder.
     pub fn animating(&mut self, now: u64) -> bool {
         let mut any = false;
+        let before = self.notes.list.len();
+        let visible = self.lock.is_none();
+        let animate = self.settings.bool("anim.enabled");
+        self.notes.update(now, visible, animate);
+        if self.notes.animating(now) || self.notes.list.len() != before {
+            let a = self.notes_geo().area();
+            self.add_damage(a);
+            any |= self.notes.animating(now);
+        }
+        if self.dim.running(now) {
+            self.damage_all();
+            any = true;
+        }
         if let Some(l) = &self.lock {
             if l.finished(now) {
                 self.lock = None;
@@ -921,6 +964,15 @@ impl Desktop {
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
         if self.lock.is_some() {
             return;
+        }
+        // Klick auf eine Mitteilung schließt sie
+        if pressed {
+            let geo = self.notes_geo();
+            if let Some(id) = self.notes.hit(&geo, self.pointer.0 as i32, self.pointer.1 as i32, now) {
+                self.notes.dismiss(id, now);
+                self.add_damage(geo.area());
+                return;
+            }
         }
         let (x, y) = self.pointer;
         if !pressed {
@@ -1140,6 +1192,72 @@ impl Desktop {
         }
     }
 
+    // ------------------------------------------------------------------ Mitteilungen
+
+    fn notes_geo(&self) -> Geo {
+        let top = if self.settings.get("bar.position") == "bottom" { 0 } else { self.bar_rect().bottom() };
+        Geo { w: self.w, top, s: self.s }
+    }
+
+    /// Neue Mitteilung (bei „Nicht stören“ wird sie verworfen).
+    pub fn notify(&mut self, app: &str, title: &str, body: &str, now: u64) {
+        if self.settings.bool("notifications.dnd") {
+            return;
+        }
+        self.notes.push(app, title, body);
+        let visible = self.lock.is_none();
+        self.notes.update(now, visible, self.settings.bool("anim.enabled"));
+        let a = self.notes_geo().area();
+        self.add_damage(a);
+    }
+
+    /// Wann muss spätestens wieder etwas passieren (Mitteilung läuft ab, Ruhezustand)?
+    pub fn next_deadline(&self) -> Option<u64> {
+        let idle = match self.idle {
+            0 => self.idle_at("power.dim_after").or_else(|| self.idle_at("power.screen_off_after")),
+            1 => self.idle_at("power.screen_off_after"),
+            _ => None,
+        };
+        [self.notes.next_deadline(), idle].into_iter().flatten().min()
+    }
+
+    // ------------------------------------------------------------------ Ruhezustand
+
+    fn idle_at(&self, key: &str) -> Option<u64> {
+        let min = self.settings.num(key, 0.0);
+        (min > 0.0).then(|| self.last_input + (min * 60_000.0) as u64)
+    }
+
+    /// Eingabe: Ruhezustand beenden. Gibt true zurück, wenn der Bildschirm aus war.
+    pub fn activity(&mut self, now: u64) -> bool {
+        self.last_input = now;
+        if self.idle == 0 {
+            return false;
+        }
+        let was_off = self.idle == 2;
+        self.idle = 0;
+        self.dim.retarget(0.0, now, if was_off { 0 } else { 250 }, anim::FLUID);
+        self.damage_all();
+        was_off
+    }
+
+    /// Prüft die Ruhezeiten. Gibt true zurück, wenn der Bildschirm jetzt ausgehen soll.
+    pub fn idle_tick(&mut self, now: u64) -> bool {
+        if self.last_input == 0 {
+            self.last_input = now;
+        }
+        if self.idle == 0 && self.idle_at("power.dim_after").is_some_and(|t| now >= t) {
+            self.idle = 1;
+            self.dim.retarget(1.0, now, 1200, anim::FLUID);
+            self.damage_all();
+        }
+        if self.idle < 2 && self.idle_at("power.screen_off_after").is_some_and(|t| now >= t) {
+            self.idle = 2;
+            return true;
+        }
+        false
+    }
+
     // ------------------------------------------------------------------ Sperrbildschirm
 
     /// Bildschirm sperren. `has_pw`: ob ein Passwort gesetzt ist.
@@ -1207,6 +1325,12 @@ impl Desktop {
             l.pw = "geheim".into();
             l.user = "lucent".into();
         }
+    }
+
+    /// Für die Vorschau: zwei Mitteilungen
+    pub fn preview_notes(&mut self) {
+        self.notify("terminal", "Build fertig", "lucentos-core.img wurde erfolgreich erstellt", 1);
+        self.notify("settings", "Netzwerk verbunden", "eth0 · 192.168.1.42", 1);
     }
 
     /// Für die Vorschau: Suche mit Text füllen.

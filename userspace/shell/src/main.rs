@@ -14,6 +14,7 @@ mod desktop;
 mod drm;
 mod input;
 mod lock;
+mod notify;
 mod vt;
 mod wl;
 
@@ -54,6 +55,7 @@ fn preview(args: &[String]) {
         }
         "menu" => d.preview_menu(),
         "lock" => d.preview_lock(),
+        "notify" => d.preview_notes(),
         "windows" => {
             for (t, a, ww, hh) in [("Einstellungen", "settings", 660, 520), ("Terminal", "terminal", 640, 400)] {
                 let id = d.add_window(t, a, ww, hh, 0);
@@ -117,6 +119,8 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
+    let notes_fd = notify_socket();
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
     if init_request("haspass").as_deref() == Some("yes") {
         desk.lock(true, now_ms(), false);
@@ -129,7 +133,7 @@ fn run() -> Result<(), String> {
         let now = now_ms();
         let animating = desk.animating(now);
 
-        if desk.has_damage() && !drm.flip_pending {
+        if desk.has_damage() && !drm.flip_pending && drm.screen_on {
             let dmg = desk.take_damage();
             let mut cv = frame.canvas();
             desk.render(&mut cv, dmg, now);
@@ -147,12 +151,17 @@ fn run() -> Result<(), String> {
             lsys::PollFd::new(input.notify_fd),
             lsys::PollFd::new(notify),
             lsys::PollFd::new(clock),
+            lsys::PollFd::new(notes_fd),
         ];
         fds.extend(dev_fds.iter().map(|&fd| lsys::PollFd::new(fd)));
         let wl_start = fds.len();
         fds.extend(server.poll_fds());
         // Mit laufender Animation, aber ohne Page-Flip-Ereignis: nach einem Bild weiterzeichnen.
-        let timeout = if animating && !drm.flip_pending { (1000 / drm.refresh.max(30)) as i32 } else { -1 };
+        let mut timeout = if animating && !drm.flip_pending { (1000 / drm.refresh.max(30)) as i32 } else { -1 };
+        if let Some(t) = desk.next_deadline() {
+            let ms = t.saturating_sub(now_ms()).min(60_000) as i32;
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
         }
@@ -181,14 +190,29 @@ fn run() -> Result<(), String> {
             let secs = desk.refresh_status();
             lsys::timerfd_set(clock, secs.max(1) * 1_000_000_000);
         }
+        if fds[4].readable() {
+            let mut buf = [0u8; 1024];
+            while let Ok(m) = lsys::recvmsg(notes_fd, &mut buf) {
+                for f in m.fds {
+                    lsys::close(f);
+                }
+                if let Some((app, title, body)) = notify::parse(&buf[..m.len]) {
+                    desk.notify(&app, &title, &body, now);
+                }
+            }
+        }
         server.dispatch(&fds[wl_start..], &mut desk, now);
-        for pfd in &fds[4..wl_start] {
+        for pfd in &fds[5..wl_start] {
             if pfd.readable() || pfd.hangup() {
                 input.read(pfd.fd, now, &mut events);
             }
         }
 
         let mut moved = false;
+        if !events.is_empty() && desk.activity(now) {
+            drm.set_screen(true);
+            drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
+        }
         for ev in events.drain(..) {
             match ev {
                 input::Event::Motion(dx, dy) => {
@@ -244,6 +268,13 @@ fn run() -> Result<(), String> {
                 Action::Focus(id) => server.set_keyboard_focus(id),
             }
         }
+        // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren
+        if desk.idle_tick(now_ms()) {
+            if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
+                desk.lock(true, now_ms(), false);
+            }
+            drm.set_screen(false);
+        }
         if moved && !over_window {
             server.pointer_leave_all();
         }
@@ -252,6 +283,18 @@ fn run() -> Result<(), String> {
 }
 
 /// Befehl an init schicken (Herunterfahren, Neustart).
+fn notify_socket() -> i32 {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let path = format!("{dir}/lucent-notify");
+    let _ = std::fs::remove_file(&path);
+    let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_NONBLOCK | lsys::SOCK_CLOEXEC, 0) else { return -1 };
+    if lsys::bind_unix(fd, &path).is_err() {
+        lsys::close(fd);
+        return -1;
+    }
+    fd
+}
+
 /// Anfrage an lucent-init mit Antwort (Passwortprüfung). None, wenn init nicht antwortet.
 fn init_request(cmd: &str) -> Option<String> {
     lsys::request("/run/lucent/init.sock", cmd.as_bytes(), 3000).ok().map(|b| String::from_utf8_lossy(&b).into_owned())

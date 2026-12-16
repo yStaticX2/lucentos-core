@@ -46,6 +46,7 @@ pub mod nr {
     pub const REBOOT: usize = 169;
     pub const SETHOSTNAME: usize = 170;
     pub const CLOCK_GETTIME: usize = 228;
+    pub const CLOCK_SETTIME: usize = 227;
     pub const TIMERFD_CREATE: usize = 283;
     pub const TIMERFD_SETTIME: usize = 286;
     pub const RT_SIGACTION: usize = 13;
@@ -379,6 +380,10 @@ pub fn clock_gettime(clock: usize) -> Timespec {
         let _ = syscall(nr::CLOCK_GETTIME, clock, &mut t as *mut Timespec as usize, 0);
     }
     t
+}
+/// Uhr stellen (braucht root bzw. CAP_SYS_TIME).
+pub fn clock_settime(clock: usize, t: &Timespec) -> Result<usize> {
+    unsafe { syscall(nr::CLOCK_SETTIME, clock, t as *const Timespec as usize, 0) }
 }
 pub fn timerfd_create() -> Result<i32> {
     unsafe { syscall(nr::TIMERFD_CREATE, CLOCK_MONOTONIC, O_NONBLOCK | O_CLOEXEC, 0).map(|f| f as i32) }

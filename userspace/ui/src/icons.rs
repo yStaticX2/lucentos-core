@@ -127,7 +127,7 @@ impl AppIcon {
     pub fn for_app(id: &str) -> AppIcon {
         match id {
             "terminal" | "lucent-term" => AppIcon::Terminal,
-            "settings" | "lucent-settings" => AppIcon::Settings,
+            "settings" | "lucent-settings" | "network" | "system" => AppIcon::Settings,
             "files" | "lucent-files" => AppIcon::Files,
             "monitor" | "lucent-monitor" => AppIcon::Monitor,
             "store" | "lucent-store" => AppIcon::Store,

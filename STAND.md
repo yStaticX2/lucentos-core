@@ -22,11 +22,15 @@
 - Passwörter: SHA-512-crypt in lucent-init (Steuer-Socket mit Antworten), Sperrbildschirm
   im Compositor (Super+L, Systemmenü; mit Passwort startet die Sitzung gesperrt),
   Passwort ändern in den Einstellungen (Seite „Konto“) oder mit `passwd` im Terminal
+- Mitteilungen: Datagramm an `$XDG_RUNTIME_DIR/lucent-notify` („app\ntitel\ntext“),
+  Glas-Karten oben rechts, `notify` im Terminal, Meldung bei Netzwerk-Wechsel, „Nicht stören“
+- Ruhezustand: abdunkeln und Bildschirm aus (DPMS) nach einstellbarer Zeit, mit Passwort
+  wird dabei gesperrt
+- Uhrzeit: eigener DNS-Auflöser und SNTP-Client in lucent-net (pool.ntp.org, alle 12 h)
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Benachrichtigungen, automatisches Sperren nach Inaktivität
-2. WLAN (Kernel-Treiber + eigener WPA-Client) und Uhrzeit per NTP
-3. Fenstergröße ändern, Kacheln, Arbeitsflächen
-4. Installer auf die Festplatte, Updates
+1. Fenstergröße ändern, Kacheln, Arbeitsflächen
+2. WLAN (Kernel-Treiber + eigener WPA-Client)
+3. Installer auf die Festplatte, Updates

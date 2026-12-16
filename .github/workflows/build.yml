@@ -55,7 +55,7 @@ jobs:
         run: |
           mkdir -p out/preview
           cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
-          for s in desktop search calc menu windows lock; do
+          for s in desktop search calc menu windows lock notify; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml

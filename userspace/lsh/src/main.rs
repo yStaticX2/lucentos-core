@@ -198,6 +198,7 @@ fn run(mut words: Vec<String>) -> i32 {
         "fetch" => fetch(&mut out),
         "poweroff" | "reboot" => init_command(cmd),
         "passwd" => passwd(),
+        "notify" => notify(args),
         _ => return external(cmd, args, redirect.is_some()),
     };
     match r {
@@ -225,6 +226,7 @@ fn help(out: &mut dyn Write) -> Result<(), String> {
         ("env / export NAME=wert", "Umgebungsvariablen"),
         ("clear", "Bildschirm leeren"),
         ("passwd", "Passwort ändern"),
+        ("notify titel [text]", "Mitteilung anzeigen"),
         ("reboot / poweroff", "neu starten / ausschalten"),
         ("exit", "beenden"),
     ];
@@ -526,6 +528,16 @@ fn passwd() -> Result<(), String> {
         other => return Err(format!("Fehler ({other})")),
     }
     Ok(())
+}
+
+fn notify(args: &[String]) -> Result<(), String> {
+    let Some(title) = args.first() else { return Err("Titel fehlt".into()) };
+    let body = args[1..].join(" ");
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let fd = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0).map_err(|e| e.to_string())?;
+    let r = lsys::sendto_unix(fd, format!("terminal\n{title}\n{body}").as_bytes(), &format!("{dir}/lucent-notify"));
+    lsys::close(fd);
+    r.map(|_| ()).map_err(|e| format!("Mitteilung nicht zugestellt ({e})"))
 }
 
 fn init_command(cmd: &str) -> Result<(), String> {

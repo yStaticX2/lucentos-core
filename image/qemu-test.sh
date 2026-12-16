@@ -68,6 +68,11 @@ for k in f e t c h ret; do mon "sendkey $k"; sleep 0.3; done
 sleep 4
 shot fetch
 
+# Mitteilung aus dem Terminal (bleibt 5 s sichtbar)
+tippe n o t i f y spc h a l l o spc w e l t ret
+sleep 1.5
+shot mitteilung
+
 # Passwort setzen (passwd fragt ohne bisheriges Passwort nur zweimal das neue ab)
 tippe p a s s w d ret
 sleep 1
@@ -122,5 +127,9 @@ fi
 if ! grep -q "lucent-init: Passwort geändert" "$DIR/serial.log"; then
   echo "FEHLER: Das Passwort wurde nicht gespeichert." >&2
   exit 1
+fi
+# Uhrzeit aus dem Netz: nur Hinweis, falls der CI-Rechner kein NTP nach außen erlaubt.
+if ! grep -q "lucent-net: Uhrzeit über" "$DIR/serial.log"; then
+  echo "WARNUNG: Die Uhrzeit wurde nicht über das Netz gestellt." >&2
 fi
 rm -f "$DISK"

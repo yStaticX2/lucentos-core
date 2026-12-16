@@ -9,6 +9,7 @@
 
 mod dhcp;
 mod iface;
+mod ntp;
 
 use iface::Iface;
 use std::time::{Duration, Instant};
@@ -252,7 +253,7 @@ impl Link {
     }
 }
 
-fn write_status(links: &[Link]) {
+fn write_status(links: &[Link], clock_ok: bool) {
     let mut s = String::new();
     let bound = links.iter().find_map(|l| match &l.state {
         State::Bound(lease) | State::Renewing(lease) => Some((l, lease)),
@@ -267,6 +268,9 @@ fn write_status(links: &[Link]) {
             }
             s.push_str(&format!("dns={}\n", lease.dns.iter().map(|d| dhcp::fmt_ip(*d)).collect::<Vec<_>>().join(" ")));
             s.push_str(&format!("server={}\n", dhcp::fmt_ip(lease.server)));
+            if clock_ok {
+                s.push_str("clock=synced\n");
+            }
             let resolv: String = lease.dns.iter().map(|d| format!("nameserver {}\n", dhcp::fmt_ip(*d))).collect();
             write_atomic("/etc/resolv.conf", &resolv);
         }
@@ -301,6 +305,9 @@ fn main() {
 
     let mut links: Vec<Link> = Vec::new();
     let mut rescan = true;
+    // Uhrzeit: nach der ersten Adresse stellen, dann alle 12 Stunden
+    let mut clock_ok = false;
+    let mut ntp_at: Option<Instant> = None;
     loop {
         let mut changed = false;
         if rescan {
@@ -339,10 +346,39 @@ fn main() {
             }
         }
         if changed {
-            write_status(&links);
+            write_status(&links, clock_ok);
         }
 
-        let wait = links.iter().filter_map(|l| l.next).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(-1);
+        let dns: Vec<[u8; 4]> = links
+            .iter()
+            .find_map(|l| match &l.state {
+                State::Bound(lease) | State::Renewing(lease) => Some(lease.dns.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if dns.is_empty() {
+            ntp_at = None;
+        } else if ntp_at.is_none() {
+            ntp_at = Some(Instant::now());
+        }
+        if ntp_at.is_some_and(|t| t <= Instant::now()) {
+            match ntp::sync(&dns) {
+                Ok(diff) => {
+                    log(&format!("Uhrzeit über {} gestellt (Abweichung {:+.1} s)", ntp::SERVER, diff));
+                    ntp_at = Some(Instant::now() + Duration::from_secs(12 * 3600));
+                    if !clock_ok {
+                        clock_ok = true;
+                        write_status(&links, clock_ok);
+                    }
+                }
+                Err(e) => {
+                    log(&format!("Uhrzeit nicht gestellt: {e}"));
+                    ntp_at = Some(Instant::now() + Duration::from_secs(60));
+                }
+            }
+        }
+
+        let wait = links.iter().filter_map(|l| l.next).chain(ntp_at).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(-1);
         let mut fds: Vec<lsys::PollFd> = Vec::new();
         if let Some(fd) = nl {
             fds.push(lsys::PollFd::new(fd));
@@ -370,7 +406,7 @@ fn main() {
             }
         }
         if got {
-            write_status(&links);
+            write_status(&links, clock_ok);
         }
     }
 }
