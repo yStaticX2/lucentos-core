@@ -35,6 +35,29 @@ pub enum Action {
     ButtonToClient(u32, u16, bool),
     ScrollToClient(u32, f32, f32),
     Focus(Option<u32>),
+    /// Neue Größe des Fensterinhalts an die App melden (Fenster, Breite, Höhe, maximiert)
+    Configure(u32, i32, i32, bool),
+}
+
+/// Andock-Zustand eines Fensters
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Free,
+    Left,
+    Right,
+    Max,
+}
+
+pub const WORKSPACES: u8 = 4;
+const MIN_W: i32 = 320;
+const MIN_H: i32 = 200;
+
+/// Ziehen mit der Maus: verschieben oder Größe ändern
+#[derive(Clone, Copy)]
+enum Drag {
+    Move { id: u32, ox: f32, oy: f32, sx: f32, sy: f32 },
+    /// Kanten: 1 links, 2 rechts, 4 oben, 8 unten
+    Resize { id: u32, edges: u8, sx: f32, sy: f32, start: Rect },
 }
 
 pub struct Window {
@@ -46,6 +69,10 @@ pub struct Window {
     pub content: Option<Image>,
     pub open: Anim,
     pub closing: bool,
+    pub ws: u8,
+    pub tile: Tile,
+    /// Größe vor dem Andocken/Maximieren
+    restore: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +80,7 @@ enum BarKind {
     Logo,
     Sep,
     App(usize),
+    Workspaces,
     Wifi,
     Volume,
     Clock,
@@ -111,7 +139,11 @@ pub struct Desktop {
     ov_anim: Anim,
     ov_closing: bool,
     ov_last: Rect,
-    drag: Option<(u32, f32, f32)>,
+    drag: Option<Drag>,
+    /// Aktuelle Arbeitsfläche (0–3)
+    pub ws: u8,
+    snap: Option<(Tile, Rect)>,
+    title_click: (u32, u64),
     pub mods: Mods,
     layout: Layout,
     super_alone: bool,
@@ -161,6 +193,9 @@ impl Desktop {
             ov_closing: false,
             ov_last: Rect::default(),
             drag: None,
+            ws: 0,
+            snap: None,
+            title_click: (0, 0),
             mods: Mods::default(),
             super_alone: false,
             damage: Rect::new(0, 0, w, h),
@@ -276,7 +311,7 @@ impl Desktop {
         let iy = top + (bh - ih) / 2;
         let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * s)).unwrap_or(80.0) as i32 + self.px(20.0);
 
-        let mut kinds = vec![(BarKind::Logo, self.px(40.0)), (BarKind::Sep, self.px(13.0))];
+        let mut kinds = vec![(BarKind::Logo, self.px(40.0)), (BarKind::Workspaces, self.px(64.0)), (BarKind::Sep, self.px(13.0))];
         for i in self.bar_apps() {
             kinds.push((BarKind::App(i), self.px(34.0)));
         }
@@ -307,7 +342,7 @@ impl Desktop {
         let s = self.s;
         glass::panel(cv, bar, bar.h as f32 / 2.0, &self.pal, false);
         let items = self.bar_items();
-        let focused_app = self.windows.last().map(|w| w.app_id.clone());
+        let focused_app = self.focused().and_then(|id| self.windows.iter().find(|w| w.id == id)).map(|w| w.app_id.clone());
         for (i, it) in items.iter().enumerate() {
             let r = it.rect;
             let hovered = self.bar_hover == Some(i) && it.kind != BarKind::Sep;
@@ -335,6 +370,20 @@ impl Desktop {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.px(2.0)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
                     }
                 }
+                BarKind::Workspaces => {
+                    for i in 0..WORKSPACES {
+                        let cx = self.ws_dot_x(r, i) as f32;
+                        let used = self.windows.iter().any(|w| w.ws == i && !w.closing);
+                        if i == self.ws {
+                            let pw = 14.0 * s;
+                            let pr = Rect::new((cx - pw / 2.0) as i32, cy - self.px(3.0), pw as i32, self.px(6.0));
+                            cv.fill_rrect(pr, pr.h as f32 / 2.0, &Paint::Solid(self.pal.accent), false);
+                        } else {
+                            let c = self.pal.fg.with_alpha(if used { 0.75 } else { 0.28 });
+                            cv.fill_circle(cx, cy as f32, 3.0 * s, c);
+                        }
+                    }
+                }
                 BarKind::Wifi => {
                     let sz = self.px(17.0);
                     let c = if self.net.up { self.pal.text } else { self.pal.text.mul_alpha(0.55) };
@@ -358,6 +407,11 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    fn ws_dot_x(&self, r: Rect, i: u8) -> i32 {
+        let step = (r.w - self.px(8.0)) / WORKSPACES as i32;
+        r.x + self.px(4.0) + step * i as i32 + step / 2
     }
 
     // ------------------------------------------------------------------ Suche & Menü
@@ -667,6 +721,9 @@ impl Desktop {
             content: None,
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
             closing: false,
+            ws: self.ws,
+            tile: Tile::Free,
+            restore: Rect::new(x, y, fw, fh),
         });
         self.damage_window(id);
         self.bar_changed();
@@ -707,13 +764,148 @@ impl Desktop {
         if let Some(id) = self.focused() {
             let (x, y) = self.pointer;
             if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                self.drag = Some((id, x - w.frame.x as f32, y - w.frame.y as f32));
+                self.drag = Some(Drag::Move { id, ox: x - w.frame.x as f32, oy: y - w.frame.y as f32, sx: x, sy: y });
             }
         }
     }
 
     pub fn focused(&self) -> Option<u32> {
-        self.windows.iter().rev().find(|w| !w.closing).map(|w| w.id)
+        self.windows.iter().rev().find(|w| !w.closing && w.ws == self.ws).map(|w| w.id)
+    }
+
+    // ------------------------------------------------------------------ Größe, Andocken, Arbeitsflächen
+
+    fn title_h(&self) -> i32 {
+        self.px(44.0)
+    }
+
+    /// Platz für Fenster: Bildschirm ohne Leiste, mit etwas Abstand
+    fn work_area(&self) -> Rect {
+        let g = self.px(8.0);
+        let bar = self.bar_rect();
+        if self.settings.get("bar.position") == "bottom" {
+            Rect::new(g, g, self.w - 2 * g, bar.y - 2 * g)
+        } else {
+            Rect::new(g, bar.bottom() + g, self.w - 2 * g, self.h - bar.bottom() - 2 * g)
+        }
+    }
+
+    fn tile_rect(&self, t: Tile) -> Option<Rect> {
+        let a = self.work_area();
+        let g = self.px(8.0);
+        let half = (a.w - g) / 2;
+        match t {
+            Tile::Free => None,
+            Tile::Max => Some(a),
+            Tile::Left => Some(Rect::new(a.x, a.y, half, a.h)),
+            Tile::Right => Some(Rect::new(a.right() - half, a.y, half, a.h)),
+        }
+    }
+
+    /// Fensterrahmen setzen und der App die neue Größe melden.
+    fn set_frame(&mut self, id: u32, r: Rect) {
+        self.damage_window(id);
+        let th = self.title_h();
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        let resized = w.frame.w != r.w || w.frame.h != r.h;
+        w.frame = r;
+        let max = w.tile == Tile::Max;
+        self.damage_window(id);
+        if resized {
+            self.actions.push(Action::Configure(id, r.w, r.h - th, max));
+        }
+    }
+
+    /// Andocken (links/rechts/maximiert) oder zurück auf die frühere Größe.
+    pub fn set_tile(&mut self, id: u32, t: Tile) {
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        if w.tile == Tile::Free {
+            w.restore = w.frame;
+        }
+        let restore = w.restore;
+        w.tile = t;
+        let r = self.tile_rect(t).unwrap_or(restore);
+        self.set_frame(id, r);
+    }
+
+    fn toggle_tile(&mut self, t: Tile) {
+        if let Some(id) = self.focused() {
+            let cur = self.windows.iter().find(|w| w.id == id).map(|w| w.tile);
+            self.set_tile(id, if cur == Some(t) { Tile::Free } else { t });
+        }
+    }
+
+    /// Arbeitsfläche wechseln.
+    pub fn switch_ws(&mut self, n: u8) {
+        if n >= WORKSPACES || n == self.ws {
+            return;
+        }
+        self.ws = n;
+        self.drag = None;
+        self.snap = None;
+        self.snap = None;
+        self.damage_all();
+        let f = self.focused();
+        self.actions.push(Action::Focus(f));
+    }
+
+    /// Fokussiertes Fenster auf eine andere Arbeitsfläche schieben.
+    fn move_to_ws(&mut self, n: u8) {
+        if n >= WORKSPACES || n == self.ws {
+            return;
+        }
+        if let Some(id) = self.focused() {
+            self.damage_window(id);
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                w.ws = n;
+            }
+            self.bar_changed();
+            let f = self.focused();
+            self.actions.push(Action::Focus(f));
+        }
+    }
+
+    /// Fensterkante unter dem Zeiger (auch knapp außerhalb des Rahmens).
+    fn edge_at(&self, x: f32, y: f32) -> Option<(u32, u8)> {
+        let band = self.px(6.0);
+        let (x, y) = (x as i32, y as i32);
+        for w in self.windows.iter().rev().filter(|w| !w.closing && w.ws == self.ws) {
+            let f = w.frame;
+            if !f.inset(-band).contains(x, y) {
+                continue;
+            }
+            if w.tile == Tile::Max {
+                return None;
+            }
+            let mut e = 0;
+            if x < f.x + band {
+                e |= 1;
+            }
+            if x >= f.right() - band {
+                e |= 2;
+            }
+            if y < f.y + band / 2 {
+                e |= 4;
+            }
+            if y >= f.bottom() - band {
+                e |= 8;
+            }
+            return (e != 0).then_some((w.id, e));
+        }
+        None
+    }
+
+    fn snap_target(&self, x: f32, y: f32) -> Option<Tile> {
+        let edge = self.px(4.0) as f32;
+        if x <= edge {
+            Some(Tile::Left)
+        } else if x >= self.w as f32 - 1.0 - edge {
+            Some(Tile::Right)
+        } else if y <= edge {
+            Some(Tile::Max)
+        } else {
+            None
+        }
     }
 
     fn focus(&mut self, id: u32) {
@@ -744,7 +936,7 @@ impl Desktop {
     }
 
     fn window_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.windows.iter().rposition(|w| !w.closing && w.frame.contains(x as i32, y as i32))
+        self.windows.iter().rposition(|w| !w.closing && w.ws == self.ws && w.frame.contains(x as i32, y as i32))
     }
 
     fn close_button(&self, w: &Window) -> Rect {
@@ -807,7 +999,7 @@ impl Desktop {
             let w = &self.windows[idx];
             if let Some(img) = &w.content {
                 if (scale - 1.0).abs() < 0.005 {
-                    blit_rounded(cv, img, body.x, body.y, &shape, radius);
+                    blit_rounded(cv, img, body, &shape, radius);
                 } else {
                     let dst = Rect::new(body.x, body.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
                     let old = cv.clip();
@@ -834,8 +1026,15 @@ impl Desktop {
         let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false);
         if !covered {
             cv.copy_image(&self.wallpaper, 0, 0);
+            if let Some((_, r)) = self.snap {
+                let rad = self.settings.num("windows.radius", 14.0) * self.s;
+                cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
+                cv.stroke_rrect(r, rad, 1.5, &Paint::Solid(self.pal.accent.with_alpha(0.7)), true);
+            }
             for i in 0..self.windows.len() {
-                self.draw_window(cv, i, now);
+                if self.windows[i].ws == self.ws {
+                    self.draw_window(cv, i, now);
+                }
             }
             // Fertig geschlossene Fenster entfernen
             self.windows.retain(|w| !(w.closing && !w.open.running(now)));
@@ -915,15 +1114,67 @@ impl Desktop {
         if self.lock.is_some() {
             return;
         }
-        if let Some((id, ox, oy)) = self.drag {
-            self.damage_window(id);
-            let top_min = self.bar_rect().bottom() - self.px(40.0);
-            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-                w.frame.x = (x - ox) as i32;
-                w.frame.y = ((y - oy) as i32).max(top_min);
+        match self.drag {
+            Some(Drag::Move { id, mut ox, oy, sx, sy }) => {
+                let top_min = self.bar_rect().bottom() - self.px(40.0);
+                let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
+                let (tile, frame, restore) = (w.tile, w.frame, w.restore);
+                // Angedocktes Fenster losziehen: frühere Größe, Zeiger bleibt an derselben Stelle der Titelzeile
+                if tile != Tile::Free {
+                    if (x - sx).abs() + (y - sy).abs() < self.px(12.0) as f32 {
+                        return;
+                    }
+                    ox = ox * restore.w as f32 / frame.w.max(1) as f32;
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        w.tile = Tile::Free;
+                    }
+                    self.drag = Some(Drag::Move { id, ox, oy, sx, sy });
+                    self.set_frame(id, Rect::new((x - ox) as i32, ((y - oy) as i32).max(top_min), restore.w, restore.h));
+                } else {
+                    self.damage_window(id);
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        w.frame.x = (x - ox) as i32;
+                        w.frame.y = ((y - oy) as i32).max(top_min);
+                    }
+                    self.damage_window(id);
+                }
+                // Vorschau beim Andocken an Bildschirmränder
+                let snap = self.snap_target(x, y).and_then(|t| self.tile_rect(t).map(|r| (t, r)));
+                if snap.map(|s| s.0) != self.snap.map(|s| s.0) {
+                    for r in [self.snap.map(|s| s.1), snap.map(|s| s.1)].into_iter().flatten() {
+                        self.add_damage(r.inset(-self.px(4.0)));
+                    }
+                    self.snap = snap;
+                }
+                return;
             }
-            self.damage_window(id);
-            return;
+            Some(Drag::Resize { id, edges, sx, sy, start }) => {
+                let (dx, dy) = ((x - sx) as i32, (y - sy) as i32);
+                let (mw, mh) = (self.px(MIN_W as f32), self.px(MIN_H as f32) + self.title_h());
+                let mut r = start;
+                if edges & 1 != 0 {
+                    let nx = (start.x + dx).min(start.right() - mw);
+                    r.w = start.right() - nx;
+                    r.x = nx;
+                }
+                if edges & 2 != 0 {
+                    r.w = (start.w + dx).max(mw);
+                }
+                if edges & 4 != 0 {
+                    let ny = (start.y + dy).min(start.bottom() - mh).max(self.bar_rect().bottom() - self.px(40.0));
+                    r.h = start.bottom() - ny;
+                    r.y = ny;
+                }
+                if edges & 8 != 0 {
+                    r.h = (start.h + dy).max(mh);
+                }
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                    w.tile = Tile::Free;
+                }
+                self.set_frame(id, r);
+                return;
+            }
+            None => {}
         }
         // Hover in der Leiste
         let items = self.bar_items();
@@ -976,7 +1227,11 @@ impl Desktop {
         }
         let (x, y) = self.pointer;
         if !pressed {
-            if self.drag.take().is_some() {
+            if let Some(d) = self.drag.take() {
+                if let (Drag::Move { id, .. }, Some((t, r))) = (d, self.snap.take()) {
+                    self.add_damage(r.inset(-self.px(4.0)));
+                    self.set_tile(id, t);
+                }
                 return;
             }
             if let Some(id) = self.focused() {
@@ -1017,14 +1272,29 @@ impl Desktop {
                 BarKind::Logo => self.open_menu(now),
                 BarKind::App(a) => {
                     let app = self.apps[a].clone();
-                    if let Some(w) = self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing).map(|w| w.id) {
+                    let found = self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing && w.ws == self.ws).or_else(|| self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing)).map(|w| (w.id, w.ws));
+                    if let Some((w, ws)) = found {
+                        self.switch_ws(ws);
                         self.focus(w);
                     } else {
                         self.actions.push(Action::Launch(app.exec));
                     }
                 }
                 BarKind::Clock => self.open_search(now),
+                BarKind::Workspaces => {
+                    let r = it.rect;
+                    let i = (0..WORKSPACES).min_by_key(|&i| (self.ws_dot_x(r, i) - x as i32).abs()).unwrap_or(0);
+                    self.switch_ws(i);
+                }
                 _ => {}
+            }
+            return;
+        }
+        // Fensterkante: Größe ändern
+        if let Some((id, edges)) = self.edge_at(x, y) {
+            self.focus(id);
+            if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                self.drag = Some(Drag::Resize { id, edges, sx: x, sy: y, start: w.frame });
             }
             return;
         }
@@ -1038,9 +1308,21 @@ impl Desktop {
                 return;
             }
             let body = self.body_rect(w);
-            if !body.contains(x as i32, y as i32) || self.mods.logo {
-                // Titelzeile (oder Super + Ziehen überall): verschieben
-                self.drag = Some((id, x - w.frame.x as f32, y - w.frame.y as f32));
+            if self.mods.logo && code == 0x111 {
+                // Super + rechte Maustaste: Größe von der nächsten Ecke aus ändern
+                let f = w.frame;
+                let e = (if x < (f.x + f.w / 2) as f32 { 1 } else { 2 }) | (if y < (f.y + f.h / 2) as f32 { 4 } else { 8 });
+                self.drag = Some(Drag::Resize { id, edges: e, sx: x, sy: y, start: f });
+            } else if !body.contains(x as i32, y as i32) || self.mods.logo {
+                // Titelzeile (oder Super + Ziehen überall): verschieben; Doppelklick maximiert
+                let (frame, tile) = (w.frame, w.tile);
+                if !self.mods.logo && self.title_click.0 == id && now.saturating_sub(self.title_click.1) < 400 {
+                    self.title_click = (0, 0);
+                    self.set_tile(id, if tile == Tile::Max { Tile::Free } else { Tile::Max });
+                    return;
+                }
+                self.title_click = (id, now);
+                self.drag = Some(Drag::Move { id, ox: x - frame.x as f32, oy: y - frame.y as f32, sx: x, sy: y });
             } else {
                 self.actions.push(Action::ButtonToClient(id, code, true));
             }
@@ -1128,13 +1410,40 @@ impl Desktop {
                     self.open_menu(now);
                     return true;
                 }
+                Key::Left => {
+                    self.toggle_tile(Tile::Left);
+                    return true;
+                }
+                Key::Right => {
+                    self.toggle_tile(Tile::Right);
+                    return true;
+                }
+                Key::Up => {
+                    self.toggle_tile(Tile::Max);
+                    return true;
+                }
+                Key::Down => {
+                    if let Some(id) = self.focused() {
+                        self.set_tile(id, Tile::Free);
+                    }
+                    return true;
+                }
                 _ => {}
+            }
+            // Super+1…4: Arbeitsfläche, mit Umschalt: Fenster dorthin schieben (Tasten 1–4 = Code 2–5)
+            if (2..2 + WORKSPACES as u16).contains(&code) {
+                let n = (code - 2) as u8;
+                if self.mods.shift {
+                    self.move_to_ws(n);
+                } else {
+                    self.switch_ws(n);
+                }
+                return true;
             }
         }
         if pressed && self.mods.alt && key == Key::Tab {
             // Alt+Tab: unterstes Fenster nach oben holen
-            if self.windows.len() > 1 {
-                let id = self.windows[0].id;
+            if let Some(id) = self.windows.iter().find(|w| w.ws == self.ws && !w.closing).map(|w| w.id) {
                 self.focus(id);
             }
             return true;
@@ -1373,16 +1682,17 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
 }
 
 /// Fensterinhalt zeichnen; Pixel außerhalb der abgerundeten Form werden ausgeblendet.
-fn blit_rounded(cv: &mut Canvas, img: &Image, x: i32, y: i32, shape: &RRect, radius: f32) {
-    let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip());
+fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32) {
+    let (x, y) = (body.x, body.y);
+    let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip()).intersect(&body);
     let zone = (radius * 1.2).ceil() as i32 + 1;
-    let bottom = y + img.h;
+    let bottom = body.bottom();
     for py in dst.y..dst.bottom() {
         let corner_row = py >= bottom - zone;
         let srow = ((py - y) * img.w) as usize;
         for px in dst.x..dst.right() {
             let mut s = img.px[srow + (px - x) as usize];
-            if corner_row && (px < x + zone || px >= x + img.w - zone) {
+            if corner_row && (px < x + zone || px >= body.right() - zone) {
                 let c = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
                 if c <= 0.0 {
                     continue;

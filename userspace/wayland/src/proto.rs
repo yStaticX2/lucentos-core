@@ -119,5 +119,6 @@ pub mod toplevel {
     pub const REQ_MOVE: u16 = 5;
     pub const EV_CONFIGURE: u16 = 0;
     pub const EV_CLOSE: u16 = 1;
+    pub const STATE_MAXIMIZED: u32 = 1;
     pub const STATE_ACTIVATED: u32 = 4;
 }

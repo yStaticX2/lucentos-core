@@ -64,6 +64,20 @@ fn preview(args: &[String]) {
                 d.set_content(id, img);
             }
         }
+        "tiles" => {
+            // Zwei angedockte Fenster, ein drittes auf Arbeitsfläche 2
+            let other = d.add_window("Dateien", "files", 600, 400, 0);
+            d.windows.iter_mut().for_each(|w| w.ws = 1);
+            let _ = other;
+            for (t, a, tile) in [("Einstellungen", "settings", desktop::Tile::Left), ("Terminal", "terminal", desktop::Tile::Right)] {
+                let id = d.add_window(t, a, 600, 400, 0);
+                d.set_tile(id, tile);
+                let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+                let mut img = Image::new(body.w, body.h);
+                img.canvas().clear(lucent_ui::Color::rgba(28, 28, 30, 0.0));
+                d.set_content(id, img);
+            }
+        }
         _ => {}
     }
     d.finish_animations();
@@ -239,7 +253,19 @@ fn run() -> Result<(), String> {
         }
 
         let mut over_window = false;
-        for a in std::mem::take(&mut desk.actions) {
+        // Beim Ziehen entstehen viele Größenänderungen: nur die letzte je Fenster senden.
+        let mut acts = std::mem::take(&mut desk.actions);
+        let mut seen = Vec::new();
+        for i in (0..acts.len()).rev() {
+            if let Action::Configure(id, ..) = acts[i] {
+                if seen.contains(&id) {
+                    acts.remove(i);
+                } else {
+                    seen.push(id);
+                }
+            }
+        }
+        for a in acts {
             match a {
                 Action::Launch(exec) => apps::launch(&exec),
                 Action::PowerOff => init_command("poweroff"),
@@ -266,6 +292,7 @@ fn run() -> Result<(), String> {
                 Action::ButtonToClient(id, b, pressed) => server.button(id, b, pressed),
                 Action::ScrollToClient(id, dx, dy) => server.scroll(id, dx, dy),
                 Action::Focus(id) => server.set_keyboard_focus(id),
+                Action::Configure(id, w, h, max) => server.configure(id, w, h, max),
             }
         }
         // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren

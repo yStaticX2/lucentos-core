@@ -72,6 +72,17 @@ shot fetch
 tippe n o t i f y spc h a l l o spc w e l t ret
 sleep 1.5
 shot mitteilung
+sleep 5
+
+# Terminal links andocken, Arbeitsfläche 2 und zurück
+mon "sendkey meta_l-left"
+sleep 2
+shot angedockt
+mon "sendkey meta_l-2"
+sleep 1.5
+shot arbeitsflaeche-2
+mon "sendkey meta_l-1"
+sleep 1.5
 
 # Passwort setzen (passwd fragt ohne bisheriges Passwort nur zweimal das neue ab)
 tippe p a s s w d ret

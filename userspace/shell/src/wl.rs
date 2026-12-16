@@ -519,6 +519,26 @@ impl Server {
         false
     }
 
+    /// Neue Größe an die App melden (xdg_toplevel.configure).
+    pub fn configure(&mut self, win: u32, w: i32, h: i32, maximized: bool) {
+        let Some(&(cid, sid)) = self.windows.get(&win) else { return };
+        let Some(ci) = self.client_index(cid) else { return };
+        let serial = self.next_serial();
+        let active = self.keyboard_focus == Some(win);
+        let c = &mut self.clients[ci];
+        let Some(Obj::Surface(s)) = c.objs.get(&sid) else { return };
+        let (Some(tl), Some(xdg)) = (s.toplevel, s.xdg) else { return };
+        let mut states = Vec::new();
+        if maximized {
+            states.extend_from_slice(&toplevel::STATE_MAXIMIZED.to_ne_bytes());
+        }
+        if active {
+            states.extend_from_slice(&toplevel::STATE_ACTIVATED.to_ne_bytes());
+        }
+        c.conn.send(tl, toplevel::EV_CONFIGURE, Args::new().i(w.max(1)).i(h.max(1)).arr(&states));
+        c.conn.send(xdg, xdg_surface::EV_CONFIGURE, Args::new().u(serial));
+    }
+
     pub fn set_keyboard_focus(&mut self, win: Option<u32>) {
         if self.keyboard_focus == win {
             return;
