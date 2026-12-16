@@ -34,3 +34,7 @@
 1. Fenstergröße ändern, Kacheln, Arbeitsflächen
 2. WLAN (Kernel-Treiber + eigener WPA-Client)
 3. Installer auf die Festplatte, Updates
+4. AUR-Pakete mit yay (Wunsch). Achtung: yay braucht pacman, makepkg und die glibc
+   von Arch, die das eigene System nicht hat. Weg noch offen, Empfehlung: eine
+   Arch-Umgebung als Container (eigenes Werkzeug, ähnlich distrobox), in der yay läuft;
+   die Programme erscheinen trotzdem im Startmenü des Systems.
