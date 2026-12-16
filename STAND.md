@@ -34,7 +34,12 @@
 1. Fenstergröße ändern, Kacheln, Arbeitsflächen
 2. WLAN (Kernel-Treiber + eigener WPA-Client)
 3. Installer auf die Festplatte, Updates
-4. AUR-Pakete mit yay (Wunsch). Achtung: yay braucht pacman, makepkg und die glibc
-   von Arch, die das eigene System nicht hat. Weg noch offen, Empfehlung: eine
-   Arch-Umgebung als Container (eigenes Werkzeug, ähnlich distrobox), in der yay läuft;
-   die Programme erscheinen trotzdem im Startmenü des Systems.
+4. Apps installieren: Arch-Container mit pacman und yay (entschieden 16.12.2026)
+   - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,
+     pacman-key einrichten, yay aus dem AUR bauen
+   - Start in eigenen Namespaces (Mount, PID), geteilt: /home, Netzwerk, /dev/dri,
+     Wayland-Socket, Sound; keine Sandbox wie bei Flatpak
+   - .desktop-Dateien aus dem Container erscheinen im Startmenü, Updates über pacman/yay
+   - offen: Herunterladen über HTTPS (eigenes TLS oder HTTP + Signaturprüfung)
+   - Voraussetzung für große Apps: mehr Wayland-Protokolle (GPU-Puffer, Zwischenablage,
+     Dateidialoge), D-Bus, PipeWire
