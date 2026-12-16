@@ -14,6 +14,7 @@ mod desktop;
 mod drm;
 mod input;
 mod vt;
+mod wl;
 
 use desktop::{Action, Desktop};
 use lucent_ui::Image;
@@ -111,6 +112,7 @@ fn run() -> Result<(), String> {
     let secs = desk.refresh_status();
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
+    let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
     let mut frame = Image::new(drm.width, drm.height);
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
@@ -124,6 +126,10 @@ fn run() -> Result<(), String> {
             let mut cv = frame.canvas();
             desk.render(&mut cv, dmg, now);
             drm.present(&frame, dmg);
+            server.frame_done();
+        } else if !desk.has_damage() && server.has_pending_frames() && !drm.flip_pending {
+            // Nichts Sichtbares geändert: Apps trotzdem weiterzeichnen lassen.
+            server.frame_done();
         }
 
         // Fds: drm, input-hotplug, settings, clock, geräte…
@@ -135,6 +141,8 @@ fn run() -> Result<(), String> {
             lsys::PollFd::new(clock),
         ];
         fds.extend(dev_fds.iter().map(|&fd| lsys::PollFd::new(fd)));
+        let wl_start = fds.len();
+        fds.extend(server.poll_fds());
         // Mit laufender Animation, aber ohne Page-Flip-Ereignis: nach einem Bild weiterzeichnen.
         let timeout = if animating && !drm.flip_pending { (1000 / drm.refresh.max(30)) as i32 } else { -1 };
         if lsys::poll(&mut fds, timeout).is_err() {
@@ -160,20 +168,24 @@ fn run() -> Result<(), String> {
             let secs = desk.refresh_status();
             lsys::timerfd_set(clock, secs.max(1) * 1_000_000_000);
         }
-        for pfd in &fds[4..] {
+        server.dispatch(&fds[wl_start..], &mut desk, now);
+        for pfd in &fds[4..wl_start] {
             if pfd.readable() || pfd.hangup() {
                 input.read(pfd.fd, now, &mut events);
             }
         }
 
+        let mut moved = false;
         for ev in events.drain(..) {
             match ev {
                 input::Event::Motion(dx, dy) => {
+                    moved = true;
                     let (x, y) = desk.pointer;
                     desk.pointer_motion(x + dx, y + dy);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
                 }
                 input::Event::Absolute(nx, ny) => {
+                    moved = true;
                     desk.pointer_motion(nx * desk.w as f32, ny * desk.h as f32);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
                 }
@@ -189,17 +201,32 @@ fn run() -> Result<(), String> {
             }
         }
 
+        let mut over_window = false;
         for a in std::mem::take(&mut desk.actions) {
             match a {
                 Action::Launch(exec) => apps::launch(&exec),
                 Action::PowerOff => init_command("poweroff"),
                 Action::Reboot => init_command("reboot"),
                 Action::Lock => {} // Sperrbildschirm folgt
-                Action::Close(id) => desk.remove_window(id, now),
-                // Weitergabe an Wayland-Clients folgt mit dem Wayland-Server.
-                _ => {}
+                Action::Close(id) => {
+                    if !server.close(id) {
+                        desk.remove_window(id, now);
+                    }
+                }
+                Action::KeyToClient(id, code, pressed) => server.key(id, code, pressed),
+                Action::PointerToClient(id, x, y) => {
+                    over_window = true;
+                    server.motion(id, x, y)
+                }
+                Action::ButtonToClient(id, b, pressed) => server.button(id, b, pressed),
+                Action::ScrollToClient(id, dx, dy) => server.scroll(id, dx, dy),
+                Action::Focus(id) => server.set_keyboard_focus(id),
             }
         }
+        if moved && !over_window {
+            server.pointer_leave_all();
+        }
+        server.flush_all();
     }
 }
 

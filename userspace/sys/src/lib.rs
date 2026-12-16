@@ -282,6 +282,14 @@ pub fn ignore_signal(sig: i32) {
     }
 }
 
+/// Standardverhalten eines Signals wiederherstellen (z. B. im Kind vor exec).
+pub fn default_signal(sig: i32) {
+    let act: [u64; 4] = [0 /* SIG_DFL */, 0, 0, 0];
+    unsafe {
+        let _ = syscall6(nr::RT_SIGACTION, sig as usize, act.as_ptr() as usize, 0, 8, 0, 0);
+    }
+}
+
 // ---------------------------------------------------------------- inotify
 
 pub const IN_MODIFY: u32 = 0x2;

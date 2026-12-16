@@ -104,6 +104,13 @@ pub fn launch(exec: &str) {
     let Some(cmd) = parts.next() else { return };
     let mut c = std::process::Command::new(cmd);
     c.args(parts).stdin(std::process::Stdio::null());
+    // Die Shell ignoriert SIGCHLD; Apps sollen wieder normal auf ihre Kinder warten können.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut c, || {
+            lsys::default_signal(lsys::SIGCHLD);
+            Ok(())
+        });
+    }
     if std::env::var("WAYLAND_DISPLAY").is_err() {
         c.env("WAYLAND_DISPLAY", "wayland-0");
     }

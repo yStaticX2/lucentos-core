@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "lsh"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+ "lucent-ui",
+]
+
+[[package]]
 name = "lsys"
 version = "0.1.0"
 
@@ -19,6 +27,16 @@ version = "0.1.0"
 dependencies = [
  "lsys",
  "lucent-ui",
+ "lucent-wayland",
+]
+
+[[package]]
+name = "lucent-term"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+ "lucent-ui",
+ "lucent-wayland",
 ]
 
 [[package]]

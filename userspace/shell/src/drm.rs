@@ -158,7 +158,6 @@ struct Cursor2 {
 
 const SET_MASTER: usize = io(DRM, 0x1e);
 const GET_RESOURCES: usize = iowr(DRM, 0xA0, size_of::<CardRes>());
-const GET_CRTC: usize = iowr(DRM, 0xA1, size_of::<Crtc>());
 const SET_CRTC: usize = iowr(DRM, 0xA2, size_of::<Crtc>());
 const GET_ENCODER: usize = iowr(DRM, 0xA6, size_of::<GetEncoder>());
 const GET_CONNECTOR: usize = iowr(DRM, 0xA7, size_of::<GetConnector>());
@@ -376,6 +375,7 @@ impl Drm {
         }
     }
 
+    #[allow(dead_code)]
     pub fn hide_cursor(&mut self, hidden: bool) {
         if let Some((handle, _, hx, hy)) = self.cursor {
             let mut c = Cursor2 {

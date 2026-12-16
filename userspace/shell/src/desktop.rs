@@ -668,6 +668,16 @@ impl Desktop {
         self.bar_changed();
     }
 
+    /// App möchte verschoben werden (xdg_toplevel.move): Ziehen mit dem Zeiger beginnen.
+    pub fn begin_move_focused(&mut self) {
+        if let Some(id) = self.focused() {
+            let (x, y) = self.pointer;
+            if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                self.drag = Some((id, x - w.frame.x as f32, y - w.frame.y as f32));
+            }
+        }
+    }
+
     pub fn focused(&self) -> Option<u32> {
         self.windows.iter().rev().find(|w| !w.closing).map(|w| w.id)
     }

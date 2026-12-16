@@ -36,7 +36,7 @@ jobs:
         run: cargo test --release --workspace --exclude lucent-init
 
       - name: Image bauen
-        run: bash image/build.sh
+        run: LUCENT_DEBUG=1 bash image/build.sh
 
       - name: Vorschaubilder rendern
         run: |

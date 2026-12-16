@@ -34,6 +34,8 @@ RFS="$WORK/rootfs"
 rm -rf "$RFS"
 mkdir -p "$RFS"/{bin,dev,proc,sys,run,tmp,root,home/lucent,lib/firmware,usr/share/fonts/lucent}
 cp -a "$ROOT/image/rootfs/." "$RFS/"
+# Testabbild: Dienstausgaben auf die serielle Konsole (siehe lucent-init)
+[ "${LUCENT_DEBUG:-0}" = 1 ] && touch "$RFS/etc/lucent/debug"
 for b in lucent-init lucent-shell; do
   install -m 0755 "$BIN/$b" "$RFS/bin/$b"
 done

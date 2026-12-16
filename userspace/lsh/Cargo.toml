@@ -1,0 +1,9 @@
+[package]
+name = "lsh"
+version.workspace = true
+edition.workspace = true
+description = "Kleine eigene Kommandozeile von LucentOS Core mit eingebauten Befehlen"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }

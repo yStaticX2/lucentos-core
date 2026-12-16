@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["sys", "init", "ui", "wayland", "shell"]
+members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term"]
 
 [workspace.package]
 version = "0.1.0"

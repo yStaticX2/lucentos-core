@@ -47,6 +47,14 @@ mon "sendkey e"
 sleep 3
 shot search
 
+# Terminal starten (erster Treffer) und eine Zeile eintippen
+mon "sendkey ret"
+sleep 8
+shot terminal
+for k in f e t c h ret; do mon "sendkey $k"; sleep 0.3; done
+sleep 4
+shot fetch
+
 mon "quit" || true
 wait "$QPID" 2>/dev/null || true
 echo "---- serielle Konsole ----"

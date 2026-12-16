@@ -1,0 +1,10 @@
+[package]
+name = "lucent-term"
+version.workspace = true
+edition.workspace = true
+description = "Terminal von LucentOS Core"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }
+lucent-wayland = { path = "../wayland" }
