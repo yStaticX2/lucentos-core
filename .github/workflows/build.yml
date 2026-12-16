@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
-            dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools \
+            ccache dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools \
             qemu-system-x86 ovmf socat netpbm
           rustup target add x86_64-unknown-linux-musl
           # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
@@ -31,11 +31,24 @@ jobs:
             work/fonts
           key: lucent-deps-v1
 
+      # Übersetzte Kernel-Teile: Jeder Lauf speichert einen neuen Stand und startet
+      # vom letzten gespeicherten.
+      - name: Cache (Kernel-Übersetzungen)
+        uses: actions/cache@v4
+        with:
+          path: work/ccache
+          key: kernel-ccache-${{ github.run_id }}
+          restore-keys: kernel-ccache-
+
       - name: Rust-Tests
         working-directory: userspace
         run: cargo test --release --workspace
 
       - name: Image bauen
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/work/ccache
+          CCACHE_MAXSIZE: 1500M
+          CCACHE_COMPRESS: "true"
         run: LUCENT_DEBUG=1 bash image/build.sh
 
       - name: Vorschaubilder rendern

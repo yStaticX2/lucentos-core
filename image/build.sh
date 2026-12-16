@@ -114,7 +114,13 @@ echo "Kernel $KVER"
 
 log "Kernel konfigurieren"
 cd "$KSRC"
-make -s x86_64_defconfig
+# ccache: Bereits übersetzte Kernel-Teile werden zwischen CI-Läufen wiederverwendet.
+# Feste Bau-Angaben, damit sich die Dateien nicht bei jedem Lauf unterscheiden.
+KCC="gcc"
+command -v ccache > /dev/null && KCC="ccache gcc"
+export KBUILD_BUILD_USER=lucent KBUILD_BUILD_HOST=lucentos
+export KBUILD_BUILD_TIMESTAMP="$(date -u +%Y-%m-%d)"
+make -s CC="$KCC" x86_64_defconfig
 {
   cat "$ROOT/kernel/lucent.config"
   echo "CONFIG_INITRAMFS_SOURCE=\"$LIST\""
@@ -122,7 +128,7 @@ make -s x86_64_defconfig
   echo "CONFIG_INITRAMFS_ROOT_GID=0"
 } > "$WORK/lucent-full.config"
 ./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
-make -s olddefconfig
+make -s CC="$KCC" olddefconfig
 # Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
 for opt in CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
@@ -130,7 +136,9 @@ done
 cp .config "$OUT/kernel.config"
 
 log "Kernel bauen ($JOBS Kerne)"
-make -s -j"$JOBS" bzImage
+command -v ccache > /dev/null && ccache -z > /dev/null
+make -s -j"$JOBS" CC="$KCC" bzImage
+command -v ccache > /dev/null && ccache -s | grep -Ei "hits|misses|cache size" || true
 cp arch/x86/boot/bzImage "$OUT/BOOTX64.EFI"
 ls -lh "$OUT/BOOTX64.EFI"
 
