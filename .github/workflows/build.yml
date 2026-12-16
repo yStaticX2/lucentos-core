@@ -45,6 +45,10 @@ jobs:
           for s in desktop search calc menu windows; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
+          cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
+          for p in look windows input about; do
+            HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
+          done
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test

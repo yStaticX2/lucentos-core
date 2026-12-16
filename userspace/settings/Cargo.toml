@@ -1,0 +1,10 @@
+[package]
+name = "lucent-settings"
+version.workspace = true
+edition.workspace = true
+description = "Einstellungen von LucentOS Core"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }
+lucent-wayland = { path = "../wayland" }
