@@ -141,7 +141,8 @@ EFI_SIZE_MB=$(( $(stat -c %s "$OUT/BOOTX64.EFI") / 1048576 + 16 ))
 ESP="$WORK/esp.img"
 rm -f "$ESP" "$IMG"
 truncate -s "${EFI_SIZE_MB}M" "$ESP"
-mkfs.vfat -F 32 -n LUCENTOS "$ESP" > /dev/null
+# FAT-Typ selbst wählen lassen: FAT32 braucht mindestens 65525 Cluster, sonst lehnt UEFI es ab.
+mkfs.vfat -n LUCENTOS "$ESP" > /dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT
 mcopy -i "$ESP" "$OUT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
 # GPT: 1 MiB Vorlauf, eine EFI-Systempartition, 1 MiB Platz für die Sicherungstabelle.

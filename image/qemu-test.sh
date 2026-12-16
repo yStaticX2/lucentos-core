@@ -59,3 +59,9 @@ mon "quit" || true
 wait "$QPID" 2>/dev/null || true
 echo "---- serielle Konsole ----"
 cat "$DIR/serial.log"
+
+# Ohne Startmeldung von lucent-init gilt der Test als fehlgeschlagen.
+if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
+  echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2
+  exit 1
+fi
