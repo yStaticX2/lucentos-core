@@ -58,10 +58,6 @@ jobs:
       - name: Fremde Wayland-Apps testen
         run: bash image/wayland-test.sh
 
-      - name: Arch-Container testen (lucent-box, yay, Firefox)
-        timeout-minutes: 25
-        run: bash image/box-test.sh
-
       - name: Vorschaubilder rendern
         run: |
           mkdir -p out/preview
@@ -79,6 +75,11 @@ jobs:
 
       # Speicher für CI-Dateien ist pro Konto begrenzt: kurze Aufbewahrung, keine
       # doppelten Dateien (der Kernel steckt schon im Image), Fehler brechen nichts ab.
+      - name: Arch-Container testen (lucent-box, yay, Firefox)
+        if: always()
+        timeout-minutes: 25
+        run: bash image/box-test.sh
+
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:

@@ -142,6 +142,7 @@ fn env(cmd: &mut Command, u: &User) {
     cmd.env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("GDK_BACKEND", "wayland");
     cmd.env("QT_QPA_PLATFORM", "wayland").env("SDL_VIDEODRIVER", "wayland").env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
     cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", runtime_dir(u)));
 }
 
 /// Als Benutzer ausführen
@@ -159,6 +160,52 @@ fn as_user(cmd: &mut Command, u: &User) {
         });
     }
     cmd.current_dir(if Path::new(&u.home).is_dir() { u.home.as_str() } else { "/" });
+}
+
+fn runtime_dir(u: &User) -> String {
+    std::env::var("XDG_RUNTIME_DIR").unwrap_or(format!("/run/user/{}", u.uid))
+}
+
+/// Hintergrunddienst als Benutzer starten (eigene Sitzung, keine Ein-/Ausgabe)
+fn daemon(u: &User, prog: &str, args: &[&str]) {
+    if !Path::new(prog).exists() {
+        return;
+    }
+    let mut c = Command::new(prog);
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    as_user(&mut c, u);
+    unsafe {
+        c.pre_exec(|| {
+            let _ = lsys::setsid();
+            Ok(())
+        });
+    }
+    let _ = c.spawn();
+}
+
+/// Sitzungsdienste der Apps: D-Bus-Sitzungsbus und Sound (PipeWire), einmal je Sitzung.
+/// Sie laufen im Container und leben, solange die Sitzung läuft.
+fn session_services(u: &User) {
+    let rt = runtime_dir(u);
+    if !Path::new(&rt).is_dir() {
+        return;
+    }
+    let bus = format!("{rt}/bus");
+    if !Path::new(&bus).exists() {
+        let addr = format!("--address=unix:path={bus}");
+        daemon(u, "/usr/bin/dbus-daemon", &["--session", "--nofork", "--nopidfile", &addr]);
+        for _ in 0..50 {
+            if Path::new(&bus).exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    if Path::new("/usr/bin/pipewire").exists() && !Path::new(&format!("{rt}/pipewire-0")).exists() {
+        daemon(u, "/usr/bin/pipewire", &[]);
+        daemon(u, "/usr/bin/wireplumber", &[]);
+        daemon(u, "/usr/bin/pipewire-pulse", &[]);
+    }
 }
 
 fn run(cmd: &mut Command) -> ExitStatus {
@@ -249,8 +296,8 @@ fn setup(root: &str, apps: &str, u: &User) {
     if !root_cmd(&["pacman-key", "--init"]) || !root_cmd(&["pacman-key", "--populate", "archlinux"]) {
         die("pacman-key fehlgeschlagen");
     }
-    say("Werkzeuge installieren (base-devel, git, sudo)");
-    if !root_cmd(&["pacman", "-Syu", "--noconfirm", "--needed", "base-devel", "git", "sudo"]) {
+    say("Werkzeuge installieren (base-devel, git, sudo, PipeWire)");
+    if !root_cmd(&["pacman", "-Syu", "--noconfirm", "--needed", "base-devel", "git", "sudo", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa"]) {
         die("pacman fehlgeschlagen");
     }
     root_cmd(&["locale-gen"]);
@@ -394,6 +441,11 @@ fn main() {
     let root = ROOT;
     let apps = APPS;
     let u = caller();
+    // Ganz root werden (auch die reale ID): Shells wie bash geben sonst die Rechte ab.
+    // Programme für den Benutzer wechseln vor dem Start ausdrücklich zu ihm (as_user).
+    if lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
+        die("Root-Rechte lassen sich nicht übernehmen");
+    }
     let rest: Vec<String> = args[1..].to_vec();
     match cmd.as_str() {
         "einrichten" | "setup" => setup(root, apps, &u),
@@ -435,6 +487,9 @@ fn main() {
                 }
             };
             as_user(&mut c, &u);
+            if cmd == "run" || cmd == "shell" {
+                session_services(&u);
+            }
             if cmd == "run" {
                 // Programm ersetzt lucent-box (keine Rechte mehr übrig)
                 let e = c.exec();

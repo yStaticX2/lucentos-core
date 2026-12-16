@@ -31,6 +31,14 @@ lucent-box run yay --version || fehler "yay fehlt"
 lucent-box yay -S --noconfirm --answerdiff=None --answerclean=None --answeredit=None pfetch > "$OUT/yay.log" 2>&1 || { fehler "yay -S pfetch"; tail -30 "$OUT/yay.log"; }
 lucent-box run pfetch || fehler "pfetch läuft nicht"
 
+echo "== Sitzungsdienste (D-Bus, PipeWire)"
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+lucent-box run busctl --user list 2>&1 | head -5 || fehler "D-Bus-Sitzungsbus"
+sleep 2
+lucent-box run wpctl status 2>&1 | head -15 || fehler "PipeWire"
+ls "$XDG_RUNTIME_DIR"
+
 echo "== Firefox mit pacman"
 lucent-box pacman -S --noconfirm --needed firefox noto-fonts > "$OUT/pacman.log" 2>&1 || { fehler "pacman -S firefox"; tail -30 "$OUT/pacman.log"; }
 ls /data/box/apps/
