@@ -33,12 +33,17 @@
 - Fremde Wayland-Apps: xkb-Belegung, Popup-Menüs, Unterflächen, Zwischenablage,
   xdg-decoration (GTK zeichnet selbst, foot/eigene Apps bekommen die LucentOS-Titelzeile);
   in CI geprüft mit foot, gtk4-demo und gtk4-widget-factory (`lucent-shell --headless`)
+- Apps aus Arch: `lucent-box` (Arch-Container auf /data, pacman + yay/AUR, sudo mit dem
+  Systempasswort, D-Bus-Sitzungsbus und PipeWire je Sitzung, Startmenü-Einträge mit echten
+  Symbolen). In CI geprüft: Einrichten, yay, AUR-Paket, Firefox im eigenen Compositor
+- Eigene Kryptografie und Netzwerk-Werkzeuge: TLS 1.3 (X25519, AES-GCM, RSA/ECDSA, X.509),
+  `lucent-fetch` (HTTPS), zstd- und tar-Entpacker, PNG/Deflate-Dekoder
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Apps-Grundlagen: D-Bus, Sound (PipeWire), Arch-Container; später GPU-Puffer (dmabuf),
-   Bildschirmskalierung, Texteingabe (IME)
+1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele, Bildschirmskalierung,
+   Texteingabe (IME), App-Verwaltung in den Einstellungen statt nur im Terminal
 2. WLAN (Kernel-Treiber + eigener WPA-Client)
 3. Installer auf die Festplatte, Updates
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
