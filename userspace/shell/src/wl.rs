@@ -1,85 +1,303 @@
-//! Eigener Wayland-Server (wl_compositor, wl_shm, wl_seat, wl_output, xdg_wm_base).
+//! Eigener Wayland-Server für LucentOS-Apps und fremde Programme (GTK, Qt, foot …).
 //!
-//! Apps zeichnen in gemeinsamen Speicher (wl_shm). Bei jedem `commit` kopiert der Server
-//! das Bild einmal in den Desktop und gibt den Puffer sofort frei – die App kann also
-//! direkt weiterzeichnen. Fensterrahmen, Titelzeile und Schatten zeichnet der Compositor.
+//! Unterstützt: wl_compositor/-subcompositor (Unterflächen), wl_shm (auch vergrößerte Pools),
+//! wl_seat mit xkb-Belegung, wl_output, xdg_wm_base (Fenster und Popup-Menüs mit
+//! Positionierung), wl_data_device_manager (Zwischenablage) und xdg-decoration.
+//!
+//! Apps zeichnen in gemeinsamen Speicher. Bei jedem `commit` kopiert der Server das Bild
+//! (samt Unterflächen, zugeschnitten auf die Fenstergeometrie) in den Desktop und gibt den
+//! Puffer sofort frei. Mit Server-Dekoration zeichnet der Compositor Titelzeile und Rahmen,
+//! sonst (GTK) die App selbst.
 
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, Tile};
+use crate::xkb;
 use lsys::PollFd;
-use lucent_ui::Image;
-use lucent_wayland::proto::*;
+use lucent_ui::keymap::Layout;
+use lucent_ui::{Image, Rect};
 use lucent_wayland::wire::{Args, Conn, Msg};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Globale Objekte: (Name, Schnittstelle, Version)
 const GLOBALS: &[(u32, &str, u32)] = &[
-    (1, compositor::NAME, compositor::VERSION),
-    (2, subcompositor::NAME, subcompositor::VERSION),
-    (3, shm::NAME, shm::VERSION),
-    (4, seat::NAME, seat::VERSION),
-    (5, output::NAME, output::VERSION),
-    (6, wm_base::NAME, wm_base::VERSION),
+    (1, "wl_compositor", 5),
+    (2, "wl_subcompositor", 1),
+    (3, "wl_shm", 1),
+    (4, "wl_seat", 7),
+    (5, "wl_output", 4),
+    (6, "xdg_wm_base", 5),
+    (7, "wl_data_device_manager", 3),
+    (8, "zxdg_decoration_manager_v1", 1),
 ];
 
-struct PoolMap {
+const SERVER_ID_START: u32 = 0xff00_0000;
+
+struct Pool {
+    fd: i32,
     ptr: *mut u8,
     len: usize,
 }
-impl Drop for PoolMap {
+impl Drop for Pool {
     fn drop(&mut self) {
         unsafe { lsys::munmap(self.ptr, self.len) };
+        lsys::close(self.fd);
     }
 }
 
-#[derive(Default)]
-struct SurfaceState {
-    pending: Option<u32>, // angehängter Puffer (0 = keiner)
-    attached: bool,
-    frame_pending: Vec<u32>,
-    xdg: Option<u32>,
-    toplevel: Option<u32>,
-    window: Option<u32>,
+struct Buf {
+    pool: Rc<RefCell<Pool>>,
+    offset: usize,
+    w: i32,
+    h: i32,
+    stride: i32,
+    opaque: bool,
+}
+
+/// xdg_positioner
+#[derive(Clone, Default)]
+struct Pos {
+    w: i32,
+    h: i32,
+    ar: Rect,
+    anchor: u32,
+    gravity: u32,
+    adjust: u32,
+    ox: i32,
+    oy: i32,
+}
+
+impl Pos {
+    /// Lage des Popups relativ zur Geometrie des Elternfensters (ohne Bildschirmgrenzen).
+    fn place(&self, flip_x: bool, flip_y: bool) -> Rect {
+        let flip = |v: u32, a: u32, b: u32| if v == a { b } else if v == b { a } else { v };
+        // Anker/Schwerkraft: 1 oben, 2 unten, 3 links, 4 rechts, 5 oben-links, 6 unten-links, 7 oben-rechts, 8 unten-rechts
+        let (mut an, mut gr) = (self.anchor, self.gravity);
+        if flip_y {
+            an = flip(flip(flip(an, 1, 2), 5, 6), 7, 8);
+            gr = flip(flip(flip(gr, 1, 2), 5, 6), 7, 8);
+        }
+        if flip_x {
+            an = flip(flip(flip(an, 3, 4), 5, 7), 6, 8);
+            gr = flip(flip(flip(gr, 3, 4), 5, 7), 6, 8);
+        }
+        let ar = self.ar;
+        let ax = match an {
+            3 | 5 | 6 => ar.x,
+            4 | 7 | 8 => ar.x + ar.w,
+            _ => ar.x + ar.w / 2,
+        };
+        let ay = match an {
+            1 | 5 | 7 => ar.y,
+            2 | 6 | 8 => ar.y + ar.h,
+            _ => ar.y + ar.h / 2,
+        };
+        let x = match gr {
+            3 | 5 | 6 => ax - self.w,
+            4 | 7 | 8 => ax,
+            _ => ax - self.w / 2,
+        };
+        let y = match gr {
+            1 | 5 | 7 => ay - self.h,
+            2 | 6 | 8 => ay,
+            _ => ay - self.h / 2,
+        };
+        Rect::new(x + self.ox, y + self.oy, self.w.max(1), self.h.max(1))
+    }
+}
+
+struct Top {
+    tl: u32,
     title: String,
     app_id: String,
+    deco: Option<u32>,
+    /// 1 Client zeichnet Rahmen, 2 Server
+    deco_mode: u32,
+    size: (i32, i32),
+    tile: Tile,
+    want_max: bool,
+}
+
+struct Pop {
+    popup: u32,
+    /// Oberfläche des Elternfensters (Toplevel oder Popup)
+    parent: u32,
+    pos: Pos,
+    rel: Rect,
+    grab: bool,
+}
+
+#[derive(Default)]
+enum Role {
+    #[default]
+    None,
+    Toplevel(Top),
+    Popup(Pop),
+    Sub,
+}
+
+#[derive(Default)]
+struct Surf {
+    p_buf: Option<u32>,
+    p_frames: Vec<u32>,
+    p_geo: Option<Rect>,
+    img: Option<Image>,
+    frames: Vec<u32>,
+    geo: Option<Rect>,
+    xdg: Option<u32>,
+    role: Role,
+    parent: Option<u32>,
+    sub_pos: (i32, i32),
+    children: Vec<u32>,
     configured: bool,
+    window: Option<u32>,
 }
 
 enum Obj {
     Display,
     Registry,
+    Callback,
     Compositor,
     Subcompositor,
     Region,
-    Surface(SurfaceState),
+    Surface(Box<Surf>),
+    Subsurface { surface: u32 },
     Shm,
-    Pool(Rc<PoolMap>),
-    Buffer { pool: Rc<PoolMap>, offset: usize, w: i32, h: i32, stride: i32, format: u32 },
+    Pool(Rc<RefCell<Pool>>),
+    Buffer(Buf),
     Seat,
     Pointer,
     Keyboard,
+    Touch,
     Output,
     WmBase,
+    Positioner(Pos),
     XdgSurface { surface: u32 },
     Toplevel { surface: u32 },
-    Other,
+    Popup { surface: u32 },
+    DataManager,
+    DataSource { mimes: Vec<String> },
+    DataDevice,
+    DataOffer { src: Option<(u32, u32)> },
+    DecoManager,
+    Deco { surface: u32 },
+}
+
+fn kind(o: &Obj) -> &'static str {
+    match o {
+        Obj::Display => "display",
+        Obj::Registry => "registry",
+        Obj::Callback => "callback",
+        Obj::Compositor => "compositor",
+        Obj::Subcompositor => "subcompositor",
+        Obj::Region => "region",
+        Obj::Surface(_) => "surface",
+        Obj::Subsurface { .. } => "subsurface",
+        Obj::Shm => "shm",
+        Obj::Pool(_) => "pool",
+        Obj::Buffer(_) => "buffer",
+        Obj::Seat => "seat",
+        Obj::Pointer => "pointer",
+        Obj::Keyboard => "keyboard",
+        Obj::Touch => "touch",
+        Obj::Output => "output",
+        Obj::WmBase => "wm_base",
+        Obj::Positioner(_) => "positioner",
+        Obj::XdgSurface { .. } => "xdg_surface",
+        Obj::Toplevel { .. } => "toplevel",
+        Obj::Popup { .. } => "popup",
+        Obj::DataManager => "data_manager",
+        Obj::DataSource { .. } => "data_source",
+        Obj::DataDevice => "data_device",
+        Obj::DataOffer { .. } => "data_offer",
+        Obj::DecoManager => "deco_manager",
+        Obj::Deco { .. } => "deco",
+    }
+}
+
+/// Zerstörende Anfragen (Schnittstelle, Opcode)
+fn is_destructor(k: &str, op: u16) -> bool {
+    matches!(
+        (k, op),
+        ("region", 0)
+            | ("surface", 0)
+            | ("subcompositor", 0)
+            | ("subsurface", 0)
+            | ("pool", 1)
+            | ("buffer", 0)
+            | ("seat", 3)
+            | ("pointer", 1)
+            | ("keyboard", 0)
+            | ("touch", 0)
+            | ("output", 0)
+            | ("wm_base", 0)
+            | ("positioner", 0)
+            | ("xdg_surface", 0)
+            | ("toplevel", 0)
+            | ("popup", 0)
+            | ("data_source", 1)
+            | ("data_device", 2)
+            | ("data_offer", 2)
+            | ("deco_manager", 0)
+            | ("deco", 0)
+    )
+}
+
+struct Ent {
+    o: Obj,
+    v: u32,
 }
 
 struct Client {
+    id: u32,
     conn: Conn,
-    objs: HashMap<u32, Obj>,
+    objs: HashMap<u32, Ent>,
     dead: bool,
+    next_server_id: u32,
+}
+
+impl Client {
+    fn surf(&self, id: u32) -> Option<&Surf> {
+        match self.objs.get(&id) {
+            Some(Ent { o: Obj::Surface(s), .. }) => Some(s),
+            _ => None,
+        }
+    }
+    fn surf_mut(&mut self, id: u32) -> Option<&mut Surf> {
+        match self.objs.get_mut(&id) {
+            Some(Ent { o: Obj::Surface(s), .. }) => Some(s),
+            _ => None,
+        }
+    }
+    fn ids(&self, f: impl Fn(&Obj) -> bool) -> Vec<(u32, u32)> {
+        self.objs.iter().filter(|(_, e)| f(&e.o)).map(|(id, e)| (*id, e.v)).collect()
+    }
+    fn alloc(&mut self) -> u32 {
+        let id = self.next_server_id;
+        self.next_server_id += 1;
+        id
+    }
 }
 
 pub struct Server {
     pub listen_fd: i32,
     clients: Vec<Client>,
     serial: u32,
-    /// Desktop-Fenster → (Client-Index-unabhängige ID, Surface-ID)
+    /// Desktop-Fenster (auch Popups) → (Client, Oberfläche)
     windows: HashMap<u32, (u32, u32)>,
-    client_ids: Vec<u32>,
+    /// Offene Popups in Reihenfolge (Client, Oberfläche)
+    popups: Vec<(u32, u32)>,
     next_client_id: u32,
-    pointer_focus: Option<u32>,
+    pointer_focus: Option<(u32, u32)>,
+    /// Fenster mit Tastaturfokus (Toplevel)
     keyboard_focus: Option<u32>,
+    /// Oberfläche, die gerade Tasten bekommt (bei offenem Menü das Popup)
+    kb_target: Option<(u32, u32)>,
+    depressed: u32,
+    locked: u32,
+    layout: Layout,
+    /// Zwischenablage: (Client, Quelle)
+    selection: Option<(u32, u32)>,
     start: std::time::Instant,
     out_w: i32,
     out_h: i32,
@@ -100,15 +318,24 @@ impl Server {
             clients: Vec::new(),
             serial: 1,
             windows: HashMap::new(),
-            client_ids: Vec::new(),
+            popups: Vec::new(),
             next_client_id: 1,
             pointer_focus: None,
             keyboard_focus: None,
+            kb_target: None,
+            depressed: 0,
+            locked: 0,
+            layout: Layout::De,
+            selection: None,
             start: std::time::Instant::now(),
             out_w: w,
             out_h: h,
             refresh_mhz: refresh as i32 * 1000,
         })
+    }
+
+    pub fn set_layout(&mut self, l: Layout) {
+        self.layout = l;
     }
 
     fn time(&self) -> u32 {
@@ -117,6 +344,9 @@ impl Server {
     fn next_serial(&mut self) -> u32 {
         self.serial = self.serial.wrapping_add(1);
         self.serial
+    }
+    fn ci(&self, cid: u32) -> Option<usize> {
+        self.clients.iter().position(|c| c.id == cid && !c.dead)
     }
 
     pub fn poll_fds(&self) -> Vec<PollFd> {
@@ -131,28 +361,28 @@ impl Server {
         v
     }
 
-    /// Nach poll(): neue Verbindungen annehmen, Anfragen bearbeiten.
+    /// Nach poll(): Anfragen bearbeiten, neue Verbindungen annehmen.
     pub fn dispatch(&mut self, fds: &[PollFd], desk: &mut Desktop, now: u64) {
-        if fds.first().map(|f| f.readable()).unwrap_or(false) {
-            while let Ok(fd) = lsys::accept(self.listen_fd) {
-                let mut objs = HashMap::new();
-                objs.insert(1, Obj::Display);
-                self.clients.push(Client { conn: Conn::new(fd), objs, dead: false });
-                self.client_ids.push(self.next_client_id);
-                self.next_client_id += 1;
-            }
-        }
-        for (i, f) in fds.iter().skip(1).enumerate() {
-            if i >= self.clients.len() {
-                break;
-            }
+        let n = self.clients.len();
+        for (i, f) in fds.iter().skip(1).enumerate().take(n) {
             if f.readable() || f.hangup() {
                 if !self.clients[i].conn.fill() {
                     self.clients[i].dead = true;
                 }
                 while let Some(m) = self.clients[i].conn.next() {
                     self.request(i, m, desk, now);
+                    if self.clients[i].dead {
+                        break;
+                    }
                 }
+            }
+        }
+        if fds.first().map(|f| f.readable()).unwrap_or(false) {
+            while let Ok(fd) = lsys::accept(self.listen_fd) {
+                let mut objs = HashMap::new();
+                objs.insert(1, Ent { o: Obj::Display, v: 1 });
+                self.clients.push(Client { id: self.next_client_id, conn: Conn::new(fd), objs, dead: false, next_server_id: SERVER_ID_START });
+                self.next_client_id += 1;
             }
         }
         self.flush_all();
@@ -168,313 +398,796 @@ impl Server {
     }
 
     fn reap(&mut self, desk: &mut Desktop, now: u64) {
-        let mut i = 0;
-        while i < self.clients.len() {
-            if self.clients[i].dead {
-                let cid = self.client_ids[i];
-                let gone: Vec<u32> = self.windows.iter().filter(|(_, (c, _))| *c == cid).map(|(w, _)| *w).collect();
-                for w in gone {
-                    self.windows.remove(&w);
-                    desk.remove_window(w, now);
-                    if self.pointer_focus == Some(w) {
-                        self.pointer_focus = None;
-                    }
-                    if self.keyboard_focus == Some(w) {
-                        self.keyboard_focus = None;
-                    }
+        while let Some(i) = self.clients.iter().position(|c| c.dead) {
+            let cid = self.clients[i].id;
+            let gone: Vec<u32> = self.windows.iter().filter(|(_, (c, _))| *c == cid).map(|(w, _)| *w).collect();
+            for w in gone {
+                self.windows.remove(&w);
+                desk.remove_window(w, now);
+                if self.keyboard_focus == Some(w) {
+                    self.keyboard_focus = None;
                 }
-                self.clients.remove(i);
-                self.client_ids.remove(i);
-            } else {
-                i += 1;
             }
+            self.popups.retain(|p| p.0 != cid);
+            if self.pointer_focus.map(|p| p.0) == Some(cid) {
+                self.pointer_focus = None;
+            }
+            if self.kb_target.map(|p| p.0) == Some(cid) {
+                self.kb_target = None;
+            }
+            if self.selection.map(|s| s.0) == Some(cid) {
+                self.selection = None;
+            }
+            self.clients.remove(i);
+            if self.keyboard_focus.is_none() {
+                let next = desk.focused();
+                self.set_keyboard_focus(next);
+            }
+            self.sync_keyboard();
         }
     }
 
-    fn client_index(&self, cid: u32) -> Option<usize> {
-        self.client_ids.iter().position(|&c| c == cid)
+    /// Protokollfehler: Client trennen.
+    fn fail(&mut self, ci: usize, obj: u32, msg: &str) {
+        let c = &mut self.clients[ci];
+        eprintln!("lucent-shell: Wayland-Client {} getrennt: {msg}", c.id);
+        c.conn.send(1, 0, Args::new().u(obj).u(0).s(msg));
+        c.conn.flush();
+        c.dead = true;
     }
 
-    fn delete_id(c: &mut Client, id: u32) {
+    fn delete(&mut self, ci: usize, id: u32) {
+        let c = &mut self.clients[ci];
         c.objs.remove(&id);
-        c.conn.send(1, display::EV_DELETE_ID, Args::new().u(id));
+        if id < SERVER_ID_START {
+            c.conn.send(1, 1, Args::new().u(id));
+        }
     }
 
     fn request(&mut self, ci: usize, m: Msg, desk: &mut Desktop, now: u64) {
-        let cid = self.client_ids[ci];
         let mut r = m.reader();
+        let Some((k, ver)) = self.clients[ci].objs.get(&m.obj).map(|e| (kind(&e.o), e.v)) else { return };
+        if is_destructor(k, m.op) {
+            self.destroy(ci, m.obj, k, desk, now);
+            return;
+        }
+        let kb_client = self.kb_target.map(|t| t.0);
         let c = &mut self.clients[ci];
-        let Some(kind) = c.objs.get(&m.obj).map(obj_kind) else { return };
-        match (kind, m.op) {
-            ("display", display::REQ_SYNC) => {
+        match (k, m.op) {
+            // ---------------------------------------------------------- wl_display / Registry
+            ("display", 0) => {
                 let cb = r.u();
-                c.conn.send(cb, callback::EV_DONE, Args::new().u(self.serial));
-                c.conn.send(1, display::EV_DELETE_ID, Args::new().u(cb));
+                let serial = self.serial;
+                c.conn.send(cb, 0, Args::new().u(serial));
+                c.conn.send(1, 1, Args::new().u(cb));
             }
-            ("display", display::REQ_GET_REGISTRY) => {
+            ("display", 1) => {
                 let id = r.u();
-                c.objs.insert(id, Obj::Registry);
-                for (name, iface, ver) in GLOBALS {
-                    c.conn.send(id, registry::EV_GLOBAL, Args::new().u(*name).s(iface).u(*ver));
+                c.objs.insert(id, Ent { o: Obj::Registry, v: 1 });
+                for (name, iface, v) in GLOBALS {
+                    c.conn.send(id, 0, Args::new().u(*name).s(iface).u(*v));
                 }
             }
-            ("registry", registry::REQ_BIND) => {
+            ("registry", 0) => {
                 let name = r.u();
-                let _iface = r.s();
-                let ver = r.u();
+                let iface = r.s();
+                let v = r.u();
                 let id = r.u();
-                self.bind(ci, name, ver, id);
+                match GLOBALS.iter().find(|g| g.0 == name) {
+                    Some(g) if g.1 == iface && v >= 1 && v <= g.2 => self.bind(ci, name, v, id),
+                    _ => self.fail(ci, m.obj, &format!("unbekanntes Global {iface} v{v}")),
+                }
             }
-            ("compositor", compositor::REQ_CREATE_SURFACE) => {
+
+            // ---------------------------------------------------------- Oberflächen
+            ("compositor", 0) => {
                 let id = r.u();
-                c.objs.insert(id, Obj::Surface(SurfaceState::default()));
+                c.objs.insert(id, Ent { o: Obj::Surface(Box::default()), v: ver });
             }
-            ("compositor", compositor::REQ_CREATE_REGION) => {
+            ("compositor", 1) => {
                 let id = r.u();
-                c.objs.insert(id, Obj::Region);
+                c.objs.insert(id, Ent { o: Obj::Region, v: ver });
             }
-            ("subcompositor", subcompositor::REQ_GET_SUBSURFACE) => {
+            ("subcompositor", 1) => {
                 let id = r.u();
-                c.objs.insert(id, Obj::Other);
+                let surface = r.u();
+                let parent = r.u();
+                c.objs.insert(id, Ent { o: Obj::Subsurface { surface }, v: ver });
+                if let Some(s) = c.surf_mut(surface) {
+                    s.role = Role::Sub;
+                    s.parent = Some(parent);
+                }
+                if let Some(p) = c.surf_mut(parent) {
+                    p.children.push(surface);
+                }
             }
-            ("region", region::REQ_DESTROY) => Server::delete_id(c, m.obj),
-            ("shm", shm::REQ_CREATE_POOL) => {
+            ("subsurface", 1) => {
+                let (x, y) = (r.i(), r.i());
+                if let Some(Ent { o: Obj::Subsurface { surface }, .. }) = c.objs.get(&m.obj) {
+                    let s = *surface;
+                    if let Some(s) = c.surf_mut(s) {
+                        s.sub_pos = (x, y);
+                    }
+                }
+            }
+            ("subsurface", 2) | ("subsurface", 3) => {
+                // Über/unter Geschwister einordnen
+                let sib = r.u();
+                if let Some(Ent { o: Obj::Subsurface { surface }, .. }) = c.objs.get(&m.obj) {
+                    let s = *surface;
+                    let parent = c.surf(s).and_then(|x| x.parent);
+                    if let Some(p) = parent.and_then(|p| c.surf_mut(p)) {
+                        p.children.retain(|&x| x != s);
+                        let at = p.children.iter().position(|&x| x == sib);
+                        match (m.op, at) {
+                            (2, Some(i)) => p.children.insert(i + 1, s),
+                            (3, Some(i)) => p.children.insert(i, s),
+                            (2, None) => p.children.push(s),
+                            _ => p.children.insert(0, s),
+                        }
+                    }
+                }
+            }
+            ("surface", 1) => {
+                let buf = r.u();
+                if let Some(s) = c.surf_mut(m.obj) {
+                    s.p_buf = Some(buf);
+                }
+            }
+            ("surface", 3) => {
+                let cb = r.u();
+                c.objs.insert(cb, Ent { o: Obj::Callback, v: 1 });
+                if let Some(s) = c.surf_mut(m.obj) {
+                    s.p_frames.push(cb);
+                }
+            }
+            ("surface", 6) => self.commit(ci, m.obj, desk, now),
+
+            // ---------------------------------------------------------- wl_shm
+            ("shm", 0) => {
                 let id = r.u();
                 let size = r.i().max(0) as usize;
-                let Some(fd) = c.conn.take_fd() else { return };
-                let map = unsafe { lsys::mmap(size, lsys::PROT_READ, lsys::MAP_SHARED, fd, 0) };
-                lsys::close(fd);
-                match map {
+                let Some(fd) = c.conn.take_fd() else { return self.fail(ci, m.obj, "fd fehlt") };
+                match unsafe { lsys::mmap(size, lsys::PROT_READ, lsys::MAP_SHARED, fd, 0) } {
                     Ok(ptr) => {
-                        c.objs.insert(id, Obj::Pool(Rc::new(PoolMap { ptr, len: size })));
+                        c.objs.insert(id, Ent { o: Obj::Pool(Rc::new(RefCell::new(Pool { fd, ptr, len: size }))), v: 1 });
                     }
-                    Err(_) => c.dead = true,
+                    Err(_) => {
+                        lsys::close(fd);
+                        self.fail(ci, m.obj, "Pool nicht lesbar");
+                    }
                 }
             }
-            ("pool", shm_pool::REQ_CREATE_BUFFER) => {
+            ("pool", 0) => {
                 let id = r.u();
                 let offset = r.i().max(0) as usize;
                 let (w, h, stride, format) = (r.i(), r.i(), r.i(), r.u());
-                if let Some(Obj::Pool(p)) = c.objs.get(&m.obj) {
-                    let p = p.clone();
-                    let ok = w > 0 && h > 0 && stride >= w * 4 && offset + stride as usize * h as usize <= p.len;
-                    if ok {
-                        c.objs.insert(id, Obj::Buffer { pool: p, offset, w, h, stride, format });
-                    } else {
-                        c.dead = true;
+                let Some(Ent { o: Obj::Pool(p), .. }) = c.objs.get(&m.obj) else { return };
+                let p = p.clone();
+                let ok = w > 0 && h > 0 && stride >= w * 4 && offset + stride as usize * h as usize <= p.borrow().len && format <= 1;
+                if ok {
+                    c.objs.insert(id, Ent { o: Obj::Buffer(Buf { pool: p, offset, w, h, stride, opaque: format == 1 }), v: 1 });
+                } else {
+                    self.fail(ci, m.obj, "ungültiger Puffer");
+                }
+            }
+            ("pool", 2) => {
+                let size = r.i().max(0) as usize;
+                if let Some(Ent { o: Obj::Pool(p), .. }) = c.objs.get(&m.obj) {
+                    let mut p = p.borrow_mut();
+                    if size > p.len {
+                        if let Ok(ptr) = unsafe { lsys::mmap(size, lsys::PROT_READ, lsys::MAP_SHARED, p.fd, 0) } {
+                            unsafe { lsys::munmap(p.ptr, p.len) };
+                            p.ptr = ptr;
+                            p.len = size;
+                        }
                     }
                 }
             }
-            ("pool", shm_pool::REQ_RESIZE) => {
-                // Größere Pools sind erlaubt: neu einblenden geht ohne fd nicht – Apps
-                // von LucentOS legen stattdessen einen neuen Pool an.
+
+            // ---------------------------------------------------------- Eingabe
+            ("seat", 0) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::Pointer, v: ver });
             }
-            ("pool", shm_pool::REQ_DESTROY) | ("buffer", buffer::REQ_DESTROY) => Server::delete_id(c, m.obj),
-            ("surface", surface::REQ_ATTACH) => {
-                let buf = r.u();
-                if let Some(Obj::Surface(s)) = c.objs.get_mut(&m.obj) {
-                    s.pending = Some(buf);
+            ("seat", 1) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::Keyboard, v: ver });
+                if let Some((fd, size)) = xkb::keymap_fd(self.layout) {
+                    c.conn.send_fds(id, 0, Args::new().u(1).u(size), &[fd]);
                 }
-            }
-            ("surface", surface::REQ_FRAME) => {
-                let cb = r.u();
-                if let Some(Obj::Surface(s)) = c.objs.get_mut(&m.obj) {
-                    s.frame_pending.push(cb);
+                if ver >= 4 {
+                    c.conn.send(id, 5, Args::new().i(30).i(300));
                 }
-            }
-            ("surface", surface::REQ_COMMIT) => self.commit(ci, m.obj, desk, now),
-            ("surface", surface::REQ_DESTROY) => {
-                if let Some(Obj::Surface(s)) = c.objs.get(&m.obj) {
-                    if let Some(w) = s.window {
-                        self.windows.remove(&w);
-                        desk.remove_window(w, now);
+                // Hat dieser Client gerade den Fokus? Dann sofort melden.
+                if let Some((tc, ts)) = self.kb_target {
+                    if tc == c.id {
+                        self.serial = self.serial.wrapping_add(1);
+                        let s = self.serial;
+                        c.conn.send(id, 1, Args::new().u(s).u(ts).arr(&[]));
+                        c.conn.send(id, 4, Args::new().u(s).u(self.depressed).u(0).u(self.locked).u(0));
                     }
                 }
-                Server::delete_id(&mut self.clients[ci], m.obj);
             }
-            ("wm_base", wm_base::REQ_GET_XDG_SURFACE) => {
+            ("seat", 2) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::Touch, v: ver });
+            }
+
+            // ---------------------------------------------------------- xdg-shell
+            ("wm_base", 1) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::Positioner(Pos::default()), v: ver });
+            }
+            ("wm_base", 2) => {
                 let id = r.u();
                 let surf = r.u();
-                c.objs.insert(id, Obj::XdgSurface { surface: surf });
-                if let Some(Obj::Surface(s)) = c.objs.get_mut(&surf) {
+                c.objs.insert(id, Ent { o: Obj::XdgSurface { surface: surf }, v: ver });
+                if let Some(s) = c.surf_mut(surf) {
                     s.xdg = Some(id);
                 }
             }
-            ("wm_base", wm_base::REQ_CREATE_POSITIONER) => {
-                let id = r.u();
-                c.objs.insert(id, Obj::Other);
-            }
-            ("xdg_surface", xdg_surface::REQ_GET_TOPLEVEL) => {
-                let id = r.u();
-                if let Some(Obj::XdgSurface { surface }) = c.objs.get(&m.obj) {
-                    let surface = *surface;
-                    c.objs.insert(id, Obj::Toplevel { surface });
-                    if let Some(Obj::Surface(s)) = c.objs.get_mut(&surface) {
-                        s.toplevel = Some(id);
+            ("positioner", op) => {
+                if let Some(Ent { o: Obj::Positioner(p), .. }) = c.objs.get_mut(&m.obj) {
+                    match op {
+                        1 => {
+                            p.w = r.i();
+                            p.h = r.i();
+                        }
+                        2 => p.ar = Rect::new(r.i(), r.i(), r.i(), r.i()),
+                        3 => p.anchor = r.u(),
+                        4 => p.gravity = r.u(),
+                        5 => p.adjust = r.u(),
+                        6 => {
+                            p.ox = r.i();
+                            p.oy = r.i();
+                        }
+                        _ => {}
                     }
                 }
             }
-            ("xdg_surface", xdg_surface::REQ_GET_POPUP) => {
+            ("xdg_surface", 1) => {
                 let id = r.u();
-                c.objs.insert(id, Obj::Other);
+                let Some(Ent { o: Obj::XdgSurface { surface }, .. }) = c.objs.get(&m.obj) else { return };
+                let surface = *surface;
+                c.objs.insert(id, Ent { o: Obj::Toplevel { surface }, v: ver });
+                if let Some(s) = c.surf_mut(surface) {
+                    s.role = Role::Toplevel(Top { tl: id, title: String::new(), app_id: String::new(), deco: None, deco_mode: 1, size: (0, 0), tile: Tile::Free, want_max: false });
+                }
             }
-            ("toplevel", toplevel::REQ_SET_TITLE) | ("toplevel", toplevel::REQ_SET_APP_ID) => {
-                let text = r.s();
-                if let Some(Obj::Toplevel { surface }) = c.objs.get(&m.obj) {
-                    let surface = *surface;
-                    if let Some(Obj::Surface(s)) = c.objs.get_mut(&surface) {
-                        if m.op == toplevel::REQ_SET_TITLE {
-                            s.title = text.clone();
-                            if let Some(w) = s.window {
-                                desk.set_title(w, &text);
-                            }
-                        } else {
-                            s.app_id = text;
+            ("xdg_surface", 2) => {
+                let id = r.u();
+                let parent_xdg = r.u();
+                let positioner = r.u();
+                let Some(Ent { o: Obj::XdgSurface { surface }, .. }) = c.objs.get(&m.obj) else { return };
+                let surface = *surface;
+                let parent = match c.objs.get(&parent_xdg) {
+                    Some(Ent { o: Obj::XdgSurface { surface }, .. }) => *surface,
+                    _ => return self.fail(ci, m.obj, "Popup ohne Elternfenster"),
+                };
+                let pos = match c.objs.get(&positioner) {
+                    Some(Ent { o: Obj::Positioner(p), .. }) => p.clone(),
+                    _ => Pos::default(),
+                };
+                c.objs.insert(id, Ent { o: Obj::Popup { surface }, v: ver });
+                if let Some(s) = c.surf_mut(surface) {
+                    s.role = Role::Popup(Pop { popup: id, parent, pos, rel: Rect::default(), grab: false });
+                }
+            }
+            ("xdg_surface", 3) => {
+                let g = Rect::new(r.i(), r.i(), r.i(), r.i());
+                if let Some(Ent { o: Obj::XdgSurface { surface }, .. }) = c.objs.get(&m.obj) {
+                    let s = *surface;
+                    if let Some(s) = c.surf_mut(s) {
+                        s.p_geo = Some(g);
+                    }
+                }
+            }
+            ("toplevel", op) => self.toplevel_request(ci, m.obj, op, &mut r, desk),
+            ("popup", 1) => {
+                // grab: Menü bekommt die Tastatur
+                let surface = match c.objs.get(&m.obj) {
+                    Some(Ent { o: Obj::Popup { surface }, .. }) => *surface,
+                    _ => return,
+                };
+                if let Some(Surf { role: Role::Popup(p), .. }) = c.surf_mut(surface) {
+                    p.grab = true;
+                }
+                self.sync_keyboard();
+            }
+            ("popup", 2) => {
+                let positioner = r.u();
+                let token = r.u();
+                let surface = match c.objs.get(&m.obj) {
+                    Some(Ent { o: Obj::Popup { surface }, .. }) => *surface,
+                    _ => return,
+                };
+                let pos = match c.objs.get(&positioner) {
+                    Some(Ent { o: Obj::Positioner(p), .. }) => p.clone(),
+                    _ => return,
+                };
+                if let Some(Surf { role: Role::Popup(p), .. }) = c.surf_mut(surface) {
+                    p.pos = pos;
+                }
+                c.conn.send(m.obj, 2, Args::new().u(token));
+                self.configure_popup(ci, surface, desk);
+            }
+
+            // ---------------------------------------------------------- Zwischenablage
+            ("data_manager", 0) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::DataSource { mimes: Vec::new() }, v: ver });
+            }
+            ("data_manager", 1) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::DataDevice, v: ver });
+                if kb_client == Some(c.id) {
+                    self.offer_selection(ci);
+                }
+            }
+            ("data_source", 0) => {
+                let mime = r.s();
+                if let Some(Ent { o: Obj::DataSource { mimes }, .. }) = c.objs.get_mut(&m.obj) {
+                    mimes.push(mime);
+                }
+            }
+            ("data_device", 0) => {
+                // Ziehen und Ablegen: noch nicht unterstützt – Quelle gleich abbrechen
+                let src = r.u();
+                if src != 0 {
+                    c.conn.send(src, 2, Args::new());
+                }
+            }
+            ("data_device", 1) => {
+                let src = r.u();
+                let new = if src == 0 { None } else { Some((c.id, src)) };
+                if let Some((oc, os)) = self.selection {
+                    if Some((oc, os)) != new {
+                        if let Some(oi) = self.ci(oc) {
+                            self.clients[oi].conn.send(os, 2, Args::new());
                         }
                     }
                 }
+                self.selection = new;
+                if let Some(ti) = kb_client.and_then(|t| self.ci(t)) {
+                    self.offer_selection(ti);
+                }
             }
-            ("toplevel", toplevel::REQ_MOVE) => desk.begin_move_focused(),
-            ("toplevel", toplevel::REQ_DESTROY) | ("xdg_surface", xdg_surface::REQ_DESTROY) => {
-                // Das Fenster verschwindet mit dem Toplevel.
-                if let Some(Obj::Toplevel { surface }) = c.objs.get(&m.obj) {
-                    let surface = *surface;
-                    if let Some(Obj::Surface(s)) = c.objs.get_mut(&surface) {
-                        if let Some(w) = s.window.take() {
-                            self.windows.remove(&w);
-                            desk.remove_window(w, now);
-                        }
-                        s.toplevel = None;
-                        s.configured = false;
+            ("data_offer", 1) => {
+                let mime = r.s();
+                let Some(fd) = c.conn.take_fd() else { return self.fail(ci, m.obj, "fd fehlt") };
+                let src = match c.objs.get(&m.obj) {
+                    Some(Ent { o: Obj::DataOffer { src }, .. }) => *src,
+                    _ => None,
+                };
+                match src.and_then(|(sc, ss)| self.ci(sc).map(|i| (i, ss))) {
+                    Some((si, ss)) => self.clients[si].conn.send_fds(ss, 1, Args::new().s(&mime), &[fd]),
+                    None => lsys::close(fd),
+                }
+            }
+
+            // ---------------------------------------------------------- Dekoration
+            ("deco_manager", 1) => {
+                let id = r.u();
+                let tl = r.u();
+                let surface = match c.objs.get(&tl) {
+                    Some(Ent { o: Obj::Toplevel { surface }, .. }) => *surface,
+                    _ => return,
+                };
+                c.objs.insert(id, Ent { o: Obj::Deco { surface }, v: ver });
+                if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(surface) {
+                    t.deco = Some(id);
+                    t.deco_mode = 2;
+                }
+            }
+            ("deco", 1) | ("deco", 2) => {
+                // Wunsch der App respektieren; ohne Wunsch zeichnet der Server
+                let mode = if m.op == 1 { r.u() } else { 2 };
+                let mode = if mode == 1 { 1 } else { 2 };
+                let surface = match c.objs.get(&m.obj) {
+                    Some(Ent { o: Obj::Deco { surface }, .. }) => *surface,
+                    _ => return,
+                };
+                let mut send = None;
+                if let Some(s) = c.surf_mut(surface) {
+                    if let Role::Toplevel(t) = &mut s.role {
+                        t.deco_mode = mode;
+                    }
+                    if s.configured {
+                        send = s.xdg;
                     }
                 }
-                Server::delete_id(&mut self.clients[ci], m.obj);
-            }
-            ("seat", seat::REQ_GET_POINTER) => {
-                let id = r.u();
-                c.objs.insert(id, Obj::Pointer);
-            }
-            ("seat", seat::REQ_GET_KEYBOARD) => {
-                let id = r.u();
-                c.objs.insert(id, Obj::Keyboard);
-                // Keine xkb-Belegung: LucentOS-Apps übersetzen Tastencodes selbst.
-                if let Ok(fd) = lsys::open("/dev/null", lsys::O_RDONLY | lsys::O_CLOEXEC, 0) {
-                    c.conn.send_fds(id, keyboard::EV_KEYMAP, Args::new().u(keyboard::KEYMAP_NONE).u(0), &[fd]);
-                }
-                c.conn.send(id, keyboard::EV_REPEAT_INFO, Args::new().i(30).i(300));
-                // Hat dieses Client-Fenster gerade den Fokus? Dann sofort melden.
-                if let Some(w) = self.keyboard_focus {
-                    if let Some(&(wc, surf)) = self.windows.get(&w) {
-                        if wc == cid {
-                            let serial = self.next_serial();
-                            self.clients[ci].conn.send(id, keyboard::EV_ENTER, Args::new().u(serial).u(surf).arr(&[]));
-                        }
-                    }
+                if let Some(xdg) = send {
+                    c.conn.send(m.obj, 0, Args::new().u(mode));
+                    self.serial = self.serial.wrapping_add(1);
+                    let s = self.serial;
+                    c.conn.send(xdg, 0, Args::new().u(s));
                 }
             }
-            ("pointer", pointer::REQ_RELEASE) | ("keyboard", keyboard::REQ_RELEASE) => Server::delete_id(c, m.obj),
-            ("xdg_surface", xdg_surface::REQ_ACK_CONFIGURE) | ("wm_base", wm_base::REQ_PONG) => {}
+            // Alles andere (Schaden, Regionen, Skalierung, pong, ack_configure, Mauszeiger …)
+            // braucht keine Antwort: der Server kopiert ohnehin jedes Bild ganz.
             _ => {}
         }
     }
 
-    fn bind(&mut self, ci: usize, name: u32, ver: u32, id: u32) {
-        let (w, h, mhz) = (self.out_w, self.out_h, self.refresh_mhz);
+    fn toplevel_request(&mut self, ci: usize, obj: u32, op: u16, r: &mut lucent_wayland::wire::Reader, desk: &mut Desktop) {
         let c = &mut self.clients[ci];
-        match name {
-            1 => {
-                c.objs.insert(id, Obj::Compositor);
-            }
-            2 => {
-                c.objs.insert(id, Obj::Subcompositor);
-            }
-            3 => {
-                c.objs.insert(id, Obj::Shm);
-                c.conn.send(id, shm::EV_FORMAT, Args::new().u(shm::FORMAT_ARGB8888));
-                c.conn.send(id, shm::EV_FORMAT, Args::new().u(shm::FORMAT_XRGB8888));
-            }
-            4 => {
-                c.objs.insert(id, Obj::Seat);
-                c.conn.send(id, seat::EV_CAPABILITIES, Args::new().u(seat::CAP_POINTER | seat::CAP_KEYBOARD));
-                if ver >= 2 {
-                    c.conn.send(id, seat::EV_NAME, Args::new().s("seat0"));
+        let surface = match c.objs.get(&obj) {
+            Some(Ent { o: Obj::Toplevel { surface }, .. }) => *surface,
+            _ => return,
+        };
+        let window = c.surf(surface).and_then(|s| s.window);
+        match op {
+            2 | 3 => {
+                let text = r.s();
+                if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(surface) {
+                    if op == 2 {
+                        t.title = text.clone();
+                        if let Some(w) = window {
+                            desk.set_title(w, &text);
+                        }
+                    } else {
+                        t.app_id = text;
+                    }
                 }
             }
             5 => {
-                c.objs.insert(id, Obj::Output);
-                c.conn.send(id, output::EV_GEOMETRY, Args::new().i(0).i(0).i(0).i(0).i(0).s("LucentOS").s("Bildschirm").i(0));
-                c.conn.send(id, output::EV_MODE, Args::new().u(3).i(w).i(h).i(mhz));
-                if ver >= 2 {
-                    c.conn.send(id, output::EV_SCALE, Args::new().i(1));
-                    c.conn.send(id, output::EV_DONE, Args::new());
+                if let Some(w) = window {
+                    desk.begin_move(w);
                 }
             }
             6 => {
-                c.objs.insert(id, Obj::WmBase);
+                let _seat = r.u();
+                let _serial = r.u();
+                let e = r.u();
+                // xdg: oben 1, unten 2, links 4, rechts 8 → Desktop: links 1, rechts 2, oben 4, unten 8
+                let edges = (if e & 4 != 0 { 1 } else { 0 }) | (if e & 8 != 0 { 2 } else { 0 }) | (if e & 1 != 0 { 4 } else { 0 }) | (if e & 2 != 0 { 8 } else { 0 });
+                if let Some(w) = window {
+                    desk.begin_resize(w, edges);
+                }
             }
-            _ => {}
+            9 | 11 => match window {
+                Some(w) => desk.set_tile(w, Tile::Max),
+                None => {
+                    if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(surface) {
+                        t.want_max = true;
+                    }
+                }
+            },
+            10 | 12 => {
+                if let Some(w) = window {
+                    desk.set_tile(w, Tile::Free);
+                }
+            }
+            _ => {} // set_parent, Fenstermenü, Größengrenzen, minimieren
         }
     }
 
-    fn commit(&mut self, ci: usize, sid: u32, desk: &mut Desktop, now: u64) {
-        let cid = self.client_ids[ci];
-        let serial = self.next_serial();
+    fn bind(&mut self, ci: usize, name: u32, v: u32, id: u32) {
+        let (w, h, mhz) = (self.out_w, self.out_h, self.refresh_mhz);
         let c = &mut self.clients[ci];
-        let Some(Obj::Surface(s)) = c.objs.get_mut(&sid) else { return };
+        let o = match name {
+            1 => Obj::Compositor,
+            2 => Obj::Subcompositor,
+            3 => {
+                c.conn.send(id, 0, Args::new().u(0));
+                c.conn.send(id, 0, Args::new().u(1));
+                Obj::Shm
+            }
+            4 => {
+                c.conn.send(id, 0, Args::new().u(3)); // Zeiger + Tastatur
+                if v >= 2 {
+                    c.conn.send(id, 1, Args::new().s("seat0"));
+                }
+                Obj::Seat
+            }
+            5 => {
+                c.conn.send(id, 0, Args::new().i(0).i(0).i(0).i(0).i(0).s("LucentOS").s("Bildschirm").i(0));
+                c.conn.send(id, 1, Args::new().u(3).i(w).i(h).i(mhz));
+                if v >= 2 {
+                    c.conn.send(id, 3, Args::new().i(1));
+                }
+                if v >= 4 {
+                    c.conn.send(id, 4, Args::new().s("LUCENT-1"));
+                    c.conn.send(id, 5, Args::new().s("LucentOS Bildschirm"));
+                }
+                if v >= 2 {
+                    c.conn.send(id, 2, Args::new());
+                }
+                Obj::Output
+            }
+            6 => Obj::WmBase,
+            7 => Obj::DataManager,
+            8 => Obj::DecoManager,
+            _ => return,
+        };
+        c.objs.insert(id, Ent { o, v });
+    }
 
-        // Erster Commit eines Toplevels ohne Puffer: Größe der App überlassen, aktiv melden.
-        if let (Some(xdg), Some(_), false) = (s.xdg, s.toplevel, s.configured) {
-            s.configured = true;
-            let tl = s.toplevel.unwrap();
-            let states: [u8; 4] = toplevel::STATE_ACTIVATED.to_ne_bytes();
-            c.conn.send(tl, toplevel::EV_CONFIGURE, Args::new().i(0).i(0).arr(&states));
-            c.conn.send(xdg, xdg_surface::EV_CONFIGURE, Args::new().u(serial));
-            return;
-        }
+    // ------------------------------------------------------------------ Zerstören
 
-        let pending = s.pending.take();
-        let title = s.title.clone();
-        let app_id = s.app_id.clone();
-        let window = s.window;
-        let is_toplevel = s.toplevel.is_some();
-        let mut img = None;
-        if let Some(buf_id) = pending {
-            s.attached = buf_id != 0;
-            if let Some(Obj::Buffer { pool, offset, w, h, stride, format }) = c.objs.get(&buf_id) {
-                let mut im = Image::new(*w, *h);
-                let opaque = *format == shm::FORMAT_XRGB8888;
-                for y in 0..*h as usize {
-                    let src = unsafe { pool.ptr.add(offset + y * *stride as usize) as *const u32 };
-                    let row = unsafe { std::slice::from_raw_parts(src, *w as usize) };
-                    let dst = &mut im.px[y * *w as usize..(y + 1) * *w as usize];
-                    if opaque {
-                        for (d, s) in dst.iter_mut().zip(row) {
-                            *d = s | 0xff00_0000;
-                        }
-                    } else {
-                        dst.copy_from_slice(row);
+    fn destroy(&mut self, ci: usize, id: u32, k: &str, desk: &mut Desktop, now: u64) {
+        match k {
+            "surface" => {
+                let c = &mut self.clients[ci];
+                let (win, parent) = c.surf(id).map(|s| (s.window, s.parent)).unwrap_or((None, None));
+                if let Some(p) = parent.and_then(|p| c.surf_mut(p)) {
+                    p.children.retain(|&x| x != id);
+                }
+                let cid = c.id;
+                if let Some(w) = win {
+                    self.unmap_window(w, desk, now);
+                }
+                self.popups.retain(|&p| p != (cid, id));
+                if self.pointer_focus == Some((cid, id)) {
+                    self.pointer_focus = None;
+                }
+                if self.kb_target == Some((cid, id)) {
+                    self.kb_target = None;
+                }
+                self.delete(ci, id);
+                self.sync_keyboard();
+                return;
+            }
+            "subsurface" => {
+                let c = &mut self.clients[ci];
+                if let Some(Ent { o: Obj::Subsurface { surface }, .. }) = c.objs.get(&id) {
+                    let s = *surface;
+                    let parent = c.surf(s).and_then(|x| x.parent);
+                    if let Some(p) = parent.and_then(|p| c.surf_mut(p)) {
+                        p.children.retain(|&x| x != s);
+                    }
+                    if let Some(sf) = c.surf_mut(s) {
+                        sf.parent = None;
+                        sf.role = Role::None;
+                    }
+                    if let Some(root) = parent {
+                        let root = self.root_of(ci, root);
+                        self.update_window(ci, root, desk, now);
                     }
                 }
-                img = Some(im);
-                // Inhalt ist kopiert – Puffer sofort zurückgeben.
-                c.conn.send(buf_id, buffer::EV_RELEASE, Args::new());
+            }
+            "toplevel" | "popup" => {
+                let c = &mut self.clients[ci];
+                let surface = match c.objs.get(&id) {
+                    Some(Ent { o: Obj::Toplevel { surface }, .. }) | Some(Ent { o: Obj::Popup { surface }, .. }) => *surface,
+                    _ => 0,
+                };
+                let cid = c.id;
+                let mut gone = None;
+                if let Some(s) = c.surf_mut(surface) {
+                    gone = s.window.take();
+                    s.role = Role::None;
+                    s.configured = false;
+                }
+                self.popups.retain(|&p| p != (cid, surface));
+                if let Some(w) = gone {
+                    self.unmap_window(w, desk, now);
+                }
+                self.sync_keyboard();
+            }
+            "data_source" => {
+                let cid = self.clients[ci].id;
+                if self.selection == Some((cid, id)) {
+                    self.selection = None;
+                    if let Some(ti) = self.kb_target.and_then(|t| self.ci(t.0)) {
+                        self.offer_selection(ti);
+                    }
+                }
+            }
+            "deco" => {
+                let c = &mut self.clients[ci];
+                if let Some(Ent { o: Obj::Deco { surface }, .. }) = c.objs.get(&id) {
+                    let s = *surface;
+                    if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(s) {
+                        t.deco = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.delete(ci, id);
+    }
+
+    fn unmap_window(&mut self, w: u32, desk: &mut Desktop, now: u64) {
+        self.windows.remove(&w);
+        desk.remove_window(w, now);
+        if self.keyboard_focus == Some(w) {
+            self.keyboard_focus = None;
+            let next = desk.focused();
+            self.set_keyboard_focus(next);
+        }
+    }
+
+    // ------------------------------------------------------------------ Commit und Darstellung
+
+    fn root_of(&self, ci: usize, mut sid: u32) -> u32 {
+        let c = &self.clients[ci];
+        for _ in 0..32 {
+            match c.surf(sid).and_then(|s| s.parent) {
+                Some(p) => sid = p,
+                None => break,
             }
         }
-        // Frame-Callbacks: werden nach dem nächsten Bild bestätigt (siehe frame_done).
-        if !is_toplevel {
+        sid
+    }
+
+    fn commit(&mut self, ci: usize, sid: u32, desk: &mut Desktop, now: u64) {
+        let c = &mut self.clients[ci];
+        let Some(s) = c.surf_mut(sid) else { return };
+        let pending = s.p_buf.take();
+        let mut frames = std::mem::take(&mut s.p_frames);
+        s.frames.append(&mut frames);
+        if let Some(g) = s.p_geo.take() {
+            s.geo = Some(g);
+        }
+        if let Some(buf_id) = pending {
+            let img = if buf_id == 0 {
+                None
+            } else {
+                let im = match c.objs.get(&buf_id) {
+                    Some(Ent { o: Obj::Buffer(b), .. }) => copy_buffer(b),
+                    _ => None,
+                };
+                c.conn.send(buf_id, 0, Args::new()); // sofort zurückgeben
+                im
+            };
+            if let Some(s) = c.surf_mut(sid) {
+                s.img = img;
+            }
+        }
+
+        // Erster Commit einer xdg-Oberfläche: Konfiguration schicken
+        let needs_config = c.surf(sid).map(|s| s.xdg.is_some() && !s.configured && matches!(s.role, Role::Toplevel(_) | Role::Popup(_))).unwrap_or(false);
+        if needs_config {
+            let popup = matches!(c.surf(sid).map(|s| &s.role), Some(Role::Popup(_)));
+            if let Some(s) = c.surf_mut(sid) {
+                s.configured = true;
+            }
+            if popup {
+                self.configure_popup(ci, sid, desk);
+            } else {
+                self.initial_toplevel(ci, sid, desk);
+            }
             return;
         }
-        match (window, img) {
-            (None, Some(im)) => {
-                let w = desk.add_window(if title.is_empty() { "Fenster" } else { &title }, &app_id, im.w, im.h, now);
-                desk.set_content(w, im);
-                if let Some(Obj::Surface(s)) = self.clients[ci].objs.get_mut(&sid) {
-                    s.window = Some(w);
-                }
-                self.windows.insert(w, (cid, sid));
-                self.set_keyboard_focus(Some(w));
+        let root = self.root_of(ci, sid);
+        self.update_window(ci, root, desk, now);
+    }
+
+    fn initial_toplevel(&mut self, ci: usize, sid: u32, desk: &Desktop) {
+        let serial = self.next_serial();
+        let wa = desk.work_area();
+        let c = &mut self.clients[ci];
+        let Some(s) = c.surf(sid) else { return };
+        let Role::Toplevel(t) = &s.role else { return };
+        let (tl, deco, mode, xdg) = (t.tl, t.deco, t.deco_mode, s.xdg.unwrap_or(0));
+        let v = c.objs.get(&tl).map(|e| e.v).unwrap_or(1);
+        if v >= 4 {
+            c.conn.send(tl, 2, Args::new().i(wa.w).i(wa.h));
+        }
+        if v >= 5 {
+            c.conn.send(tl, 3, Args::new().arr(&2u32.to_ne_bytes()));
+        }
+        c.conn.send(tl, 0, Args::new().i(0).i(0).arr(&4u32.to_ne_bytes()));
+        if let Some(d) = deco {
+            c.conn.send(d, 0, Args::new().u(mode));
+        }
+        c.conn.send(xdg, 0, Args::new().u(serial));
+    }
+
+    /// Popup positionieren (innerhalb des Bildschirms) und konfigurieren.
+    fn configure_popup(&mut self, ci: usize, sid: u32, desk: &mut Desktop) {
+        let serial = self.next_serial();
+        let (ow, oh) = (self.out_w, self.out_h);
+        let origin = {
+            let c = &self.clients[ci];
+            let parent = match c.surf(sid).map(|s| &s.role) {
+                Some(Role::Popup(p)) => p.parent,
+                _ => return,
+            };
+            c.surf(parent).and_then(|p| p.window).and_then(|w| desk.body_of(w)).map(|b| (b.x, b.y)).unwrap_or((0, 0))
+        };
+        let c = &mut self.clients[ci];
+        let Some(s) = c.surf_mut(sid) else { return };
+        let xdg = s.xdg.unwrap_or(0);
+        let window = s.window;
+        let Role::Popup(p) = &mut s.role else { return };
+        let fits = |r: Rect| (r.x + origin.0 >= 0 && r.right() + origin.0 <= ow, r.y + origin.1 >= 0 && r.bottom() + origin.1 <= oh);
+        let mut rel = p.pos.place(false, false);
+        let (fx, fy) = fits(rel);
+        // Umklappen (8 = flip_y, 4 = flip_x), wenn es dann passt
+        if !fy && p.pos.adjust & 8 != 0 {
+            let alt = p.pos.place(false, true);
+            if fits(alt).1 {
+                rel.y = alt.y;
             }
-            (Some(w), Some(im)) => desk.set_content(w, im),
+        }
+        if !fx && p.pos.adjust & 4 != 0 {
+            let alt = p.pos.place(true, false);
+            if fits(alt).0 {
+                rel.x = alt.x;
+            }
+        }
+        // Verschieben (1 = slide_x, 2 = slide_y)
+        if p.pos.adjust & 1 != 0 {
+            rel.x = rel.x.min(ow - origin.0 - rel.w).max(-origin.0);
+        }
+        if p.pos.adjust & 2 != 0 {
+            rel.y = rel.y.min(oh - origin.1 - rel.h).max(-origin.1);
+        }
+        p.rel = rel;
+        let popup = p.popup;
+        c.conn.send(popup, 0, Args::new().i(rel.x).i(rel.y).i(rel.w).i(rel.h));
+        c.conn.send(xdg, 0, Args::new().u(serial));
+        if let Some(w) = window {
+            desk.move_popup(w, origin.0 + rel.x, origin.1 + rel.y);
+        }
+    }
+
+    /// Bild eines Fensters (samt Unterflächen) zusammensetzen und an den Desktop geben.
+    fn update_window(&mut self, ci: usize, root: u32, desk: &mut Desktop, now: u64) {
+        let cid = self.clients[ci].id;
+        let composed = compose(&self.clients[ci], root);
+        let c = &mut self.clients[ci];
+        let Some(s) = c.surf(root) else { return };
+        let window = s.window;
+        match (&s.role, composed) {
+            (Role::Toplevel(_), None) | (Role::Popup(_), None) => {
+                if let Some(w) = window {
+                    if let Some(s) = c.surf_mut(root) {
+                        s.window = None;
+                        s.configured = false;
+                    }
+                    self.popups.retain(|&p| p != (cid, root));
+                    self.unmap_window(w, desk, now);
+                    self.sync_keyboard();
+                }
+            }
+            (Role::Toplevel(t), Some(img)) => match window {
+                Some(w) => desk.set_content(w, img),
+                None => {
+                    let decorated = t.deco.is_some() && t.deco_mode == 2;
+                    let title = if t.title.is_empty() { "Fenster".to_string() } else { t.title.clone() };
+                    let (app_id, want_max) = (t.app_id.clone(), t.want_max);
+                    let w = desk.add_window(&title, &app_id, img.w, img.h, decorated, now);
+                    desk.set_content(w, img);
+                    if let Some(s) = c.surf_mut(root) {
+                        s.window = Some(w);
+                    }
+                    for (o, _) in c.ids(|o| matches!(o, Obj::Output)) {
+                        c.conn.send(root, 0, Args::new().u(o));
+                    }
+                    self.windows.insert(w, (cid, root));
+                    if want_max {
+                        desk.set_tile(w, Tile::Max);
+                    }
+                    self.set_keyboard_focus(Some(w));
+                }
+            },
+            (Role::Popup(p), Some(img)) => {
+                let parent_win = c.surf(p.parent).and_then(|x| x.window);
+                let rel = p.rel;
+                match (window, parent_win) {
+                    (Some(w), _) => desk.set_content(w, img),
+                    (None, Some(pw)) => {
+                        let Some(b) = desk.body_of(pw) else { return };
+                        let r = Rect::new(b.x + rel.x, b.y + rel.y, img.w, img.h);
+                        let w = desk.add_popup(pw, r, now);
+                        desk.set_content(w, img);
+                        if let Some(s) = c.surf_mut(root) {
+                            s.window = Some(w);
+                        }
+                        for (o, _) in c.ids(|o| matches!(o, Obj::Output)) {
+                            c.conn.send(root, 0, Args::new().u(o));
+                        }
+                        self.windows.insert(w, (cid, root));
+                        self.popups.push((cid, root));
+                        self.sync_keyboard();
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -484,183 +1197,375 @@ impl Server {
         let t = self.time();
         for c in &mut self.clients {
             let mut done = Vec::new();
-            for o in c.objs.values_mut() {
-                if let Obj::Surface(s) = o {
-                    done.append(&mut s.frame_pending);
+            for e in c.objs.values_mut() {
+                if let Obj::Surface(s) = &mut e.o {
+                    done.append(&mut s.frames);
                 }
             }
             for cb in done {
-                c.conn.send(cb, callback::EV_DONE, Args::new().u(t));
-                c.conn.send(1, display::EV_DELETE_ID, Args::new().u(cb));
+                c.conn.send(cb, 0, Args::new().u(t));
+                c.objs.remove(&cb);
+                c.conn.send(1, 1, Args::new().u(cb));
             }
         }
         self.flush_all();
     }
 
     pub fn has_pending_frames(&self) -> bool {
-        self.clients.iter().any(|c| c.objs.values().any(|o| matches!(o, Obj::Surface(s) if !s.frame_pending.is_empty())))
+        self.clients.iter().any(|c| c.objs.values().any(|e| matches!(&e.o, Obj::Surface(s) if !s.frames.is_empty())))
     }
 
-    fn find_ids<F: Fn(&Obj) -> bool>(&self, ci: usize, f: F) -> Vec<u32> {
-        self.clients[ci].objs.iter().filter(|(_, o)| f(o)).map(|(id, _)| *id).collect()
-    }
+    // ------------------------------------------------------------------ Fensterverwaltung
 
     /// Fenster schließen lassen (Schließen-Knopf, Super+Q).
     pub fn close(&mut self, win: u32) -> bool {
         let Some(&(cid, sid)) = self.windows.get(&win) else { return false };
-        let Some(ci) = self.client_index(cid) else { return false };
+        let Some(ci) = self.ci(cid) else { return false };
         let c = &mut self.clients[ci];
-        if let Some(Obj::Surface(s)) = c.objs.get(&sid) {
-            if let Some(tl) = s.toplevel {
-                c.conn.send(tl, toplevel::EV_CLOSE, Args::new());
-                return true;
+        let tl = match c.surf(sid) {
+            Some(Surf { role: Role::Toplevel(t), .. }) => t.tl,
+            _ => return false,
+        };
+        c.conn.send(tl, 1, Args::new());
+        true
+    }
+
+    /// Alle Popup-Menüs schließen (Klick daneben).
+    pub fn dismiss_popups(&mut self) {
+        for (cid, sid) in self.popups.clone().into_iter().rev() {
+            if let Some(ci) = self.ci(cid) {
+                let c = &mut self.clients[ci];
+                let popup = match c.surf(sid) {
+                    Some(Surf { role: Role::Popup(p), .. }) => p.popup,
+                    _ => continue,
+                };
+                c.conn.send(popup, 1, Args::new());
             }
         }
-        false
     }
 
     /// Neue Größe an die App melden (xdg_toplevel.configure).
-    pub fn configure(&mut self, win: u32, w: i32, h: i32, maximized: bool) {
+    pub fn configure(&mut self, win: u32, w: i32, h: i32, tile: Tile) {
         let Some(&(cid, sid)) = self.windows.get(&win) else { return };
-        let Some(ci) = self.client_index(cid) else { return };
+        let Some(ci) = self.ci(cid) else { return };
+        if let Some(Surf { role: Role::Toplevel(t), .. }) = self.clients[ci].surf_mut(sid) {
+            t.size = (w.max(1), h.max(1));
+            t.tile = tile;
+        }
+        self.send_configure(win);
+    }
+
+    fn send_configure(&mut self, win: u32) {
+        let Some(&(cid, sid)) = self.windows.get(&win) else { return };
+        let Some(ci) = self.ci(cid) else { return };
         let serial = self.next_serial();
         let active = self.keyboard_focus == Some(win);
         let c = &mut self.clients[ci];
-        let Some(Obj::Surface(s)) = c.objs.get(&sid) else { return };
-        let (Some(tl), Some(xdg)) = (s.toplevel, s.xdg) else { return };
-        let mut states = Vec::new();
-        if maximized {
-            states.extend_from_slice(&toplevel::STATE_MAXIMIZED.to_ne_bytes());
+        let Some(s) = c.surf(sid) else { return };
+        let Role::Toplevel(t) = &s.role else { return };
+        let (tl, xdg, (w, h), tile) = (t.tl, s.xdg.unwrap_or(0), t.size, t.tile);
+        let v = c.objs.get(&tl).map(|e| e.v).unwrap_or(1);
+        let mut states: Vec<u32> = Vec::new();
+        match tile {
+            Tile::Max => states.push(1),
+            Tile::Left if v >= 2 => states.extend([5, 7, 8]),
+            Tile::Right if v >= 2 => states.extend([6, 7, 8]),
+            _ => {}
         }
         if active {
-            states.extend_from_slice(&toplevel::STATE_ACTIVATED.to_ne_bytes());
+            states.push(4);
         }
-        c.conn.send(tl, toplevel::EV_CONFIGURE, Args::new().i(w.max(1)).i(h.max(1)).arr(&states));
-        c.conn.send(xdg, xdg_surface::EV_CONFIGURE, Args::new().u(serial));
+        let bytes: Vec<u8> = states.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        c.conn.send(tl, 0, Args::new().i(w).i(h).arr(&bytes));
+        c.conn.send(xdg, 0, Args::new().u(serial));
     }
 
+    // ------------------------------------------------------------------ Tastatur
+
     pub fn set_keyboard_focus(&mut self, win: Option<u32>) {
-        if self.keyboard_focus == win {
+        if self.keyboard_focus != win {
+            let old = std::mem::replace(&mut self.keyboard_focus, win);
+            // „aktiv“-Zustand der Fenster aktualisieren
+            for w in [old, win].into_iter().flatten() {
+                self.send_configure(w);
+            }
+        }
+        self.sync_keyboard();
+    }
+
+    /// Ziel der Tasten: das zuletzt geöffnete Menü mit Grab, sonst das Fenster.
+    fn wanted_kb_target(&self) -> Option<(u32, u32)> {
+        let win = self.keyboard_focus?;
+        let &(cid, sid) = self.windows.get(&win)?;
+        let ci = self.ci(cid)?;
+        for &(pc, ps) in self.popups.iter().rev() {
+            if pc == cid && matches!(self.clients[ci].surf(ps).map(|s| &s.role), Some(Role::Popup(p)) if p.grab) {
+                return Some((pc, ps));
+            }
+        }
+        Some((cid, sid))
+    }
+
+    fn sync_keyboard(&mut self) {
+        let want = self.wanted_kb_target();
+        if want == self.kb_target {
             return;
         }
-        if let Some(old) = self.keyboard_focus.take() {
-            if let Some(&(cid, sid)) = self.windows.get(&old) {
-                if let Some(ci) = self.client_index(cid) {
-                    let serial = self.next_serial();
-                    for k in self.find_ids(ci, |o| matches!(o, Obj::Keyboard)) {
-                        self.clients[ci].conn.send(k, keyboard::EV_LEAVE, Args::new().u(serial).u(sid));
+        let old_client = self.kb_target.map(|t| t.0);
+        if let Some((oc, os)) = self.kb_target.take() {
+            if let Some(ci) = self.ci(oc) {
+                let serial = self.next_serial();
+                let c = &mut self.clients[ci];
+                if c.surf(os).is_some() {
+                    for (k, _) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+                        c.conn.send(k, 2, Args::new().u(serial).u(os));
                     }
                 }
             }
         }
-        if let Some(new) = win {
-            if let Some(&(cid, sid)) = self.windows.get(&new) {
-                if let Some(ci) = self.client_index(cid) {
-                    let serial = self.next_serial();
-                    for k in self.find_ids(ci, |o| matches!(o, Obj::Keyboard)) {
-                        self.clients[ci].conn.send(k, keyboard::EV_ENTER, Args::new().u(serial).u(sid).arr(&[]));
-                    }
-                    self.keyboard_focus = Some(new);
+        if let Some((nc, ns)) = want {
+            if let Some(ci) = self.ci(nc) {
+                let serial = self.next_serial();
+                let (dep, lock) = (self.depressed, self.locked);
+                let c = &mut self.clients[ci];
+                for (k, _) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+                    c.conn.send(k, 1, Args::new().u(serial).u(ns).arr(&[]));
+                    c.conn.send(k, 4, Args::new().u(serial).u(dep).u(0).u(lock).u(0));
+                }
+                self.kb_target = Some((nc, ns));
+                if old_client != Some(nc) {
+                    self.offer_selection(ci);
                 }
             }
         }
     }
 
     pub fn key(&mut self, win: u32, code: u16, pressed: bool) {
-        self.set_keyboard_focus(Some(win));
-        let Some(&(cid, _)) = self.windows.get(&win) else { return };
-        let Some(ci) = self.client_index(cid) else { return };
+        if self.keyboard_focus != Some(win) {
+            self.set_keyboard_focus(Some(win));
+        }
+        let altgr = if self.layout == Layout::De { xkb::MOD5 } else { xkb::MOD1 };
+        let bit = match code {
+            42 | 54 => xkb::SHIFT,
+            29 | 97 => xkb::CONTROL,
+            56 => xkb::MOD1,
+            100 => altgr,
+            125 | 126 => xkb::MOD4,
+            _ => 0,
+        };
+        let old = (self.depressed, self.locked);
+        if bit != 0 {
+            if pressed {
+                self.depressed |= bit;
+            } else {
+                self.depressed &= !bit;
+            }
+        }
+        if code == 58 && pressed {
+            self.locked ^= xkb::LOCK;
+        }
+        let Some((cid, _)) = self.kb_target else { return };
+        let Some(ci) = self.ci(cid) else { return };
         let (serial, t) = (self.next_serial(), self.time());
-        for k in self.find_ids(ci, |o| matches!(o, Obj::Keyboard)) {
-            self.clients[ci].conn.send(k, keyboard::EV_KEY, Args::new().u(serial).u(t).u(code as u32).u(pressed as u32));
+        let (dep, lock) = (self.depressed, self.locked);
+        let c = &mut self.clients[ci];
+        for (k, _) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+            c.conn.send(k, 3, Args::new().u(serial).u(t).u(code as u32).u(pressed as u32));
+            if (dep, lock) != old {
+                c.conn.send(k, 4, Args::new().u(serial).u(dep).u(0).u(lock).u(0));
+            }
         }
     }
 
-    fn pointer_enter(&mut self, win: Option<u32>, x: f32, y: f32) {
-        if self.pointer_focus == win {
+    /// Zwischenablage dem Client mit Tastaturfokus anbieten.
+    fn offer_selection(&mut self, ci: usize) {
+        let src = self.selection.and_then(|(sc, ss)| {
+            let si = self.ci(sc)?;
+            match self.clients[si].objs.get(&ss) {
+                Some(Ent { o: Obj::DataSource { mimes }, .. }) => Some(((sc, ss), mimes.clone())),
+                _ => None,
+            }
+        });
+        let c = &mut self.clients[ci];
+        for (dev, _) in c.ids(|o| matches!(o, Obj::DataDevice)) {
+            match &src {
+                Some((s, mimes)) => {
+                    let offer = c.alloc();
+                    c.objs.insert(offer, Ent { o: Obj::DataOffer { src: Some(*s) }, v: 3 });
+                    c.conn.send(dev, 0, Args::new().u(offer));
+                    for mime in mimes {
+                        c.conn.send(offer, 0, Args::new().s(mime));
+                    }
+                    c.conn.send(dev, 5, Args::new().u(offer));
+                }
+                None => c.conn.send(dev, 5, Args::new().u(0)),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Zeiger
+
+    /// Fensterpunkt → Oberflächenkoordinaten (Fenstergeometrie berücksichtigen)
+    fn surface_point(&self, win: u32, x: f32, y: f32) -> Option<(usize, u32, f32, f32)> {
+        let &(cid, sid) = self.windows.get(&win)?;
+        let ci = self.ci(cid)?;
+        let g = self.clients[ci].surf(sid).and_then(|s| s.geo).unwrap_or_default();
+        Some((ci, sid, x + g.x as f32, y + g.y as f32))
+    }
+
+    fn pointer_enter(&mut self, target: Option<(usize, u32, f32, f32)>) {
+        let want = target.map(|(ci, sid, ..)| (self.clients[ci].id, sid));
+        if want == self.pointer_focus {
             return;
         }
-        if let Some(old) = self.pointer_focus.take() {
-            if let Some(&(cid, sid)) = self.windows.get(&old) {
-                if let Some(ci) = self.client_index(cid) {
-                    let serial = self.next_serial();
-                    for p in self.find_ids(ci, |o| matches!(o, Obj::Pointer)) {
-                        self.clients[ci].conn.send(p, pointer::EV_LEAVE, Args::new().u(serial).u(sid));
-                        self.clients[ci].conn.send(p, pointer::EV_FRAME, Args::new());
+        if let Some((oc, os)) = self.pointer_focus.take() {
+            if let Some(ci) = self.ci(oc) {
+                let serial = self.next_serial();
+                let c = &mut self.clients[ci];
+                if c.surf(os).is_some() {
+                    for (p, v) in c.ids(|o| matches!(o, Obj::Pointer)) {
+                        c.conn.send(p, 1, Args::new().u(serial).u(os));
+                        if v >= 5 {
+                            c.conn.send(p, 5, Args::new());
+                        }
                     }
                 }
             }
         }
-        if let Some(new) = win {
-            if let Some(&(cid, sid)) = self.windows.get(&new) {
-                if let Some(ci) = self.client_index(cid) {
-                    let serial = self.next_serial();
-                    for p in self.find_ids(ci, |o| matches!(o, Obj::Pointer)) {
-                        self.clients[ci].conn.send(p, pointer::EV_ENTER, Args::new().u(serial).u(sid).fixed(x as f64).fixed(y as f64));
-                    }
-                    self.pointer_focus = Some(new);
-                }
+        if let Some((ci, sid, x, y)) = target {
+            let serial = self.next_serial();
+            let c = &mut self.clients[ci];
+            for (p, _) in c.ids(|o| matches!(o, Obj::Pointer)) {
+                c.conn.send(p, 0, Args::new().u(serial).u(sid).fixed(x as f64).fixed(y as f64));
             }
+            self.pointer_focus = want;
         }
     }
 
     pub fn pointer_leave_all(&mut self) {
-        self.pointer_enter(None, 0.0, 0.0);
+        self.pointer_enter(None);
     }
 
     fn pointer_send(&mut self, win: u32, f: impl Fn(u32, u32, u32) -> Vec<(u16, Args)>) {
         let Some(&(cid, _)) = self.windows.get(&win) else { return };
-        let Some(ci) = self.client_index(cid) else { return };
+        let Some(ci) = self.ci(cid) else { return };
         let (serial, t) = (self.next_serial(), self.time());
-        for p in self.find_ids(ci, |o| matches!(o, Obj::Pointer)) {
-            for (op, args) in f(serial, t, p) {
-                self.clients[ci].conn.send(p, op, args);
+        let c = &mut self.clients[ci];
+        for (p, v) in c.ids(|o| matches!(o, Obj::Pointer)) {
+            for (op, args) in f(serial, t, v) {
+                c.conn.send(p, op, args);
             }
-            self.clients[ci].conn.send(p, pointer::EV_FRAME, Args::new());
+            if v >= 5 {
+                c.conn.send(p, 5, Args::new());
+            }
         }
     }
 
     pub fn motion(&mut self, win: u32, x: f32, y: f32) {
-        self.pointer_enter(Some(win), x, y);
-        self.pointer_send(win, |_, t, _| vec![(pointer::EV_MOTION, Args::new().u(t).fixed(x as f64).fixed(y as f64))]);
+        let Some(target) = self.surface_point(win, x, y) else { return };
+        let (_, _, sx, sy) = target;
+        let entering = self.pointer_focus != Some((self.clients[target.0].id, target.1));
+        self.pointer_enter(Some(target));
+        if entering {
+            self.pointer_send(win, |_, _, _| vec![]);
+        } else {
+            self.pointer_send(win, |_, t, _| vec![(2, Args::new().u(t).fixed(sx as f64).fixed(sy as f64))]);
+        }
     }
 
     pub fn button(&mut self, win: u32, btn: u16, pressed: bool) {
-        self.pointer_send(win, |serial, t, _| vec![(pointer::EV_BUTTON, Args::new().u(serial).u(t).u(btn as u32).u(pressed as u32))]);
+        self.pointer_send(win, |serial, t, _| vec![(3, Args::new().u(serial).u(t).u(btn as u32).u(pressed as u32))]);
     }
 
     pub fn scroll(&mut self, win: u32, dx: f32, dy: f32) {
-        self.pointer_send(win, |_, t, _| {
-            let mut v = Vec::new();
-            if dy != 0.0 {
-                v.push((pointer::EV_AXIS, Args::new().u(t).u(0).fixed(dy as f64 * 10.0)));
+        self.pointer_send(win, |_, t, v| {
+            let mut out = Vec::new();
+            if v >= 5 {
+                out.push((6, Args::new().u(0))); // Quelle: Rad
             }
-            if dx != 0.0 {
-                v.push((pointer::EV_AXIS, Args::new().u(t).u(1).fixed(dx as f64 * 10.0)));
+            for (axis, d) in [(0u32, dy), (1u32, dx)] {
+                if d != 0.0 {
+                    if v >= 5 && d.fract() == 0.0 {
+                        out.push((8, Args::new().u(axis).i(d as i32)));
+                    }
+                    out.push((4, Args::new().u(t).u(axis).fixed(d as f64 * 10.0)));
+                }
             }
-            v
+            out
         });
     }
 }
 
-fn obj_kind(o: &Obj) -> &'static str {
-    match o {
-        Obj::Display => "display",
-        Obj::Registry => "registry",
-        Obj::Compositor => "compositor",
-        Obj::Subcompositor => "subcompositor",
-        Obj::Region => "region",
-        Obj::Surface(_) => "surface",
-        Obj::Shm => "shm",
-        Obj::Pool(_) => "pool",
-        Obj::Buffer { .. } => "buffer",
-        Obj::Seat => "seat",
-        Obj::Pointer => "pointer",
-        Obj::Keyboard => "keyboard",
-        Obj::Output => "output",
-        Obj::WmBase => "wm_base",
-        Obj::XdgSurface { .. } => "xdg_surface",
-        Obj::Toplevel { .. } => "toplevel",
-        Obj::Other => "other",
+/// Pufferinhalt in ein eigenes Bild kopieren.
+fn copy_buffer(b: &Buf) -> Option<Image> {
+    let pool = b.pool.borrow();
+    if b.offset + b.stride as usize * b.h as usize > pool.len {
+        return None;
+    }
+    let mut im = Image::new(b.w, b.h);
+    for y in 0..b.h as usize {
+        let src = unsafe { pool.ptr.add(b.offset + y * b.stride as usize) as *const u32 };
+        let row = unsafe { std::slice::from_raw_parts(src, b.w as usize) };
+        let dst = &mut im.px[y * b.w as usize..(y + 1) * b.w as usize];
+        if b.opaque {
+            for (d, s) in dst.iter_mut().zip(row) {
+                *d = s | 0xff00_0000;
+            }
+        } else {
+            dst.copy_from_slice(row);
+        }
+    }
+    Some(im)
+}
+
+fn draw_children(c: &Client, sid: u32, cv: &mut lucent_ui::canvas::Canvas, ox: i32, oy: i32, depth: u32) {
+    let Some(s) = c.surf(sid) else { return };
+    if depth > 8 {
+        return;
+    }
+    for &ch in &s.children {
+        if let Some(cs) = c.surf(ch) {
+            let (x, y) = (ox + cs.sub_pos.0, oy + cs.sub_pos.1);
+            if let Some(img) = &cs.img {
+                cv.draw_image(img, x, y, 1.0);
+            }
+            draw_children(c, ch, cv, x, y, depth + 1);
+        }
+    }
+}
+
+/// Oberfläche samt Unterflächen zusammensetzen und auf die Fenstergeometrie zuschneiden.
+fn compose(c: &Client, root: u32) -> Option<Image> {
+    let s = c.surf(root)?;
+    let base = s.img.as_ref()?;
+    let full = Rect::new(0, 0, base.w, base.h);
+    let geo = s.geo.map(|g| g.intersect(&full)).filter(|g| g.w > 0 && g.h > 0).unwrap_or(full);
+    let has_children = s.children.iter().any(|&ch| c.surf(ch).map(|x| x.img.is_some()).unwrap_or(false));
+    if !has_children && geo == full {
+        return Some(base.clone());
+    }
+    let mut out = Image::new(geo.w, geo.h);
+    {
+        let mut cv = out.canvas();
+        cv.copy_image(base, -geo.x, -geo.y);
+        draw_children(c, root, &mut cv, -geo.x, -geo.y, 0);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_position() {
+        // Menü unter einem Knopf (Anker unten-links, Schwerkraft unten-rechts)
+        let p = Pos { w: 200, h: 300, ar: Rect::new(10, 20, 80, 30), anchor: 6, gravity: 8, adjust: 0, ox: 0, oy: 2 };
+        assert_eq!(p.place(false, false), Rect::new(10, 52, 200, 300));
+        // umgeklappt: über dem Knopf
+        assert_eq!(p.place(false, true), Rect::new(10, 20 - 300 + 2, 200, 300));
+        // zentriert
+        let c = Pos { w: 100, h: 50, ar: Rect::new(0, 0, 200, 100), anchor: 0, gravity: 0, ..Default::default() };
+        assert_eq!(c.place(false, false), Rect::new(50, 25, 100, 50));
     }
 }

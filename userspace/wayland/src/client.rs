@@ -150,6 +150,12 @@ impl Window {
         win.conn.send(win.xdg_surface, xdg_surface::REQ_GET_TOPLEVEL, Args::new().u(win.toplevel));
         win.conn.send(win.toplevel, toplevel::REQ_SET_TITLE, Args::new().s(title));
         win.conn.send(win.toplevel, toplevel::REQ_SET_APP_ID, Args::new().s(app_id));
+        // Titelzeile und Rahmen zeichnet der Compositor (xdg-decoration, Modus „Server“)
+        if let Ok(deco_mgr) = bind(&mut win, "zxdg_decoration_manager_v1", 1) {
+            let deco = win.new_id();
+            win.conn.send(deco_mgr, 1, Args::new().u(deco).u(win.toplevel));
+            win.conn.send(deco, 1, Args::new().u(2));
+        }
         if win.seat != 0 {
             win.pointer = win.new_id();
             win.conn.send(win.seat, seat::REQ_GET_POINTER, Args::new().u(win.pointer));

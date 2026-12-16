@@ -1,0 +1,91 @@
+#!/bin/bash
+# Fremde Wayland-Programme (foot, GTK 4) gegen den kopflosen Compositor testen.
+# Bildschirmfotos landen in out/wayland. Fehlschlag, wenn der Compositor abstürzt.
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/out/wayland"
+SHELL_BIN="$ROOT/userspace/target/x86_64-unknown-linux-musl/release/lucent-shell"
+mkdir -p "$OUT"
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+export WAYLAND_DISPLAY=wayland-0
+export GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none NO_AT_BRIDGE=1
+unset DISPLAY
+
+# Tastaturbelegung mit libxkbcommon prüfen
+for l in de us; do
+  "$SHELL_BIN" --keymap $l > "$OUT/$l.xkb"
+  hilfe="$(xkbcli compile-keymap --help 2>&1)"
+  opt=""
+  echo "$hilfe" | grep -q -- --from-xkb && opt="--from-xkb"
+  echo "$hilfe" | grep -q -- "--keymap" && opt="--keymap"
+  if [ -n "$opt" ]; then
+    xkbcli compile-keymap $opt "$OUT/$l.xkb" > /dev/null 2> "$OUT/$l.xkb.log" && echo "xkb $l: ok" || { echo "FEHLER: xkb-Belegung $l"; cat "$OUT/$l.xkb.log"; }
+  else
+    echo "xkbcli kann keine Datei prüfen – übersprungen"
+  fi
+done
+
+FIFO="$XDG_RUNTIME_DIR/cmd"
+mkfifo "$FIFO"
+"$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
+SPID=$!
+exec 3> "$FIFO"
+cmd() { echo "$*" >&3; }
+lebt() { kill -0 $SPID 2>/dev/null; }
+# Tastencodes: e18 c46 h35 o24 a30 l38 Leer57 Enter28
+tippe() { for k in "$@"; do cmd key $k; sleep 0.05; done; }
+sleep 1
+
+echo "== foot"
+foot > "$OUT/foot.log" 2>&1 &
+FOOT=$!
+sleep 3
+tippe 18 46 35 24 57 35 30 38 38 24 28
+sleep 1
+cmd shot fremd-foot
+sleep 1
+kill $FOOT 2>/dev/null
+
+echo "== gtk4-demo"
+gtk4-demo > "$OUT/gtk4-demo.log" 2>&1 &
+DEMO=$!
+sleep 5
+cmd shot fremd-gtk4-demo
+sleep 1
+# Maximieren per Super+Pfeil hoch, dann Bild
+cmd down 125; cmd key 103; cmd up 125
+sleep 2
+cmd shot fremd-gtk4-demo-max
+kill $DEMO 2>/dev/null
+sleep 1
+
+echo "== gtk4-widget-factory"
+gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
+WF=$!
+sleep 5
+cmd shot fremd-gtk4-widgets
+# Rechtsklick-Menü bzw. Hauptmenü (F10) als Popup
+cmd key 68
+sleep 2
+cmd shot fremd-gtk4-menue
+cmd key 1
+sleep 1
+kill $WF 2>/dev/null
+sleep 1
+
+ok=0
+lebt || ok=1
+cmd quit
+sleep 1
+kill $SPID 2>/dev/null
+echo "---- Compositor ----"
+cat "$OUT/shell.log"
+for f in foot gtk4-demo gtk4-widget-factory; do
+  echo "---- $f ----"
+  tail -n 15 "$OUT/$f.log"
+done
+if [ $ok -ne 0 ]; then
+  echo "FEHLER: Der Compositor ist abgestürzt." >&2
+  exit 1
+fi

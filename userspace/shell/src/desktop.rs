@@ -35,8 +35,10 @@ pub enum Action {
     ButtonToClient(u32, u16, bool),
     ScrollToClient(u32, f32, f32),
     Focus(Option<u32>),
-    /// Neue Größe des Fensterinhalts an die App melden (Fenster, Breite, Höhe, maximiert)
-    Configure(u32, i32, i32, bool),
+    /// Neue Größe des Fensterinhalts an die App melden (Fenster, Breite, Höhe, Andockzustand)
+    Configure(u32, i32, i32, Tile),
+    /// Klick neben ein Popup-Menü: alle Menüs schließen
+    DismissPopups,
 }
 
 /// Andock-Zustand eines Fensters
@@ -73,6 +75,12 @@ pub struct Window {
     pub tile: Tile,
     /// Größe vor dem Andocken/Maximieren
     restore: Rect,
+    /// Titelzeile und Rahmen vom Compositor (sonst zeichnet die App sie selbst)
+    pub decorated: bool,
+    /// Popup-Menü: gehört zu diesem Fenster
+    pub popup: Option<u32>,
+    /// Angefragte Inhaltsgröße, bis die App sie liefert
+    pending: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,6 +148,7 @@ pub struct Desktop {
     ov_closing: bool,
     ov_last: Rect,
     drag: Option<Drag>,
+    press_target: Option<u32>,
     /// Aktuelle Arbeitsfläche (0–3)
     pub ws: u8,
     snap: Option<(Tile, Rect)>,
@@ -193,6 +202,7 @@ impl Desktop {
             ov_closing: false,
             ov_last: Rect::default(),
             drag: None,
+            press_target: None,
             ws: 0,
             snap: None,
             title_click: (0, 0),
@@ -292,7 +302,7 @@ impl Desktop {
     /// Apps in der Leiste: angeheftete und geöffnete.
     fn bar_apps(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.apps.len()).filter(|&i| self.apps[i].pinned).collect();
-        for w in &self.windows {
+        for w in self.windows.iter().filter(|w| w.popup.is_none()) {
             if let Some(i) = self.apps.iter().position(|a| a.id == w.app_id) {
                 if !v.contains(&i) {
                     v.push(i);
@@ -704,10 +714,10 @@ impl Desktop {
 
     // ------------------------------------------------------------------ Fenster
 
-    pub fn add_window(&mut self, title: &str, app_id: &str, w: i32, h: i32, now: u64) -> u32 {
+    pub fn add_window(&mut self, title: &str, app_id: &str, w: i32, h: i32, decorated: bool, now: u64) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        let title_h = self.px(44.0);
+        let title_h = if decorated { self.px(44.0) } else { 0 };
         let fw = w.min(self.w - self.px(40.0));
         let fh = (h + title_h).min(self.h - self.px(80.0));
         let n = self.windows.len() as i32;
@@ -724,19 +734,75 @@ impl Desktop {
             ws: self.ws,
             tile: Tile::Free,
             restore: Rect::new(x, y, fw, fh),
+            decorated,
+            popup: None,
+            pending: None,
         });
         self.damage_window(id);
         self.bar_changed();
         id
     }
 
+    /// Popup-Menü an fester Stelle (über seinem Fenster)
+    pub fn add_popup(&mut self, parent: u32, r: Rect, now: u64) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let ws = self.windows.iter().find(|w| w.id == parent).map(|w| w.ws).unwrap_or(self.ws);
+        self.windows.push(Window {
+            id,
+            title: String::new(),
+            app_id: String::new(),
+            frame: r,
+            content: None,
+            open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(140), curve: anim::FLUID },
+            closing: false,
+            ws,
+            tile: Tile::Free,
+            restore: r,
+            decorated: false,
+            popup: Some(parent),
+            pending: None,
+        });
+        self.damage_window(id);
+        id
+    }
+
+    pub fn move_popup(&mut self, id: u32, x: i32, y: i32) {
+        self.damage_window(id);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.frame.x = x;
+            w.frame.y = y;
+        }
+        self.damage_window(id);
+    }
+
+    /// Inhaltsbereich eines Fensters (für Popup-Positionen)
+    pub fn body_of(&self, id: u32) -> Option<Rect> {
+        self.windows.iter().find(|w| w.id == id).map(|w| self.body_rect(w))
+    }
+
     pub fn body_rect(&self, w: &Window) -> Rect {
-        let th = self.px(44.0);
+        let th = if w.decorated { self.px(44.0) } else { 0 };
         Rect::new(w.frame.x, w.frame.y + th, w.frame.w, w.frame.h - th)
     }
 
     pub fn set_content(&mut self, id: u32, img: Image) {
+        let th = self.title_h();
+        self.damage_window(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            let (iw, ih) = (img.w, img.h);
+            let extra = if w.decorated { th } else { 0 };
+            match w.pending {
+                // Die App hat die angefragte Größe geliefert
+                Some(p) if p == (iw, ih) => w.pending = None,
+                Some(_) => {}
+                // Größe bestimmt die App (frei schwebend oder Popup)
+                None if w.tile == Tile::Free && (w.frame.w != iw || w.frame.h != ih + extra) => {
+                    w.frame.w = iw;
+                    w.frame.h = ih + extra;
+                }
+                None => {}
+            }
             w.content = Some(img);
         }
         self.damage_window(id);
@@ -751,26 +817,50 @@ impl Desktop {
 
     pub fn remove_window(&mut self, id: u32, now: u64) {
         let dur = self.anim_ms(200);
-        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.closing = true;
-            w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: dur, curve: anim::EXIT };
+        let popup_dur = self.anim_ms(90);
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.id == id || w.popup == Some(id)).map(|w| w.id).collect();
+        for i in &ids {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == *i) {
+                if !w.closing {
+                    w.closing = true;
+                    let d = if w.popup.is_some() { popup_dur } else { dur };
+                    w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: d, curve: anim::EXIT };
+                }
+            }
         }
-        self.damage_window(id);
+        for i in ids {
+            self.damage_window(i);
+        }
+        if matches!(self.drag, Some(Drag::Move { id: d, .. }) | Some(Drag::Resize { id: d, .. }) if d == id) {
+            self.drag = None;
+        }
         self.bar_changed();
     }
 
     /// App möchte verschoben werden (xdg_toplevel.move): Ziehen mit dem Zeiger beginnen.
-    pub fn begin_move_focused(&mut self) {
-        if let Some(id) = self.focused() {
-            let (x, y) = self.pointer;
-            if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                self.drag = Some(Drag::Move { id, ox: x - w.frame.x as f32, oy: y - w.frame.y as f32, sx: x, sy: y });
+    pub fn begin_move(&mut self, id: u32) {
+        let (x, y) = self.pointer;
+        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none()) {
+            self.drag = Some(Drag::Move { id, ox: x - w.frame.x as f32, oy: y - w.frame.y as f32, sx: x, sy: y });
+        }
+    }
+
+    /// App möchte an einer Kante die Größe ändern (xdg_toplevel.resize)
+    pub fn begin_resize(&mut self, id: u32, edges: u8) {
+        let (x, y) = self.pointer;
+        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none()) {
+            if edges != 0 {
+                self.drag = Some(Drag::Resize { id, edges, sx: x, sy: y, start: w.frame });
             }
         }
     }
 
     pub fn focused(&self) -> Option<u32> {
-        self.windows.iter().rev().find(|w| !w.closing && w.ws == self.ws).map(|w| w.id)
+        self.windows.iter().rev().find(|w| !w.closing && w.ws == self.ws && w.popup.is_none()).map(|w| w.id)
+    }
+
+    fn has_popups(&self) -> bool {
+        self.windows.iter().any(|w| w.popup.is_some() && !w.closing)
     }
 
     // ------------------------------------------------------------------ Größe, Andocken, Arbeitsflächen
@@ -780,7 +870,7 @@ impl Desktop {
     }
 
     /// Platz für Fenster: Bildschirm ohne Leiste, mit etwas Abstand
-    fn work_area(&self) -> Rect {
+    pub fn work_area(&self) -> Rect {
         let g = self.px(8.0);
         let bar = self.bar_rect();
         if self.settings.get("bar.position") == "bottom" {
@@ -809,16 +899,20 @@ impl Desktop {
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
         let resized = w.frame.w != r.w || w.frame.h != r.h;
         w.frame = r;
-        let max = w.tile == Tile::Max;
+        let tile = w.tile;
+        let bh = r.h - if w.decorated { th } else { 0 };
+        if resized {
+            w.pending = Some((r.w, bh));
+        }
         self.damage_window(id);
         if resized {
-            self.actions.push(Action::Configure(id, r.w, r.h - th, max));
+            self.actions.push(Action::Configure(id, r.w, bh, tile));
         }
     }
 
     /// Andocken (links/rechts/maximiert) oder zurück auf die frühere Größe.
     pub fn set_tile(&mut self, id: u32, t: Tile) {
-        let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.popup.is_none()) else { return };
         if w.tile == Tile::Free {
             w.restore = w.frame;
         }
@@ -856,7 +950,7 @@ impl Desktop {
         }
         if let Some(id) = self.focused() {
             self.damage_window(id);
-            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            for w in self.windows.iter_mut().filter(|w| w.id == id || w.popup == Some(id)) {
                 w.ws = n;
             }
             self.bar_changed();
@@ -869,7 +963,7 @@ impl Desktop {
     fn edge_at(&self, x: f32, y: f32) -> Option<(u32, u8)> {
         let band = self.px(6.0);
         let (x, y) = (x as i32, y as i32);
-        for w in self.windows.iter().rev().filter(|w| !w.closing && w.ws == self.ws) {
+        for w in self.windows.iter().rev().filter(|w| !w.closing && w.ws == self.ws && w.popup.is_none()) {
             let f = w.frame;
             if !f.inset(-band).contains(x, y) {
                 continue;
@@ -936,7 +1030,8 @@ impl Desktop {
     }
 
     fn window_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.windows.iter().rposition(|w| !w.closing && w.ws == self.ws && w.frame.contains(x as i32, y as i32))
+        let hit = |w: &Window| !w.closing && w.ws == self.ws && w.frame.contains(x as i32, y as i32);
+        self.windows.iter().rposition(|w| w.popup.is_some() && hit(w)).or_else(|| self.windows.iter().rposition(|w| w.popup.is_none() && hit(w)))
     }
 
     fn close_button(&self, w: &Window) -> Rect {
@@ -946,10 +1041,12 @@ impl Desktop {
 
     fn draw_window(&mut self, cv: &mut Canvas, idx: usize, now: u64) {
         let s = self.s;
-        let (frame, active, title, id, open, content_some) = {
+        let focused = self.focused();
+        let (frame, title, id, open, content_some, decorated, popup) = {
             let w = &self.windows[idx];
-            (w.frame, idx + 1 == self.windows.len(), w.title.clone(), w.id, w.open.value(now), w.content.is_some())
+            (w.frame, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.decorated, w.popup.is_some())
         };
+        let active = focused == Some(id);
         if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) {
             return;
         }
@@ -960,6 +1057,29 @@ impl Desktop {
         let r = Rect::new(frame.x + (frame.w - fw) / 2, frame.y + (frame.h - fh) / 2, fw, fh);
         let radius = self.settings.num("windows.radius", 14.0) * s * scale;
         let before = if opacity < 0.999 { Some(cv.snapshot(r.inset(-self.px(48.0)))) } else { None };
+
+        // Ohne eigene Dekoration (GTK, Menüs): die App zeichnet Rahmen und Ecken selbst
+        if !decorated {
+            if self.settings.bool("windows.shadows") && !popup {
+                let c = self.pal.shadow.mul_alpha(if active { 0.8 } else { 0.45 });
+                cv.shadow(r, 10.0 * s, 24.0 * s, 8.0 * s, c);
+            }
+            if let Some(img) = &self.windows[idx].content {
+                let old = cv.clip();
+                cv.set_clip(old.intersect(&r));
+                if (scale - 1.0).abs() < 0.005 {
+                    cv.draw_image(img, r.x, r.y, 1.0);
+                } else {
+                    let dst = Rect::new(r.x, r.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
+                    cv.draw_image_scaled(img, dst, 1.0);
+                }
+                cv.set_clip(old);
+            }
+            if let Some(b) = before {
+                fade_over(cv, &b, r.inset(-self.px(48.0)), opacity);
+            }
+            return;
+        }
 
         if self.settings.bool("windows.shadows") {
             let c = self.pal.shadow.mul_alpha(if active { 1.0 } else { 0.6 });
@@ -1031,9 +1151,11 @@ impl Desktop {
                 cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
                 cv.stroke_rrect(r, rad, 1.5, &Paint::Solid(self.pal.accent.with_alpha(0.7)), true);
             }
-            for i in 0..self.windows.len() {
-                if self.windows[i].ws == self.ws {
-                    self.draw_window(cv, i, now);
+            for pass in [false, true] {
+                for i in 0..self.windows.len() {
+                    if self.windows[i].ws == self.ws && self.windows[i].popup.is_some() == pass {
+                        self.draw_window(cv, i, now);
+                    }
                 }
             }
             // Fertig geschlossene Fenster entfernen
@@ -1234,8 +1356,21 @@ impl Desktop {
                 }
                 return;
             }
-            if let Some(id) = self.focused() {
+            // Loslassen geht an das Fenster, das den Druck bekommen hat (Menüeinträge!)
+            if let Some(id) = self.press_target.take().or_else(|| self.focused()) {
                 self.actions.push(Action::ButtonToClient(id, code, false));
+            }
+            return;
+        }
+        // Popup-Menüs: Klick hinein geht an die App, Klick daneben schließt sie
+        if self.has_popups() && matches!(self.overlay, Overlay::None) {
+            match self.window_at(x, y).filter(|&i| self.windows[i].popup.is_some()) {
+                Some(i) => {
+                    let id = self.windows[i].id;
+                    self.press_target = Some(id);
+                    self.actions.push(Action::ButtonToClient(id, code, true));
+                }
+                None => self.actions.push(Action::DismissPopups),
             }
             return;
         }
@@ -1324,6 +1459,7 @@ impl Desktop {
                 self.title_click = (id, now);
                 self.drag = Some(Drag::Move { id, ox: x - frame.x as f32, oy: y - frame.y as f32, sx: x, sy: y });
             } else {
+                self.press_target = Some(id);
                 self.actions.push(Action::ButtonToClient(id, code, true));
             }
         } else {
@@ -1362,6 +1498,12 @@ impl Desktop {
             return true;
         }
         if was_mod {
+            // Umschalt, Strg usw. auch an die App (sie verfolgt die Modifikatoren selbst)
+            if matches!(self.overlay, Overlay::None) {
+                if let Some(id) = self.focused() {
+                    self.actions.push(Action::KeyToClient(id, code, pressed));
+                }
+            }
             if code == 125 || code == 126 {
                 if pressed {
                     self.super_alone = true;

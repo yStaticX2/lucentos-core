@@ -4,6 +4,9 @@
 //!   lucent-shell                               normaler Betrieb (DRM + evdev)
 //!   lucent-shell --preview bild.png 1920x1080 [desktop|search|menu|windows] [schriftordner]
 //!                                              Vorschaubild rendern (ohne Grafikkarte)
+//!   lucent-shell --headless 1280x800 ausgabeordner [schriftordner]
+//!                                              Wayland-Server ohne Grafikkarte (Tests)
+//!   lucent-shell --keymap de|us                xkb-Belegung ausgeben
 //!
 //! Die Hauptschleife wartet in poll() auf Ereignisse. Ohne Eingaben und Animationen wird
 //! nichts gezeichnet – die CPU-Last im Leerlauf ist null.
@@ -15,6 +18,7 @@ mod drm;
 mod input;
 mod lock;
 mod notify;
+mod xkb;
 mod vt;
 mod wl;
 
@@ -26,6 +30,18 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--preview") {
         preview(&args[2..]);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--headless") {
+        lsys::ignore_signal(lsys::SIGCHLD);
+        if let Err(e) = headless(&args[2..]) {
+            eprintln!("lucent-shell: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--keymap") {
+        print!("{}", xkb::keymap(lucent_ui::keymap::Layout::parse(args.get(2).map(|s| s.as_str()).unwrap_or("de"))));
         return;
     }
     if let Err(e) = run() {
@@ -58,7 +74,7 @@ fn preview(args: &[String]) {
         "notify" => d.preview_notes(),
         "windows" => {
             for (t, a, ww, hh) in [("Einstellungen", "settings", 660, 520), ("Terminal", "terminal", 640, 400)] {
-                let id = d.add_window(t, a, ww, hh, 0);
+                let id = d.add_window(t, a, ww, hh, true, 0);
                 let mut img = Image::new(ww, hh);
                 img.canvas().clear(lucent_ui::Color::rgba(28, 28, 30, 0.0));
                 d.set_content(id, img);
@@ -66,11 +82,11 @@ fn preview(args: &[String]) {
         }
         "tiles" => {
             // Zwei angedockte Fenster, ein drittes auf Arbeitsfläche 2
-            let other = d.add_window("Dateien", "files", 600, 400, 0);
+            let other = d.add_window("Dateien", "files", 600, 400, true, 0);
             d.windows.iter_mut().for_each(|w| w.ws = 1);
             let _ = other;
             for (t, a, tile) in [("Einstellungen", "settings", desktop::Tile::Left), ("Terminal", "terminal", desktop::Tile::Right)] {
-                let id = d.add_window(t, a, 600, 400, 0);
+                let id = d.add_window(t, a, 600, 400, true, 0);
                 d.set_tile(id, tile);
                 let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
                 let mut img = Image::new(body.w, body.h);
@@ -133,6 +149,7 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
@@ -194,6 +211,7 @@ fn run() -> Result<(), String> {
             }
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
+                server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
                 input.natural_scroll = desk.settings.bool("input.natural_scroll");
                 input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
             }
@@ -252,49 +270,21 @@ fn run() -> Result<(), String> {
             }
         }
 
-        let mut over_window = false;
-        // Beim Ziehen entstehen viele Größenänderungen: nur die letzte je Fenster senden.
-        let mut acts = std::mem::take(&mut desk.actions);
-        let mut seen = Vec::new();
-        for i in (0..acts.len()).rev() {
-            if let Action::Configure(id, ..) = acts[i] {
-                if seen.contains(&id) {
-                    acts.remove(i);
-                } else {
-                    seen.push(id);
-                }
+        let over_window = handle_actions(&mut desk, &mut server, now, &mut |desk, a| match a {
+            Action::Launch(exec) => apps::launch(&exec),
+            Action::PowerOff => init_command("poweroff"),
+            Action::Reboot => init_command("reboot"),
+            Action::Lock => {
+                let has = init_request("haspass").as_deref() == Some("yes");
+                desk.lock(has, now_ms(), true);
             }
-        }
-        for a in acts {
-            match a {
-                Action::Launch(exec) => apps::launch(&exec),
-                Action::PowerOff => init_command("poweroff"),
-                Action::Reboot => init_command("reboot"),
-                Action::Lock => {
-                    let has = init_request("haspass").as_deref() == Some("yes");
-                    desk.lock(has, now_ms(), true);
-                }
-                Action::Unlock(mut pw) => {
-                    let answer = init_request(&format!("auth\n{pw}")).unwrap_or_default();
-                    lock::clear(&mut pw);
-                    desk.unlock_result(&answer, now_ms());
-                }
-                Action::Close(id) => {
-                    if !server.close(id) {
-                        desk.remove_window(id, now);
-                    }
-                }
-                Action::KeyToClient(id, code, pressed) => server.key(id, code, pressed),
-                Action::PointerToClient(id, x, y) => {
-                    over_window = true;
-                    server.motion(id, x, y)
-                }
-                Action::ButtonToClient(id, b, pressed) => server.button(id, b, pressed),
-                Action::ScrollToClient(id, dx, dy) => server.scroll(id, dx, dy),
-                Action::Focus(id) => server.set_keyboard_focus(id),
-                Action::Configure(id, w, h, max) => server.configure(id, w, h, max),
+            Action::Unlock(mut pw) => {
+                let answer = init_request(&format!("auth\n{pw}")).unwrap_or_default();
+                lock::clear(&mut pw);
+                desk.unlock_result(&answer, now_ms());
             }
-        }
+            _ => {}
+        });
         // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren
         if desk.idle_tick(now_ms()) {
             if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
@@ -303,6 +293,147 @@ fn run() -> Result<(), String> {
             drm.set_screen(false);
         }
         if moved && !over_window {
+            server.pointer_leave_all();
+        }
+        server.flush_all();
+    }
+}
+
+/// Aufträge des Desktops an den Wayland-Server weitergeben; Systemaktionen (Starten,
+/// Ausschalten, Sperren) erledigt `sys`. Gibt zurück, ob der Zeiger über einem Fenster ist.
+fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &mut dyn FnMut(&mut Desktop, Action)) -> bool {
+    let mut over_window = false;
+    // Beim Ziehen entstehen viele Größenänderungen: nur die letzte je Fenster senden.
+    let mut acts = std::mem::take(&mut desk.actions);
+    let mut seen = Vec::new();
+    for i in (0..acts.len()).rev() {
+        if let Action::Configure(id, ..) = acts[i] {
+            if seen.contains(&id) {
+                acts.remove(i);
+            } else {
+                seen.push(id);
+            }
+        }
+    }
+    for a in acts {
+        match a {
+            Action::Close(id) => {
+                if !server.close(id) {
+                    desk.remove_window(id, now);
+                }
+            }
+            Action::KeyToClient(id, code, pressed) => server.key(id, code, pressed),
+            Action::PointerToClient(id, x, y) => {
+                over_window = true;
+                server.motion(id, x, y)
+            }
+            Action::ButtonToClient(id, b, pressed) => server.button(id, b, pressed),
+            Action::ScrollToClient(id, dx, dy) => server.scroll(id, dx, dy),
+            Action::Focus(id) => server.set_keyboard_focus(id),
+            Action::Configure(id, w, h, tile) => server.configure(id, w, h, tile),
+            Action::DismissPopups => server.dismiss_popups(),
+            other => sys(desk, other),
+        }
+    }
+    over_window
+}
+
+/// Kopfloser Betrieb für Tests: Wayland-Server ohne Grafikkarte und Eingabegeräte.
+/// Befehle kommen zeilenweise über stdin:
+///   shot NAME | move X Y | click X Y | key CODE | down CODE | up CODE | quit
+fn headless(args: &[String]) -> Result<(), String> {
+    let (w, h) = args
+        .first()
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .unwrap_or((1280, 800));
+    let outdir = args.get(1).cloned().unwrap_or_else(|| ".".into());
+    let fonts = args.get(2).cloned().unwrap_or_else(|| desktop::FONT_DIR.into());
+    let start = Instant::now();
+    let now_ms = || start.elapsed().as_millis() as u64;
+    let mut desk = Desktop::new(w, h, &fonts);
+    desk.use_software_cursor(drm::cursor_image());
+    let mut server = wl::Server::new(w, h, 60)?;
+    server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
+    eprintln!("lucent-shell: kopflos {w}x{h}, Wayland-Socket bereit");
+    let mut frame = Image::new(w, h);
+    let mut stdin_buf = String::new();
+    let mut last_frame = 0u64;
+    loop {
+        let now = now_ms();
+        let animating = desk.animating(now);
+        if desk.has_damage() {
+            let dmg = desk.take_damage();
+            let mut cv = frame.canvas();
+            desk.render(&mut cv, dmg, now);
+            server.frame_done();
+            last_frame = now;
+        } else if server.has_pending_frames() && now >= last_frame + 16 {
+            server.frame_done();
+            last_frame = now;
+        }
+        let mut fds = vec![lsys::PollFd::new(0)];
+        fds.extend(server.poll_fds());
+        let timeout = if animating || server.has_pending_frames() { 16 } else { 200 };
+        if lsys::poll(&mut fds, timeout).is_err() {
+            continue;
+        }
+        let now = now_ms();
+        let mut moved = false;
+        if fds[0].readable() || fds[0].hangup() {
+            let mut b = [0u8; 1024];
+            match lsys::read(0, &mut b) {
+                Ok(0) | Err(_) if fds[0].hangup() => return Ok(()),
+                Ok(n) => stdin_buf.push_str(&String::from_utf8_lossy(&b[..n])),
+                Err(_) => {}
+            }
+            while let Some(nl) = stdin_buf.find('\n') {
+                let line: String = stdin_buf.drain(..=nl).collect();
+                let p: Vec<&str> = line.split_whitespace().collect();
+                let num = |i: usize| p.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                match p.first().copied() {
+                    Some("shot") => {
+                        desk.finish_animations();
+                        desk.damage_all();
+                        let dmg = desk.take_damage();
+                        desk.render(&mut frame.canvas(), dmg, now_ms());
+                        let path = format!("{outdir}/{}.png", p.get(1).unwrap_or(&"shot"));
+                        let _ = std::fs::write(&path, lucent_ui::png::encode(&frame));
+                        eprintln!("lucent-shell: {path} geschrieben ({} Fenster)", desk.windows.iter().filter(|w| !w.closing).count());
+                    }
+                    Some("move") => {
+                        moved = true;
+                        desk.pointer_motion(num(1), num(2));
+                    }
+                    Some("click") => {
+                        moved = true;
+                        desk.pointer_motion(num(1), num(2));
+                        desk.button(0x110, true, now);
+                        desk.button(0x110, false, now);
+                    }
+                    Some("key") => {
+                        let c = num(1) as u16;
+                        desk.key(c, true, now);
+                        desk.key(c, false, now);
+                    }
+                    Some("down") => {
+                        desk.key(num(1) as u16, true, now);
+                    }
+                    Some("up") => {
+                        desk.key(num(1) as u16, false, now);
+                    }
+                    Some("quit") => return Ok(()),
+                    _ => {}
+                }
+            }
+        }
+        server.dispatch(&fds[1..], &mut desk, now);
+        let over = handle_actions(&mut desk, &mut server, now, &mut |_, a| {
+            if let Action::Launch(exec) = a {
+                apps::launch(&exec);
+            }
+        });
+        if moved && !over {
             server.pointer_leave_all();
         }
         server.flush_all();

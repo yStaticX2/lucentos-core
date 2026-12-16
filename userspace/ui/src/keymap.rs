@@ -182,6 +182,14 @@ fn us(code: u16) -> Option<(char, char, Option<char>)> {
     })
 }
 
+/// Belegung einer Taste: (normal, Umschalt, AltGr) – für die xkb-Tabelle des Compositors.
+pub fn layout_entry(layout: Layout, code: u16) -> Option<(char, char, Option<char>)> {
+    match layout {
+        Layout::De => de(code),
+        Layout::Us => us(code),
+    }
+}
+
 fn keypad(code: u16) -> Option<char> {
     Some(match code {
         71 => '7',
