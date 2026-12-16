@@ -66,18 +66,24 @@ jobs:
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test
 
+      # Speicher für CI-Dateien ist pro Konto begrenzt: kurze Aufbewahrung, keine
+      # doppelten Dateien (der Kernel steckt schon im Image), Fehler brechen nichts ab.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: lucentos-core-image
+          retention-days: 3
+          compression-level: 9
           path: |
             out/lucentos-core.img
-            out/BOOTX64.EFI
             out/kernel.config
 
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: bildschirmfotos
+          retention-days: 7
           path: |
             out/preview
             out/test
