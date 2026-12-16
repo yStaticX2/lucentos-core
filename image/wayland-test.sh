@@ -50,7 +50,7 @@ kill $FOOT 2>/dev/null
 echo "== gtk4-demo"
 gtk4-demo > "$OUT/gtk4-demo.log" 2>&1 &
 DEMO=$!
-sleep 5
+sleep 9
 cmd shot fremd-gtk4-demo
 sleep 1
 # Maximieren per Super+Pfeil hoch, dann Bild
@@ -63,7 +63,8 @@ sleep 1
 echo "== gtk4-widget-factory"
 WAYLAND_DEBUG=1 gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
 WF=$!
-sleep 5
+# GTK sucht beim Start erst eine Grafikkarte (dauert auf dem CI-Rechner ~5 s)
+sleep 10
 cmd shot fremd-gtk4-widgets
 # Aufklappliste (Popup-Menü) über den Pfeil des ersten Eingabefelds öffnen
 cmd click 409 133
