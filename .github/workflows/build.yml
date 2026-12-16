@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -92,3 +95,22 @@ jobs:
             out/preview
             out/test
             out/wayland
+
+      # Bildschirmfotos zusätzlich in den Zweig „bildschirmfotos“ (nur der letzte Stand,
+      # unabhängig vom Artefakt-Speicher). Nur bei Läufen auf main.
+      - name: Bildschirmfotos in eigenen Zweig
+        if: always() && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/fotos"
+          for d in preview test wayland; do
+            [ -d out/$d ] && mkdir -p "$RUNNER_TEMP/fotos/$d" && find out/$d -maxdepth 1 \( -name '*.png' -o -name '*.log' \) -exec cp {} "$RUNNER_TEMP/fotos/$d/" \;
+          done
+          cd "$RUNNER_TEMP/fotos"
+          echo "Lauf ${{ github.run_id }} · ${{ github.sha }}" > LAUF.txt
+          git init -q -b bildschirmfotos
+          git config user.name "LucentOS CI"
+          git config user.email "ci@lucentos.invalid"
+          git add -A
+          git commit -q -m "Bildschirmfotos von Lauf ${{ github.run_id }}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" bildschirmfotos
