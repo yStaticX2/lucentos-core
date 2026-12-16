@@ -114,7 +114,7 @@ pub struct Desktop {
     damage: Rect,
     pub actions: Vec<Action>,
     clock_text: String,
-    net_up: bool,
+    net: NetInfo,
     next_id: u32,
 }
 
@@ -156,7 +156,7 @@ impl Desktop {
             damage: Rect::new(0, 0, w, h),
             actions: Vec::new(),
             clock_text: String::new(),
-            net_up: false,
+            net: NetInfo::default(),
             next_id: 1,
         };
         d.refresh_status();
@@ -202,10 +202,10 @@ impl Desktop {
         } else {
             local.time_hm()
         };
-        let net = net_is_up();
-        if text != self.clock_text || net != self.net_up {
+        let net = net_info();
+        if text != self.clock_text || net != self.net {
             self.clock_text = text;
-            self.net_up = net;
+            self.net = net;
             let b = self.bar_rect();
             self.add_damage(b.inset(-self.px(30.0)));
         }
@@ -307,8 +307,12 @@ impl Desktop {
                 }
                 BarKind::Wifi => {
                     let sz = self.px(17.0);
-                    let c = if self.net_up { self.pal.text } else { self.pal.text.mul_alpha(0.55) };
-                    let icon = if self.net_up { Icon::Wifi } else { Icon::WifiOff };
+                    let c = if self.net.up { self.pal.text } else { self.pal.text.mul_alpha(0.55) };
+                    let icon = match (self.net.wired, self.net.up) {
+                        (true, _) => Icon::Ethernet,
+                        (false, true) => Icon::Wifi,
+                        (false, false) => Icon::WifiOff,
+                    };
                     self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, c);
                 }
                 BarKind::Volume => {
@@ -1156,10 +1160,23 @@ fn blit_rounded(cv: &mut Canvas, img: &Image, x: i32, y: i32, shape: &RRect, rad
     }
 }
 
-fn net_is_up() -> bool {
-    let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return false };
-    rd.flatten().any(|e| {
+/// Netzwerkzustand für die Leiste.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetInfo {
+    pub up: bool,
+    pub wired: bool,
+}
+
+/// Liest den Zustand von lucent-net (/run/lucent/net); ohne den Dienst wird /sys gefragt.
+fn net_info() -> NetInfo {
+    if let Ok(text) = std::fs::read_to_string("/run/lucent/net") {
+        let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("");
+        return NetInfo { up: get("state") == "up", wired: get("kind") == "ethernet" };
+    }
+    let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return NetInfo::default() };
+    let up = rd.flatten().any(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
         name != "lo" && std::fs::read_to_string(e.path().join("operstate")).map(|s| s.trim() == "up").unwrap_or(false)
-    })
+    });
+    NetInfo { up, wired: false }
 }

@@ -436,6 +436,25 @@ pub const MSG_DONTWAIT: usize = 0x40;
 pub const MSG_NOSIGNAL: usize = 0x4000;
 pub const MSG_CMSG_CLOEXEC: usize = 0x40000000;
 
+pub const AF_INET: usize = 2;
+pub const AF_PACKET: usize = 17;
+pub const NETLINK_ROUTE: usize = 0;
+
+/// Bindet einen Socket an eine beliebige Adressstruktur.
+pub fn bind_raw<T>(fd: i32, addr: &T) -> Result<usize> {
+    unsafe { syscall(nr::BIND, fd as usize, addr as *const T as usize, size_of::<T>()) }
+}
+
+/// Sendet ein Datagramm an eine beliebige Adressstruktur.
+pub fn sendto_raw<T>(fd: i32, data: &[u8], addr: &T) -> Result<usize> {
+    unsafe { syscall6(nr::SENDTO, fd as usize, data.as_ptr() as usize, data.len(), MSG_NOSIGNAL, addr as *const T as usize, size_of::<T>()) }
+}
+
+/// setsockopt mit beliebigem Wert (z. B. Gerätename für SO_BINDTODEVICE).
+pub fn setsockopt_bytes(fd: i32, level: usize, opt: usize, val: &[u8]) -> Result<usize> {
+    unsafe { syscall6(nr::SETSOCKOPT, fd as usize, level, opt, val.as_ptr() as usize, val.len(), 0) }
+}
+
 pub fn socket(domain: usize, ty: usize, proto: usize) -> Result<i32> {
     unsafe { syscall(nr::SOCKET, domain, ty, proto).map(|f| f as i32) }
 }

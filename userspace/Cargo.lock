@@ -22,6 +22,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lucent-net"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+]
+
+[[package]]
 name = "lucent-settings"
 version = "0.1.0"
 dependencies = [

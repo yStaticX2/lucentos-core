@@ -1,2 +1,3 @@
 # name     benutzer  neustart  befehl …
 shell      lucent    always    /bin/lucent-shell
+net        root      always    /bin/lucent-net

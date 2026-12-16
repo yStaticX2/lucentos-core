@@ -106,6 +106,8 @@ fn run() -> Result<(), String> {
     let _ = std::fs::create_dir_all(&settings_dir);
     let notify = lsys::inotify_init().unwrap_or(-1);
     let _ = lsys::inotify_add_watch(notify, &settings_dir, lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
+    // Netzwerkzustand von lucent-net (/run/lucent/net)
+    let _ = lsys::inotify_add_watch(notify, "/run/lucent", lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
 
     // Uhr: einmal pro Minute wecken
     let clock = lsys::timerfd_create().unwrap_or(-1);
@@ -157,10 +159,15 @@ fn run() -> Result<(), String> {
             input.device_hotplug();
         }
         if fds[2].readable() {
-            let _ = lsys::inotify_drain(notify);
-            desk.reload_settings();
-            input.natural_scroll = desk.settings.bool("input.natural_scroll");
-            input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
+            let names = lsys::inotify_drain(notify);
+            if names.iter().any(|n| n == "net") {
+                desk.refresh_status();
+            }
+            if names.iter().any(|n| n == "settings.conf") {
+                desk.reload_settings();
+                input.natural_scroll = desk.settings.bool("input.natural_scroll");
+                input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
+            }
         }
         if fds[3].readable() {
             let mut b = [0u8; 8];

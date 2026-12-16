@@ -22,15 +22,17 @@ enum Page {
     Bar,
     Windows,
     Input,
+    Network,
     Power,
     About,
 }
 
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Look, "Darstellung"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
     (Page::Input, "Eingabe"),
+    (Page::Network, "Netzwerk"),
     (Page::Power, "Energie"),
     (Page::About, "Über LucentOS"),
 ];
@@ -131,6 +133,30 @@ fn page(p: Page) -> Vec<Group> {
                 ],
             },
         ],
+        Page::Network => {
+            let t = std::fs::read_to_string("/run/lucent/net").unwrap_or_default();
+            let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+            let or_dash = |s: String| if s.is_empty() { "–".to_string() } else { s };
+            let state = match get("state").as_str() {
+                "up" => "Verbunden",
+                "connecting" => "Verbinde …",
+                _ if t.is_empty() => "Netzwerkdienst läuft nicht",
+                _ => "Kein Kabel",
+            };
+            vec![
+                Group {
+                    title: "Kabelgebunden",
+                    rows: vec![
+                        row("Status", Text(state.into())),
+                        row("Schnittstelle", Text(or_dash(get("iface")))),
+                        row("Adresse", Text(or_dash(get("ip")))),
+                        row("Router", Text(or_dash(get("router")))),
+                        row("DNS", Text(or_dash(get("dns")))),
+                    ],
+                },
+                Group { title: "WLAN", rows: vec![row("Status", Text("folgt in einer späteren Version".into()))] },
+            ]
+        }
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -454,6 +480,7 @@ fn main() {
             Some("bar") => Page::Bar,
             Some("windows") => Page::Windows,
             Some("input") => Page::Input,
+            Some("network") => Page::Network,
             Some("power") => Page::Power,
             Some("about") => Page::About,
             _ => Page::Look,
@@ -488,12 +515,16 @@ fn run() -> Result<(), String> {
     let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
     let _ = std::fs::create_dir_all(&dir);
     let _ = lsys::inotify_add_watch(notify, &dir, lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
+    let _ = lsys::inotify_add_watch(notify, "/run/lucent", lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
 
     loop {
         let mut extra = [lsys::PollFd::new(notify)];
         let events = win.wait(-1, &mut extra)?;
         if extra[0].readable() {
-            let _ = lsys::inotify_drain(notify);
+            let names = lsys::inotify_drain(notify);
+            if app.page == Page::Network && names.iter().any(|n| n == "net") {
+                app.dirty = true;
+            }
             let s = Settings::load();
             if s != app.settings {
                 app.settings = s;

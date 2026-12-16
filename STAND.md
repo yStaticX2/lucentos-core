@@ -13,12 +13,15 @@
                         Bildschirm), 2000 Zeilen Verlauf (Umschalt+Bild↑/↓, Mausrad)
 - `userspace/lsh`     – Kommandozeile mit eingebauten Befehlen (ls, cd, cat, cp, mv, rm, ps,
                         free, fetch, …) – es gibt bewusst keine fremden Programme
+- `userspace/net`     – Netzwerkdienst: Kabel-Erkennung per Netlink, eigener DHCP-Client
+                        (Paket-Socket mit BPF-Filter), Status in /run/lucent/net für Leiste
+                        und Einstellungen, /etc/resolv.conf
+- `userspace/settings` – Einstellungen (Darstellung, Leiste, Fenster, Eingabe, Netzwerk, Energie, Info)
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. CI-Ergebnisse auswerten (Kernel-Bau, QEMU-Bildschirmfotos)
-2. `lucent-settings` (Darstellung, Eingabe, Netzwerk, Info)
-3. Netzwerk (DHCP-Client), Sperrbildschirm, Benachrichtigungen
-4. Fenstergröße ändern, Kacheln, Arbeitsflächen
-5. Installer auf die Festplatte, Updates
+1. Sperrbildschirm, Benachrichtigungen
+2. WLAN (Kernel-Treiber + eigener WPA-Client) und Uhrzeit per NTP
+3. Fenstergröße ändern, Kacheln, Arbeitsflächen
+4. Installer auf die Festplatte, Updates

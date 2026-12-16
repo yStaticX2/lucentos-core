@@ -39,7 +39,7 @@ cp -a "$ROOT/image/rootfs/." "$RFS/"
 for b in lucent-init lucent-shell; do
   install -m 0755 "$BIN/$b" "$RFS/bin/$b"
 done
-for b in lucent-term lucent-settings lsh; do
+for b in lucent-term lucent-settings lsh lucent-net; do
   [ -f "$BIN/$b" ] && install -m 0755 "$BIN/$b" "$RFS/bin/$b" || true
 done
 

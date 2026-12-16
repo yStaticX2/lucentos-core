@@ -21,6 +21,7 @@ pub enum Icon {
     Close,
     Chevron,
     Check,
+    Ethernet,
 }
 
 enum Layer {
@@ -65,6 +66,7 @@ fn layers(icon: Icon) -> Vec<Layer> {
         Icon::Close => vec![Stroke("M7 7l10 10M17 7L7 17", 2.0)],
         Icon::Chevron => vec![Stroke("M9 6l6 6-6 6", 2.0)],
         Icon::Check => vec![Stroke("M5 12.5l4.5 4.5L19 7.5", 2.2)],
+        Icon::Ethernet => vec![Stroke("M9.5 3.5h5v4.5h-5zM3.5 16h5v4.5h-5zM15.5 16h5v4.5h-5zM12 8v4M6 16v-4h12v4", 1.8)],
     }
 }
 

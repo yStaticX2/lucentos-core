@@ -22,6 +22,7 @@ qemu-system-x86_64 \
   -drive file="$IMG",format=raw,if=virtio \
   -vga std \
   -device qemu-xhci -device usb-tablet -device usb-kbd \
+  -nic user,model=virtio-net-pci \
   -display none \
   -serial file:"$DIR/serial.log" \
   -monitor unix:"$MON",server,nowait &
@@ -63,5 +64,9 @@ cat "$DIR/serial.log"
 # Ohne Startmeldung von lucent-init gilt der Test als fehlgeschlagen.
 if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
   echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2
+  exit 1
+fi
+if ! grep -q "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log"; then
+  echo "FEHLER: lucent-net hat per DHCP keine Adresse bekommen." >&2
   exit 1
 fi

@@ -1,0 +1,8 @@
+[package]
+name = "lucent-net"
+version.workspace = true
+edition.workspace = true
+description = "Netzwerkdienst von LucentOS Core (eigener DHCP-Client)"
+
+[dependencies]
+lsys = { path = "../sys" }
