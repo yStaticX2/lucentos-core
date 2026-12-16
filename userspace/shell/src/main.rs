@@ -13,6 +13,7 @@ mod calc;
 mod desktop;
 mod drm;
 mod input;
+mod lock;
 mod vt;
 mod wl;
 
@@ -52,6 +53,7 @@ fn preview(args: &[String]) {
             d.preview_query("12*(3+4)");
         }
         "menu" => d.preview_menu(),
+        "lock" => d.preview_lock(),
         "windows" => {
             for (t, a, ww, hh) in [("Einstellungen", "settings", 660, 520), ("Terminal", "terminal", 640, 400)] {
                 let id = d.add_window(t, a, ww, hh, 0);
@@ -115,6 +117,10 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
+    if init_request("haspass").as_deref() == Some("yes") {
+        desk.lock(true, now_ms(), false);
+    }
     let mut frame = Image::new(drm.width, drm.height);
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
@@ -214,7 +220,15 @@ fn run() -> Result<(), String> {
                 Action::Launch(exec) => apps::launch(&exec),
                 Action::PowerOff => init_command("poweroff"),
                 Action::Reboot => init_command("reboot"),
-                Action::Lock => {} // Sperrbildschirm folgt
+                Action::Lock => {
+                    let has = init_request("haspass").as_deref() == Some("yes");
+                    desk.lock(has, now_ms(), true);
+                }
+                Action::Unlock(mut pw) => {
+                    let answer = init_request(&format!("auth\n{pw}")).unwrap_or_default();
+                    lock::clear(&mut pw);
+                    desk.unlock_result(&answer, now_ms());
+                }
                 Action::Close(id) => {
                     if !server.close(id) {
                         desk.remove_window(id, now);
@@ -238,6 +252,11 @@ fn run() -> Result<(), String> {
 }
 
 /// Befehl an init schicken (Herunterfahren, Neustart).
+/// Anfrage an lucent-init mit Antwort (Passwortprüfung). None, wenn init nicht antwortet.
+fn init_request(cmd: &str) -> Option<String> {
+    lsys::request("/run/lucent/init.sock", cmd.as_bytes(), 3000).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 fn init_command(cmd: &str) {
     if let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) {
         let _ = lsys::setsockopt_int(fd, lsys::SOL_SOCKET, lsys::SO_PASSCRED, 1);

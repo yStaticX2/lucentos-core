@@ -94,12 +94,3 @@ pub fn control_socket(path: &str) -> Option<i32> {
     Some(fd)
 }
 
-/// Empfängt einen Befehl samt Absender-UID.
-pub fn recv_command(fd: i32) -> Option<(String, u32)> {
-    let mut buf = [0u8; 256];
-    let r = lsys::recvmsg(fd, &mut buf).ok()?;
-    for f in r.fds {
-        lsys::close(f);
-    }
-    Some((String::from_utf8_lossy(&buf[..r.len]).into_owned(), r.uid.unwrap_or(u32::MAX)))
-}

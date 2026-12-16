@@ -11,7 +11,9 @@
 //! Ressourcen: Die Hauptschleife blockiert in poll() ohne Zeitlimit, solange kein Dienst
 //! auf einen Neustart wartet. Im Leerlauf braucht init also keine CPU-Zeit.
 
+mod auth;
 mod services;
+mod storage;
 mod sys;
 
 use services::Supervisor;
@@ -22,6 +24,7 @@ const RUNTIME_DIR: &str = "/run/lucent";
 const CONTROL_SOCKET: &str = "/run/lucent/init.sock";
 const SERVICES_FILE: &str = "/etc/lucent/services";
 const USER_UID: u32 = 1000;
+const USER_NAME: &str = "lucent";
 const USER_GID: u32 = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,7 +44,8 @@ fn main() {
     log("LucentOS Core startet");
 
     let _ = lsys::sethostname("lucentos");
-    prepare_runtime();
+    let persistent = prepare_runtime();
+    let mut auth = auth::Auth::new(if persistent { "/data/system/shadow" } else { "/run/lucent/shadow" });
     fix_device_permissions();
 
     let sigfd = make_signal_fd();
@@ -80,7 +84,7 @@ fn main() {
             }
         }
         if fds[2].readable() {
-            if let Some(h) = handle_control(fds[2].fd, &mut sup) {
+            if let Some(h) = handle_control(fds[2].fd, &mut sup, &mut auth) {
                 break h;
             }
         }
@@ -127,10 +131,36 @@ fn reap(sup: &mut Supervisor) {
 }
 
 /// Steuer-Socket: Datagramme mit einem Befehl. Erlaubt nur root und dem Desktop-Benutzer.
-fn handle_control(fd: i32, sup: &mut Supervisor) -> Option<Halt> {
+fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Option<Halt> {
     let mut result = None;
-    while let Some((cmd, uid)) = recv_command(fd) {
+    let mut buf = [0u8; 1024];
+    while let Ok(msg) = lsys::recvmsg(fd, &mut buf) {
+        for f in &msg.fds {
+            lsys::close(*f);
+        }
+        let uid = msg.uid.unwrap_or(u32::MAX);
         if uid != 0 && uid != USER_UID {
+            continue;
+        }
+        let cmd = String::from_utf8_lossy(&buf[..msg.len]).into_owned();
+        // Passwort-Anfragen (Zeilen: Befehl, Werte) bekommen eine Antwort.
+        let mut lines = cmd.split('\n');
+        let answer = match lines.next().unwrap_or("") {
+            "auth" => Some(auth.check(USER_NAME, lines.next().unwrap_or(""))),
+            "haspass" => Some(if auth.has_password(USER_NAME) { "yes" } else { "no" }),
+            "passwd" => {
+                let old = lines.next().unwrap_or("");
+                let new = lines.next().unwrap_or("");
+                let r = auth.change(USER_NAME, old, new);
+                if r == "ok" {
+                    log("Passwort geändert");
+                }
+                Some(r)
+            }
+            _ => None,
+        };
+        if let Some(a) = answer {
+            let _ = lsys::reply(fd, a.as_bytes(), &msg);
             continue;
         }
         match cmd.trim() {
@@ -165,7 +195,7 @@ fn mount_early() {
     let _ = std::os::unix::fs::symlink("/proc/self/fd", "/dev/fd");
 }
 
-fn prepare_runtime() {
+fn prepare_runtime() -> bool {
     let _ = std::fs::create_dir_all(RUNTIME_DIR);
     let _ = std::fs::create_dir_all("/run/log");
     let user_rt = format!("/run/user/{USER_UID}");
@@ -173,10 +203,18 @@ fn prepare_runtime() {
     chown(&user_rt, USER_UID, USER_GID);
     chmod(&user_rt, 0o700);
 
-    // Persistente Benutzerdaten gibt es im Live-System noch nicht: HOME liegt im RAM.
+    // /home liegt auf der Datenpartition; ohne sie im RAM.
+    let persistent = storage::setup(USER_UID, USER_GID);
     let home = "/home/lucent";
     let _ = std::fs::create_dir_all(format!("{home}/.config/lucent"));
-    chown_recursive(home, USER_UID, USER_GID);
+    if persistent {
+        chown(home, USER_UID, USER_GID);
+        chown(&format!("{home}/.config"), USER_UID, USER_GID);
+        chown(&format!("{home}/.config/lucent"), USER_UID, USER_GID);
+    } else {
+        chown_recursive(home, USER_UID, USER_GID);
+    }
+    persistent
 }
 
 /// Grafik-, Eingabe- und Tongeräte sowie tty1 gehören dem Desktop-Benutzer.
@@ -227,6 +265,12 @@ fn shutdown(sup: &mut Supervisor, halt: Halt) -> ! {
     }
     let _ = lsys::kill(-1, lsys::SIGKILL);
     lsys::sync();
+    // Datenpartition sauber aushängen; klappt das nicht, wenigstens schreibgeschützt.
+    for t in ["/home", storage::DATA] {
+        if lsys::umount(t, 0).is_err() {
+            let _ = lsys::mount("", t, "", lsys::MS_REMOUNT | lsys::MS_RDONLY, "");
+        }
+    }
     unmount_all();
     lsys::sync();
 

@@ -17,11 +17,16 @@
                         (Paket-Socket mit BPF-Filter), Status in /run/lucent/net für Leiste
                         und Einstellungen, /etc/resolv.conf
 - `userspace/settings` – Einstellungen (Darstellung, Leiste, Fenster, Eingabe, Netzwerk, Energie, Info)
+- Datenpartition `lucent-data` (ext4): /home und Passwort bleiben über Neustarts erhalten;
+  lucent-init vergrößert sie beim ersten Start auf den freien Platz (GPT + Online-Resize)
+- Passwörter: SHA-512-crypt in lucent-init (Steuer-Socket mit Antworten), Sperrbildschirm
+  im Compositor (Super+L, Systemmenü; mit Passwort startet die Sitzung gesperrt),
+  Passwort ändern in den Einstellungen (Seite „Konto“) oder mit `passwd` im Terminal
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Sperrbildschirm, Benachrichtigungen
+1. Benachrichtigungen, automatisches Sperren nach Inaktivität
 2. WLAN (Kernel-Treiber + eigener WPA-Client) und Uhrzeit per NTP
 3. Fenstergröße ändern, Kacheln, Arbeitsflächen
 4. Installer auf die Festplatte, Updates

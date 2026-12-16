@@ -106,6 +106,13 @@ impl DateTime {
         format!("{} {}. {}", WD[self.weekday as usize], self.day, MO[(self.month - 1) as usize])
     }
 
+    /// „Mittwoch, 16. Dezember“
+    pub fn date_long_de(&self) -> String {
+        const WD: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+        const MO: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+        format!("{}, {}. {}", WD[self.weekday as usize], self.day, MO[(self.month - 1) as usize])
+    }
+
     pub fn time_hm(&self) -> String {
         format!("{:02}:{:02}", self.hour, self.minute)
     }

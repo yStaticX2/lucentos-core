@@ -9,6 +9,7 @@ use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::settings::Settings;
 use lucent_ui::theme::Palette;
+use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_wayland::client::{Event, Window};
 
 const W: i32 = 720;
@@ -23,16 +24,18 @@ enum Page {
     Windows,
     Input,
     Network,
+    Account,
     Power,
     About,
 }
 
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 8] = [
     (Page::Look, "Darstellung"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
     (Page::Input, "Eingabe"),
     (Page::Network, "Netzwerk"),
+    (Page::Account, "Konto"),
     (Page::Power, "Energie"),
     (Page::About, "Über LucentOS"),
 ];
@@ -44,6 +47,9 @@ enum Ctl {
     Range(&'static str, f32, f32, u8, &'static str),
     Swatches(&'static str),
     Text(String),
+    /// Passwortfeld (Index in App::fields)
+    Field(usize),
+    Button(&'static str),
 }
 
 struct Row {
@@ -60,7 +66,7 @@ fn row(label: &'static str, ctl: Ctl) -> Row {
     Row { label, ctl }
 }
 
-fn page(p: Page) -> Vec<Group> {
+fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
     use Ctl::*;
     match p {
         Page::Look => vec![
@@ -157,6 +163,25 @@ fn page(p: Page) -> Vec<Group> {
                 Group { title: "WLAN", rows: vec![row("Status", Text("folgt in einer späteren Version".into()))] },
             ]
         }
+        Page::Account => {
+            let status = match has_pw {
+                Some(true) => "Passwort ist gesetzt",
+                Some(false) => "Kein Passwort – Sperren ohne Abfrage",
+                None => "Passwortdienst nicht erreichbar",
+            };
+            let rows = vec![row("Benutzer", Text(std::env::var("USER").unwrap_or_else(|_| "lucent".into()))), row("Status", Text(status.into()))];
+            let mut pw = Vec::new();
+            if has_pw == Some(true) {
+                pw.push(row("Aktuelles Passwort", Field(0)));
+            }
+            pw.push(row("Neues Passwort", Field(1)));
+            pw.push(row("Wiederholen", Field(2)));
+            pw.push(row("", Button("Passwort speichern")));
+            vec![
+                Group { title: "Benutzer", rows },
+                Group { title: "Passwort", rows: pw },
+            ]
+        }
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -189,6 +214,16 @@ fn page(p: Page) -> Vec<Group> {
             ]
         }
     }
+}
+
+/// Passwort im Speicher überschreiben
+fn wipe(s: &mut String) {
+    unsafe {
+        for b in s.as_bytes_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    s.clear();
 }
 
 fn read_trim(p: &str) -> String {
@@ -227,6 +262,8 @@ enum Hit {
     Switch(&'static str),
     Range(&'static str, f32, f32, u8, f32, f32), // Schlüssel, min, max, Stellen, x0, x1
     Swatch(&'static str, &'static str),
+    Field(usize),
+    Button,
 }
 
 struct App {
@@ -242,11 +279,18 @@ struct App {
     drag: Option<Hit>,
     pointer: (f32, f32),
     dirty: bool,
+    has_pw: Option<bool>,
+    fields: [String; 3],
+    focus_field: Option<usize>,
+    msg: Option<(String, bool)>,
+    mods: Mods,
+    layout: Layout,
 }
 
 impl App {
     fn new(fontdir: &str) -> App {
         let settings = Settings::load();
+        let layout = Layout::parse(settings.get("input.keyboard"));
         let Fonts { regular, semibold, .. } = Fonts::load(fontdir);
         App {
             pal: Palette::from_settings(&settings),
@@ -261,6 +305,12 @@ impl App {
             drag: None,
             pointer: (0.0, 0.0),
             dirty: true,
+            has_pw: None,
+            fields: Default::default(),
+            focus_field: None,
+            msg: None,
+            mods: Mods::default(),
+            layout,
         }
     }
 
@@ -318,7 +368,7 @@ impl App {
         let title = PAGES.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l).unwrap_or("");
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
-        for g in page(self.page) {
+        for g in page(self.page, self.has_pw) {
             self.text(&mut cv, x0 + 4.0, y + 24.0, g.title, 13.0, pal.text_dim, true);
             y += 32.0;
             let gh = g.rows.len() as f32 * 48.0;
@@ -404,6 +454,38 @@ impl App {
                     x += 24.0;
                 }
             }
+            Ctl::Field(i) => {
+                let (fw, fh) = (240.0, 30.0);
+                let x = right - fw;
+                let focused = self.focus_field == Some(*i);
+                cv.fill_rrect_f(x, cy - fh / 2.0, fw, fh, 8.0, &Paint::Solid(pal.hover), true);
+                if focused {
+                    cv.stroke_rrect(Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), 8.0, 2.0, &Paint::Solid(pal.accent), true);
+                }
+                let n = self.fields[*i].chars().count().min(26);
+                for k in 0..n {
+                    cv.fill_circle(x + 14.0 + k as f32 * 8.5, cy, 3.0, pal.text);
+                }
+                if focused {
+                    let cx = x + 10.0 + n as f32 * 8.5;
+                    cv.fill_rect(Rect::new(cx as i32, (cy - 8.0) as i32, 2, 16), pal.accent);
+                }
+                self.hits.push((Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), Hit::Field(*i)));
+            }
+            Ctl::Button(label) => {
+                let tw = self.measure(label, 13.0, true);
+                let (bw, bh) = (tw + 28.0, 30.0);
+                let x = right - bw;
+                let hov = self.hover == Some(Hit::Button);
+                cv.fill_rrect_f(x, cy - bh / 2.0, bw, bh, 8.0, &Paint::Solid(if hov { pal.accent.mix(Color::WHITE, 0.12) } else { pal.accent }), true);
+                self.text(cv, x + 14.0, cy + 4.5, label, 13.0, Color::WHITE, true);
+                self.hits.push((Rect::new(x as i32, (cy - bh / 2.0) as i32, bw as i32, bh as i32), Hit::Button));
+                if let Some((m, ok)) = &self.msg {
+                    let c = if *ok { Color::rgb(0x32, 0xD7, 0x4B) } else { Color::rgb(0xFF, 0x6B, 0x61) };
+                    let m = m.clone();
+                    self.text(cv, NAV_W + 32.0, cy + 4.5, &m, 13.0, c, false);
+                }
+            }
             Ctl::Text(t) => {
                 let maxw = 330.0;
                 let s = match &self.regular {
@@ -427,6 +509,15 @@ impl App {
                     self.page = p;
                     self.scroll = 0.0;
                     self.dirty = true;
+                    for f in &mut self.fields {
+                        wipe(f);
+                    }
+                    self.msg = None;
+                    self.focus_field = None;
+                    if p == Page::Account {
+                        self.refresh_account();
+                        self.focus_field = Some(if self.has_pw == Some(true) { 0 } else { 1 });
+                    }
                 }
             }
             Hit::Seg(k, v) | Hit::Swatch(k, v) => self.set(k, v),
@@ -438,7 +529,75 @@ impl App {
                 self.drag = Some(h);
                 self.drag_to(self.pointer.0);
             }
+            Hit::Field(i) => {
+                self.focus_field = Some(i);
+                self.dirty = true;
+            }
+            Hit::Button => self.save_password(),
         }
+    }
+
+    /// Passwortdienst von lucent-init fragen
+    fn refresh_account(&mut self) {
+        self.has_pw = lsys::request("/run/lucent/init.sock", b"haspass", 2000).ok().map(|b| b == b"yes");
+    }
+
+    fn save_password(&mut self) {
+        if self.fields[1] != self.fields[2] {
+            self.msg = Some(("Die neuen Passwörter stimmen nicht überein".into(), false));
+        } else {
+            let req = format!("passwd\n{}\n{}", self.fields[0], self.fields[1]);
+            let answer = lsys::request("/run/lucent/init.sock", req.as_bytes(), 5000).ok();
+            let removed = self.fields[1].is_empty();
+            self.msg = Some(match answer.as_deref() {
+                Some(b"ok") if removed => ("Passwort entfernt".into(), true),
+                Some(b"ok") => ("Passwort gespeichert".into(), true),
+                Some(b"fail") => ("Das aktuelle Passwort ist falsch".into(), false),
+                _ => ("Speichern fehlgeschlagen".into(), false),
+            });
+            if matches!(answer.as_deref(), Some(b"ok")) {
+                for f in &mut self.fields {
+                    wipe(f);
+                }
+                self.focus_field = None;
+                self.refresh_account();
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn key(&mut self, code: u16, pressed: bool) {
+        if self.mods.update(code, pressed) || !pressed {
+            return;
+        }
+        let Some(i) = self.focus_field else { return };
+        let order: Vec<usize> = if self.has_pw == Some(true) { vec![0, 1, 2] } else { vec![1, 2] };
+        match keymap::translate(self.layout, code, &self.mods) {
+            Key::Char(c) if !self.mods.ctrl && self.fields[i].len() < 200 => self.fields[i].push(c),
+            Key::Backspace => {
+                self.fields[i].pop();
+            }
+            Key::Tab | Key::Down => {
+                let p = order.iter().position(|&x| x == i).unwrap_or(0);
+                self.focus_field = Some(order[(p + 1) % order.len()]);
+            }
+            Key::Up => {
+                let p = order.iter().position(|&x| x == i).unwrap_or(0);
+                self.focus_field = Some(order[(p + order.len() - 1) % order.len()]);
+            }
+            Key::Enter => {
+                if i == 2 {
+                    self.save_password();
+                } else {
+                    let p = order.iter().position(|&x| x == i).unwrap_or(0);
+                    self.focus_field = Some(order[(p + 1).min(order.len() - 1)]);
+                }
+            }
+            Key::Escape => self.focus_field = None,
+            _ => return,
+        }
+        self.msg = None;
+        self.dirty = true;
     }
 
     fn drag_to(&mut self, x: f32) {
@@ -482,6 +641,7 @@ fn main() {
             Some("input") => Page::Input,
             Some("network") => Page::Network,
             Some("power") => Page::Power,
+            Some("account") => Page::Account,
             Some("about") => Page::About,
             _ => Page::Look,
         };
@@ -554,6 +714,8 @@ fn run() -> Result<(), String> {
                         app.dirty = true;
                     }
                 }
+                Event::Key(code, pressed) => app.key(code as u16, pressed),
+                Event::Focus(false) => app.mods = Mods::default(),
                 _ => {}
             }
         }

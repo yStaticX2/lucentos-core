@@ -3,7 +3,9 @@
 #
 #   image/qemu-test.sh out/lucentos-core.img out/test
 #
-# Ergebnis: boot.png (Desktop), search.png (Suche mit „te“), serial.log (Kernel- und init-Meldungen)
+# Ablauf: Start → Suche → Terminal → fetch → Passwort setzen → sperren → falsches und
+# richtiges Passwort → Neustart (Daten müssen erhalten bleiben, Start beginnt gesperrt).
+# Das Image wird auf 2 GB vergrößert kopiert: lucent-init muss die Datenpartition mitwachsen lassen.
 
 set -euo pipefail
 IMG="$1"
@@ -12,6 +14,10 @@ mkdir -p "$DIR"
 MON="$DIR/monitor.sock"
 rm -f "$MON"
 
+DISK="$DIR/disk.img"
+cp "$IMG" "$DISK"
+truncate -s 2G "$DISK"
+
 ACCEL="tcg"
 [ -w /dev/kvm ] && ACCEL="kvm"
 echo "QEMU mit $ACCEL"
@@ -19,7 +25,7 @@ echo "QEMU mit $ACCEL"
 qemu-system-x86_64 \
   -machine q35,accel="$ACCEL" -m 1024 -smp 2 \
   -bios /usr/share/ovmf/OVMF.fd \
-  -drive file="$IMG",format=raw,if=virtio \
+  -drive file="$DISK",format=raw,if=virtio \
   -vga std \
   -device qemu-xhci -device usb-tablet -device usb-kbd \
   -nic user,model=virtio-net-pci \
@@ -31,13 +37,19 @@ QPID=$!
 mon() { printf '%s\n' "$1" | socat - UNIX-CONNECT:"$MON" > /dev/null; }
 shot() { mon "screendump $DIR/$1.ppm"; sleep 1; pnmtopng "$DIR/$1.ppm" > "$DIR/$1.png" && rm -f "$DIR/$1.ppm"; }
 
+tippe() { for k in "$@"; do mon "sendkey $k"; sleep 0.25; done; }
+PW="l u c e n t 1"
+
 # Warten, bis der Desktop läuft (Software-Emulation ist langsam).
 WAIT=25
 [ "$ACCEL" = "tcg" ] && WAIT=70
-for _ in $(seq 1 "$WAIT"); do
-  sleep 1
-  kill -0 "$QPID" 2>/dev/null || { echo "QEMU ist beendet"; cat "$DIR/serial.log"; exit 1; }
-done
+warte() {
+  for _ in $(seq 1 "$WAIT"); do
+    sleep 1
+    kill -0 "$QPID" 2>/dev/null || { echo "QEMU ist beendet"; cat "$DIR/serial.log"; exit 1; }
+  done
+}
+warte
 shot boot
 
 # Super-Taste allein öffnet die Suche, dann „te“ tippen.
@@ -56,6 +68,35 @@ for k in f e t c h ret; do mon "sendkey $k"; sleep 0.3; done
 sleep 4
 shot fetch
 
+# Passwort setzen (passwd fragt ohne bisheriges Passwort nur zweimal das neue ab)
+tippe p a s s w d ret
+sleep 1
+tippe $PW ret
+sleep 1
+tippe $PW ret
+sleep 4
+shot passwd
+
+# Sperren, falsches Passwort, richtiges Passwort
+mon "sendkey meta_l-l"
+sleep 2
+shot lock
+tippe x y z ret
+sleep 3
+shot lock-falsch
+tippe $PW ret
+sleep 3
+shot entsperrt
+
+# Neustart: Passwort und Daten müssen erhalten bleiben, der Start beginnt gesperrt.
+tippe r e b o o t ret
+sleep 5
+warte
+shot neustart
+tippe $PW ret
+sleep 3
+shot neustart-entsperrt
+
 mon "quit" || true
 wait "$QPID" 2>/dev/null || true
 echo "---- serielle Konsole ----"
@@ -70,3 +111,16 @@ if ! grep -q "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log"; then
   echo "FEHLER: lucent-net hat per DHCP keine Adresse bekommen." >&2
   exit 1
 fi
+if ! grep -q "Datenpartition auf .* MB vergrößert" "$DIR/serial.log"; then
+  echo "FEHLER: Die Datenpartition wurde nicht vergrößert." >&2
+  exit 1
+fi
+if ! grep -q "(Start Nr. 2)" "$DIR/serial.log"; then
+  echo "FEHLER: Nach dem Neustart fehlen die gespeicherten Daten." >&2
+  exit 1
+fi
+if ! grep -q "lucent-init: Passwort geändert" "$DIR/serial.log"; then
+  echo "FEHLER: Das Passwort wurde nicht gespeichert." >&2
+  exit 1
+fi
+rm -f "$DISK"

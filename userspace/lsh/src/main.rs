@@ -197,6 +197,7 @@ fn run(mut words: Vec<String>) -> i32 {
         }
         "fetch" => fetch(&mut out),
         "poweroff" | "reboot" => init_command(cmd),
+        "passwd" => passwd(),
         _ => return external(cmd, args, redirect.is_some()),
     };
     match r {
@@ -223,6 +224,7 @@ fn help(out: &mut dyn Write) -> Result<(), String> {
         ("fetch", "System-Übersicht"),
         ("env / export NAME=wert", "Umgebungsvariablen"),
         ("clear", "Bildschirm leeren"),
+        ("passwd", "Passwort ändern"),
         ("reboot / poweroff", "neu starten / ausschalten"),
         ("exit", "beenden"),
     ];
@@ -481,6 +483,49 @@ fn gpu_name() -> String {
         };
     }
     "unbekannt".into()
+}
+
+/// Zeile ohne Bildschirmecho lesen (für Passwörter).
+fn read_secret(prompt: &str) -> String {
+    const TCGETS: usize = 0x5401;
+    const TCSETS: usize = 0x5402;
+    const ECHO: u32 = 0o10;
+    print!("{prompt}");
+    let _ = io::stdout().flush();
+    let mut t = [0u32; 9]; // struct termios des Kernels (36 Byte)
+    let have = unsafe { lsys::ioctl(0, TCGETS, t.as_mut_ptr() as usize) }.is_ok();
+    if have {
+        let mut quiet = t;
+        quiet[3] &= !ECHO;
+        let _ = unsafe { lsys::ioctl(0, TCSETS, quiet.as_ptr() as usize) };
+    }
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    if have {
+        let _ = unsafe { lsys::ioctl(0, TCSETS, t.as_ptr() as usize) };
+    }
+    println!();
+    line.trim_end_matches(['\n', '\r']).to_string()
+}
+
+fn init_request(req: &str) -> Result<String, String> {
+    lsys::request("/run/lucent/init.sock", req.as_bytes(), 5000).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| e.to_string())
+}
+
+fn passwd() -> Result<(), String> {
+    let has = init_request("haspass")? == "yes";
+    let old = if has { read_secret("Aktuelles Passwort: ") } else { String::new() };
+    let new = read_secret("Neues Passwort (leer = keins): ");
+    if read_secret("Wiederholen: ") != new {
+        return Err("die Passwörter stimmen nicht überein".into());
+    }
+    match init_request(&format!("passwd\n{old}\n{new}"))?.as_str() {
+        "ok" if new.is_empty() => println!("Passwort entfernt."),
+        "ok" => println!("Passwort gespeichert."),
+        "fail" => return Err("das aktuelle Passwort ist falsch".into()),
+        other => return Err(format!("Fehler ({other})")),
+    }
+    Ok(())
 }
 
 fn init_command(cmd: &str) -> Result<(), String> {

@@ -5,6 +5,7 @@
 
 use crate::apps::{self, App};
 use crate::calc;
+use crate::lock::{self, Lock};
 use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
 use lucent_ui::font::Fonts;
@@ -23,6 +24,8 @@ pub enum Action {
     PowerOff,
     Reboot,
     Lock,
+    /// Passwort vom Sperrbildschirm prüfen lassen
+    Unlock(String),
     Close(u32),
     /// Taste an das fokussierte Fenster weiterreichen
     KeyToClient(u32, u16, bool),
@@ -116,6 +119,7 @@ pub struct Desktop {
     clock_text: String,
     net: NetInfo,
     next_id: u32,
+    pub lock: Option<Lock>,
 }
 
 fn now_unix() -> i64 {
@@ -158,6 +162,7 @@ impl Desktop {
             clock_text: String::new(),
             net: NetInfo::default(),
             next_id: 1,
+            lock: None,
         };
         d.refresh_status();
         d
@@ -206,6 +211,9 @@ impl Desktop {
         if text != self.clock_text || net != self.net {
             self.clock_text = text;
             self.net = net;
+            if self.lock.is_some() {
+                self.damage_all();
+            }
             let b = self.bar_rect();
             self.add_damage(b.inset(-self.px(30.0)));
         }
@@ -801,14 +809,22 @@ impl Desktop {
     /// Alles im Bereich `damage` neu zeichnen.
     pub fn render(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         cv.set_clip(damage);
-        cv.copy_image(&self.wallpaper, 0, 0);
-        for i in 0..self.windows.len() {
-            self.draw_window(cv, i, now);
+        let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false);
+        if !covered {
+            cv.copy_image(&self.wallpaper, 0, 0);
+            for i in 0..self.windows.len() {
+                self.draw_window(cv, i, now);
+            }
+            // Fertig geschlossene Fenster entfernen
+            self.windows.retain(|w| !(w.closing && !w.open.running(now)));
+            self.draw_bar(cv);
+            self.draw_overlay(cv, now);
         }
-        // Fertig geschlossene Fenster entfernen
-        self.windows.retain(|w| !(w.closing && !w.open.running(now)));
-        self.draw_bar(cv);
-        self.draw_overlay(cv, now);
+        if let Some(l) = &self.lock {
+            let t = now_unix();
+            let local = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
+            l.draw(cv, &self.fonts, &mut self.icons, self.pal.accent, self.s, &local, now);
+        }
         if self.sw_cursor {
             if let Some(img) = &self.cursor_img {
                 cv.draw_image(img, self.pointer.0 as i32 - 1, self.pointer.1 as i32 - 1, 1.0);
@@ -820,6 +836,17 @@ impl Desktop {
     /// Laufen Animationen? Dann braucht es weitere Bilder.
     pub fn animating(&mut self, now: u64) -> bool {
         let mut any = false;
+        if let Some(l) = &self.lock {
+            if l.finished(now) {
+                self.lock = None;
+                self.damage_all();
+                return true;
+            }
+            if l.animating(now) {
+                self.damage_all();
+                any = true;
+            }
+        }
         if !matches!(self.overlay, Overlay::None) && (self.ov_anim.running(now) || self.ov_closing) {
             self.overlay_damage();
             any = true;
@@ -841,6 +868,9 @@ impl Desktop {
         if self.sw_cursor {
             self.add_damage(Rect::new(old.0 as i32 - 2, old.1 as i32 - 2, 36, 36));
             self.add_damage(Rect::new(x as i32 - 2, y as i32 - 2, 36, 36));
+        }
+        if self.lock.is_some() {
+            return;
         }
         if let Some((id, ox, oy)) = self.drag {
             self.damage_window(id);
@@ -889,6 +919,9 @@ impl Desktop {
     }
 
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
+        if self.lock.is_some() {
+            return;
+        }
         let (x, y) = self.pointer;
         if !pressed {
             if self.drag.take().is_some() {
@@ -965,6 +998,9 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
+        if self.lock.is_some() {
+            return;
+        }
         let (x, y) = self.pointer;
         if let Some(i) = self.window_at(x, y) {
             self.actions.push(Action::ScrollToClient(self.windows[i].id, dx, dy));
@@ -985,6 +1021,12 @@ impl Desktop {
     /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
+        if self.lock.is_some() {
+            if !was_mod && pressed {
+                self.lock_key(code, now);
+            }
+            return true;
+        }
         if was_mod {
             if code == 125 || code == 126 {
                 if pressed {
@@ -1095,6 +1137,75 @@ impl Desktop {
                 }
                 false
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Sperrbildschirm
+
+    /// Bildschirm sperren. `has_pw`: ob ein Passwort gesetzt ist.
+    pub fn lock(&mut self, has_pw: bool, now: u64, animate: bool) {
+        if self.lock.as_ref().map(|l| !l.leaving).unwrap_or(false) {
+            return;
+        }
+        self.overlay = Overlay::None;
+        self.drag = None;
+        self.super_alone = false;
+        let animate = animate && self.settings.bool("anim.enabled");
+        self.lock = Some(Lock::new(&self.wallpaper, has_pw, now, animate));
+        self.actions.push(Action::Focus(None));
+        self.damage_all();
+    }
+
+    fn lock_key(&mut self, code: u16, now: u64) {
+        let key = keymap::translate(self.layout, code, &self.mods);
+        let Some(l) = &mut self.lock else { return };
+        if l.leaving {
+            return;
+        }
+        match key {
+            Key::Enter => {
+                let pw = std::mem::take(&mut l.pw);
+                l.msg = None;
+                self.actions.push(Action::Unlock(pw));
+            }
+            Key::Backspace => {
+                l.pw.pop();
+            }
+            Key::Escape => lock::clear(&mut l.pw),
+            Key::Char(c) if !self.mods.ctrl && !self.mods.logo && l.pw.len() < 256 => {
+                l.pw.push(c);
+                l.msg = None;
+            }
+            _ => return,
+        }
+        let _ = now;
+        self.damage_all();
+    }
+
+    /// Antwort von lucent-init auf die Passwortprüfung.
+    pub fn unlock_result(&mut self, answer: &str, now: u64) {
+        let Some(l) = &mut self.lock else { return };
+        match answer {
+            "ok" => {
+                if self.settings.bool("anim.enabled") {
+                    l.leave(now);
+                } else {
+                    self.lock = None;
+                }
+            }
+            "wait" => l.fail("Zu viele Versuche – bitte kurz warten", now),
+            "fail" => l.fail("Falsches Passwort", now),
+            _ => l.fail("Passwort kann gerade nicht geprüft werden", now),
+        }
+        self.damage_all();
+    }
+
+    /// Für die Vorschau: Sperrbildschirm mit eingetipptem Passwort.
+    pub fn preview_lock(&mut self) {
+        self.lock(true, 0, false);
+        if let Some(l) = &mut self.lock {
+            l.pw = "geheim".into();
+            l.user = "lucent".into();
         }
     }
 

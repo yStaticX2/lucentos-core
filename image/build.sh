@@ -145,10 +145,19 @@ truncate -s "${EFI_SIZE_MB}M" "$ESP"
 mkfs.vfat -n LUCENTOS "$ESP" > /dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT
 mcopy -i "$ESP" "$OUT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-# GPT: 1 MiB Vorlauf, eine EFI-Systempartition, 1 MiB Platz für die Sicherungstabelle.
-truncate -s $(( EFI_SIZE_MB + 2 ))M "$IMG"
-printf 'label: gpt\nstart=2048, size=%d, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="LucentOS"\n' \
-  $(( EFI_SIZE_MB * 2048 )) | sfdisk -q "$IMG"
+# Datenpartition (ext4) für Benutzerdaten, Einstellungen und Passwort. Sie ist im Image
+# klein; lucent-init vergrößert sie beim ersten Start auf den ganzen freien Platz.
+DATA_SIZE_MB=64
+DATA="$WORK/data.img"
+rm -f "$DATA"
+truncate -s "${DATA_SIZE_MB}M" "$DATA"
+mkfs.ext4 -q -F -L lucent-data -b 4096 -T default -m 1 "$DATA"
+
+# GPT: 1 MiB Vorlauf, EFI-Systempartition, Datenpartition, 1 MiB für die Sicherungstabelle.
+truncate -s $(( EFI_SIZE_MB + DATA_SIZE_MB + 2 ))M "$IMG"
+printf 'label: gpt\nstart=2048, size=%d, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="LucentOS"\nstart=%d, size=%d, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="lucent-data"\n' \
+  $(( EFI_SIZE_MB * 2048 )) $(( (EFI_SIZE_MB + 1) * 2048 )) $(( DATA_SIZE_MB * 2048 )) | sfdisk -q "$IMG"
 dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc status=none
+dd if="$DATA" of="$IMG" bs=1M seek=$(( EFI_SIZE_MB + 1 )) conv=notrunc status=none
 ls -lh "$IMG"
 log "Fertig: $IMG"

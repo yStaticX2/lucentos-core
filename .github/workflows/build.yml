@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
-            dosfstools mtools fdisk zstd cpio jq unzip musl-tools \
+            dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools \
             qemu-system-x86 ovmf socat netpbm
           rustup target add x86_64-unknown-linux-musl
           # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
@@ -33,7 +33,7 @@ jobs:
 
       - name: Rust-Tests
         working-directory: userspace
-        run: cargo test --release --workspace --exclude lucent-init
+        run: cargo test --release --workspace
 
       - name: Image bauen
         run: LUCENT_DEBUG=1 bash image/build.sh
@@ -42,11 +42,11 @@ jobs:
         run: |
           mkdir -p out/preview
           cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
-          for s in desktop search calc menu windows; do
+          for s in desktop search calc menu windows lock; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
-          for p in look windows input about; do
+          for p in look windows input network account about; do
             HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
           done
 

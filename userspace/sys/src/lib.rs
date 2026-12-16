@@ -25,6 +25,7 @@ pub mod nr {
     pub const SOCKET: usize = 41;
     pub const CONNECT: usize = 42;
     pub const SENDTO: usize = 44;
+    pub const RECVFROM: usize = 45;
     pub const SENDMSG: usize = 46;
     pub const RECVMSG: usize = 47;
     pub const BIND: usize = 49;
@@ -330,6 +331,10 @@ pub fn inotify_drain(fd: i32) -> Vec<String> {
 pub const MS_NOSUID: usize = 2;
 pub const MS_NODEV: usize = 4;
 pub const MS_NOEXEC: usize = 8;
+pub const MS_NOATIME: usize = 1024;
+pub const MS_BIND: usize = 4096;
+pub const MS_REMOUNT: usize = 32;
+pub const MS_RDONLY: usize = 1;
 pub const MNT_DETACH: usize = 2;
 
 pub fn mount(src: &str, target: &str, fstype: &str, flags: usize, data: &str) -> Result<usize> {
@@ -540,15 +545,19 @@ pub struct Received {
     pub len: usize,
     pub fds: Vec<i32>,
     pub uid: Option<u32>,
+    /// Absenderadresse (für Antworten auf Datagramm-Sockets)
+    pub addr: [u8; 112],
+    pub addrlen: usize,
 }
 
 /// Empfängt Daten samt Zusatzdaten (Dateideskriptoren, Absender-Rechte).
 pub fn recvmsg(fd: i32, buf: &mut [u8]) -> Result<Received> {
     let mut cbuf = [0u64; 32]; // 256 Byte, 8-Byte-ausgerichtet
+    let mut addr = [0u8; 112];
     let mut iov = IoVec { base: buf.as_mut_ptr() as usize, len: buf.len() };
     let mut msg = MsgHdr {
-        name: 0,
-        namelen: 0,
+        name: addr.as_mut_ptr() as usize,
+        namelen: addr.len() as u32,
         iov: &mut iov,
         iovlen: 1,
         control: cbuf.as_mut_ptr() as usize,
@@ -556,7 +565,7 @@ pub fn recvmsg(fd: i32, buf: &mut [u8]) -> Result<Received> {
         flags: 0,
     };
     let n = unsafe { syscall(nr::RECVMSG, fd as usize, &mut msg as *mut MsgHdr as usize, MSG_CMSG_CLOEXEC | MSG_DONTWAIT)? };
-    let mut out = Received { len: n, fds: Vec::new(), uid: None };
+    let mut out = Received { len: n, fds: Vec::new(), uid: None, addr, addrlen: (msg.namelen as usize).min(112) };
     let control = unsafe { core::slice::from_raw_parts(cbuf.as_ptr() as *const u8, msg.controllen) };
     let mut off = 0;
     while off + CMSG_HDR <= control.len() {
@@ -639,4 +648,46 @@ pub const fn ior(ty: u8, nr: u8, size: usize) -> usize {
 }
 pub const fn iowr(ty: u8, nr: u8, size: usize) -> usize {
     ioc(3, ty, nr, size)
+}
+
+// ---------------------------------------------------------------- Antworten auf Datagramme
+
+/// Antwort an den Absender eines empfangenen Datagramms schicken.
+pub fn reply(fd: i32, data: &[u8], to: &Received) -> Result<usize> {
+    if to.addrlen <= 2 {
+        return Err(Errno(107)); // ENOTCONN: Absender hat keine Adresse
+    }
+    unsafe { syscall6(nr::SENDTO, fd as usize, data.as_ptr() as usize, data.len(), MSG_NOSIGNAL | MSG_DONTWAIT, to.addr.as_ptr() as usize, to.addrlen) }
+}
+
+/// Unix-Datagramm-Socket mit automatisch vergebener (abstrakter) Adresse, damit ein
+/// Dienst antworten kann.
+pub fn autobound_dgram() -> Result<i32> {
+    let fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)?;
+    let family = AF_UNIX as u16;
+    if let Err(e) = unsafe { syscall(nr::BIND, fd as usize, &family as *const u16 as usize, 2) } {
+        close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
+
+/// Anfrage an einen Datagramm-Dienst schicken und auf die Antwort warten.
+pub fn request(path: &str, data: &[u8], timeout_ms: i32) -> Result<Vec<u8>> {
+    let fd = autobound_dgram()?;
+    let r = (|| {
+        let _ = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, 1);
+        sendto_unix(fd, data, path)?;
+        let mut p = [PollFd::new(fd)];
+        poll(&mut p, timeout_ms)?;
+        if !p[0].readable() {
+            return Err(Errno(110)); // ETIMEDOUT
+        }
+        let mut buf = vec![0u8; 512];
+        let n = unsafe { syscall6(nr::RECVFROM, fd as usize, buf.as_mut_ptr() as usize, buf.len(), MSG_DONTWAIT, 0, 0)? };
+        buf.truncate(n);
+        Ok(buf)
+    })();
+    close(fd);
+    r
 }
