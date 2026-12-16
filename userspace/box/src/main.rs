@@ -1,0 +1,455 @@
+//! lucent-box – Apps aus Arch Linux (pacman und AUR über yay) auf LucentOS Core.
+//!
+//! Das Grundsystem bleibt eigen; Programme von außen leben in einem Arch-Wurzelordner
+//! auf der Datenpartition (/data/arch). lucent-box betritt ihn mit einem eigenen
+//! Mount-Namespace und chroot, teilt /home, /dev, /run (Wayland, Sound), /tmp und das
+//! Netz – ohne Sandbox, Apps sehen also die eigenen Dateien wie gewohnt.
+//!
+//! Rechte: lucent-box ist setuid root, braucht das aber nur zum Einhängen. Alles läuft
+//! danach als der aufrufende Benutzer. Root-Rechte im Container gibt es nur über sudo,
+//! und sudo fragt nach demselben Passwort wie der Sperrbildschirm (der Hash wird bei
+//! jedem Start in den Container übernommen).
+
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, ExitStatus};
+
+const ROOT: &str = "/data/arch";
+const APPS: &str = "/data/box/apps";
+const MIRROR: &str = "https://geo.mirror.pkgbuild.com";
+const BOOTSTRAP: &str = "iso/latest/archlinux-bootstrap-x86_64.tar.zst";
+const SUMS: &str = "https://archlinux.org/iso/latest/sha256sums.txt";
+const SHADOW: [&str; 2] = ["/data/system/shadow", "/run/lucent/shadow"];
+const DONE: &str = ".lucent-box";
+/// Dort sieht der Container das Startmenü-Verzeichnis des Grundsystems
+const INSIDE_APPS: &str = "/.lucent-box-apps";
+/// Gruppen des Desktop-Benutzers im Grundsystem (tty, video, input, audio) – für /dev
+const DEV_GROUPS: [u32; 4] = [5, 44, 97, 92];
+
+fn say(s: &str) {
+    eprintln!("\x1b[1;34m==>\x1b[0m \x1b[1m{s}\x1b[0m");
+}
+
+fn die(s: &str) -> ! {
+    eprintln!("lucent-box: {s}");
+    std::process::exit(1);
+}
+
+#[derive(Clone)]
+struct User {
+    name: String,
+    uid: u32,
+    gid: u32,
+    home: String,
+}
+
+/// Der Mensch hinter dem Aufruf (bei sudo der ursprüngliche Benutzer)
+fn caller() -> User {
+    let ruid = lsys::getuid();
+    let uid = if ruid != 0 {
+        ruid
+    } else {
+        std::env::var("SUDO_UID").ok().and_then(|v| v.parse().ok()).unwrap_or(1000)
+    };
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    for l in passwd.lines() {
+        let f: Vec<&str> = l.split(':').collect();
+        if f.len() >= 6 && f[2].parse() == Ok(uid) {
+            return User { name: f[0].into(), uid, gid: f[3].parse().unwrap_or(uid), home: f[5].into() };
+        }
+    }
+    User { name: "lucent".into(), uid, gid: uid, home: "/home/lucent".into() }
+}
+
+fn ready(root: &str) -> bool {
+    Path::new(root).join(DONE).exists()
+}
+
+/// Mount-Namespace, Einhängen und chroot – danach ist `/` der Arch-Ordner.
+fn enter(root: &str, apps: &str) {
+    let m = |src: &str, dst: &str, fs: &str, flags: usize, data: &str| {
+        if let Err(e) = lsys::mount(src, dst, fs, flags, data) {
+            die(&format!("Einhängen von {dst} fehlgeschlagen: {e}"));
+        }
+    };
+    if let Err(e) = lsys::unshare(lsys::CLONE_NEWNS) {
+        die(&format!("eigener Mount-Namespace geht nicht: {e}"));
+    }
+    m("none", "/", "", lsys::MS_REC | lsys::MS_PRIVATE, "");
+    // Eigener Einhängepunkt ohne nosuid (die Datenpartition hat es, sudo braucht es nicht)
+    m(root, root, "", lsys::MS_BIND | lsys::MS_REC, "");
+    m("none", root, "", lsys::MS_REMOUNT | lsys::MS_BIND | lsys::MS_NOATIME, "");
+    for d in ["dev", "sys", "run", "home", "tmp"] {
+        let dst = format!("{root}/{d}");
+        let _ = std::fs::create_dir_all(&dst);
+        m(&format!("/{d}"), &dst, "", lsys::MS_BIND | lsys::MS_REC, "");
+    }
+    let _ = std::fs::create_dir_all(apps);
+    let ia = format!("{root}{INSIDE_APPS}");
+    let _ = std::fs::create_dir_all(&ia);
+    m(apps, &ia, "", lsys::MS_BIND, "");
+    m("proc", &format!("{root}/proc"), "proc", lsys::MS_NOSUID | lsys::MS_NODEV | lsys::MS_NOEXEC, "");
+    // Namensauflösung vom Grundsystem übernehmen
+    let rc = format!("{root}/etc/resolv.conf");
+    let _ = std::fs::remove_file(&rc);
+    let _ = std::fs::copy("/etc/resolv.conf", &rc);
+    if let Err(e) = lsys::chroot(root) {
+        die(&format!("chroot nach {root} geht nicht: {e}"));
+    }
+    let _ = std::env::set_current_dir("/");
+}
+
+/// Passwort des Grundsystems in den Container übernehmen (für sudo)
+fn sync_password(u: &User) {
+    let hash = SHADOW.iter().find_map(|p| {
+        let t = std::fs::read_to_string(p).ok()?;
+        t.lines().find_map(|l| l.strip_prefix("lucent:").map(|h| h.trim().to_string()))
+    });
+    let hash = hash.filter(|h| h.starts_with('$'));
+    if let Ok(t) = std::fs::read_to_string("/etc/shadow") {
+        let line = format!("{}:{}:20000:0:99999:7:::", u.name, hash.as_deref().unwrap_or("!"));
+        let mut out: Vec<String> = t.lines().filter(|l| !l.starts_with(&format!("{}:", u.name))).map(String::from).collect();
+        out.push(line);
+        let _ = std::fs::write("/etc/shadow", out.join("\n") + "\n");
+    }
+    let rule = if hash.is_some() { "ALL" } else { "NOPASSWD: ALL" };
+    let _ = std::fs::create_dir_all("/etc/sudoers.d");
+    let _ = std::fs::write("/etc/sudoers.d/lucent-box", format!("Defaults lecture=never\n{} ALL=(ALL:ALL) {rule}\n", u.name));
+    let _ = std::fs::set_permissions("/etc/sudoers.d/lucent-box", std::os::unix::fs::PermissionsExt::from_mode(0o440));
+}
+
+/// Umgebung für Programme im Container – bewusst neu aufgebaut (setuid!)
+fn env(cmd: &mut Command, u: &User) {
+    cmd.env_clear();
+    cmd.env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
+    cmd.env("HOME", &u.home).env("USER", &u.name).env("LOGNAME", &u.name).env("SHELL", "/bin/bash");
+    cmd.env("LANG", "de_DE.UTF-8");
+    let runtime = format!("/run/user/{}", u.uid);
+    let pass = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "TERM", "COLORTERM"];
+    for k in pass {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    if std::env::var("XDG_RUNTIME_DIR").is_err() && Path::new(&runtime).exists() {
+        cmd.env("XDG_RUNTIME_DIR", runtime);
+    }
+    if std::env::var("WAYLAND_DISPLAY").is_err() {
+        cmd.env("WAYLAND_DISPLAY", "wayland-0");
+    }
+    // Alle gängigen Werkzeugsätze auf Wayland schicken
+    cmd.env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("GDK_BACKEND", "wayland");
+    cmd.env("QT_QPA_PLATFORM", "wayland").env("SDL_VIDEODRIVER", "wayland").env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
+    cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
+}
+
+/// Als Benutzer ausführen
+fn as_user(cmd: &mut Command, u: &User) {
+    env(cmd, u);
+    let (uid, gid) = (u.uid, u.gid);
+    unsafe {
+        cmd.pre_exec(move || {
+            let mut groups = vec![gid];
+            groups.extend(DEV_GROUPS);
+            lsys::setgroups(&groups).map_err(|e| std::io::Error::other(e.to_string()))?;
+            lsys::setgid(gid).map_err(|e| std::io::Error::other(e.to_string()))?;
+            lsys::setuid(uid).map_err(|e| std::io::Error::other(e.to_string()))?;
+            Ok(())
+        });
+    }
+    cmd.current_dir(if Path::new(&u.home).is_dir() { u.home.as_str() } else { "/" });
+}
+
+fn run(cmd: &mut Command) -> ExitStatus {
+    cmd.status().unwrap_or_else(|e| die(&format!("{:?} lässt sich nicht starten: {e}", cmd.get_program())))
+}
+
+fn root_cmd(args: &[&str]) -> bool {
+    let mut c = Command::new(args[0]);
+    c.args(&args[1..]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin").env("LANG", "C.UTF-8");
+    run(&mut c).success()
+}
+
+fn sha256_file(p: &str) -> String {
+    use lucent_crypto::sha2::{Hash, Sha256};
+    let mut f = std::fs::File::open(p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    lucent_crypto::hex(&h.finish())
+}
+
+fn setup(root: &str, apps: &str, u: &User) {
+    if ready(root) {
+        die(&format!("schon eingerichtet ({root}). Apps installieren: lucent-box pacman -S NAME oder lucent-box yay -S NAME"));
+    }
+    let roots = lucent_crypto::x509::Roots::load(&std::env::var("LUCENT_ROOTS").ok().filter(|_| lsys::getuid() == 0).unwrap_or(lucent_fetch::ROOTS.into()));
+    if roots.certs.is_empty() {
+        die("keine Wurzelzertifikate gefunden – HTTPS geht nicht");
+    }
+    if !Path::new(root).join("usr/bin/pacman").exists() {
+        say("Prüfsumme von archlinux.org holen");
+        let (_, mut body) = lucent_fetch::get(SUMS, &roots).unwrap_or_else(|e| die(&e));
+        let mut sums = String::new();
+        body.read_to_string(&mut sums).unwrap_or_else(|e| die(&e.to_string()));
+        let want = sums
+            .lines()
+            .find(|l| l.ends_with(" archlinux-bootstrap-x86_64.tar.zst"))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap_or_else(|| die("Prüfsumme für das Grundsystem nicht gefunden"))
+            .to_string();
+        say("Arch-Grundsystem herunterladen");
+        let file = format!("{root}-bootstrap.tar.zst");
+        if let Some(parent) = Path::new(&file).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut last = 0;
+        lucent_fetch::download(&format!("{MIRROR}/{BOOTSTRAP}"), &file, &roots, |got, total| {
+            if let Some(t) = total {
+                let pct = got * 100 / t.max(1);
+                if pct != last {
+                    last = pct;
+                    eprint!("\r    {pct} %  ({} von {} MB)", got >> 20, t >> 20);
+                }
+            }
+        })
+        .unwrap_or_else(|e| die(&e));
+        eprintln!();
+        let got = sha256_file(&file);
+        if got != want {
+            let _ = std::fs::remove_file(&file);
+            die(&format!("Prüfsumme stimmt nicht (erwartet {want}, bekommen {got}) – Download verworfen"));
+        }
+        say("Entpacken");
+        let f = std::io::BufReader::new(std::fs::File::open(&file).unwrap_or_else(|e| die(&e.to_string())));
+        let st = lucent_pack::tar::extract(lucent_pack::zstd::Decoder::new(f), Path::new(root), 1, true, |_, _| {}).unwrap_or_else(|e| die(&format!("Entpacken: {e}")));
+        eprintln!("    {} Dateien, {} MB", st.files, st.bytes >> 20);
+        let _ = std::fs::remove_file(&file);
+    }
+    // Paketquellen, Sprache
+    let _ = std::fs::write(format!("{root}/etc/pacman.d/mirrorlist"), format!("Server = {MIRROR}/$repo/os/$arch\n"));
+    let conf = format!("{root}/etc/pacman.conf");
+    if let Ok(c) = std::fs::read_to_string(&conf) {
+        let c = c.replace("#Color", "Color").replace("#ParallelDownloads", "ParallelDownloads");
+        let _ = std::fs::write(&conf, c);
+    }
+    let lg = format!("{root}/etc/locale.gen");
+    let _ = std::fs::write(&lg, "de_DE.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n");
+    let _ = std::fs::write(format!("{root}/etc/locale.conf"), "LANG=de_DE.UTF-8\n");
+
+    enter(root, apps);
+    say("Paketschlüssel einrichten");
+    if !root_cmd(&["pacman-key", "--init"]) || !root_cmd(&["pacman-key", "--populate", "archlinux"]) {
+        die("pacman-key fehlgeschlagen");
+    }
+    say("Werkzeuge installieren (base-devel, git, sudo)");
+    if !root_cmd(&["pacman", "-Syu", "--noconfirm", "--needed", "base-devel", "git", "sudo"]) {
+        die("pacman fehlgeschlagen");
+    }
+    root_cmd(&["locale-gen"]);
+    // Benutzer wie im Grundsystem
+    let has_user = std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines().any(|l| l.starts_with(&format!("{}:", u.name)));
+    if !has_user {
+        root_cmd(&["groupadd", "-g", &u.gid.to_string(), &u.name]);
+        if !root_cmd(&["useradd", "-u", &u.uid.to_string(), "-g", &u.gid.to_string(), "-M", "-d", &u.home, "-s", "/bin/bash", &u.name]) {
+            die("Benutzer anlegen fehlgeschlagen");
+        }
+    }
+    sync_password(u);
+
+    say("yay aus dem AUR bauen");
+    let dir = "/tmp/lucent-box-yay";
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::os::unix::fs::chown(dir, Some(u.uid), Some(u.gid));
+    let mut c = Command::new("git");
+    c.args(["clone", "--depth", "1", "https://aur.archlinux.org/yay-bin.git", &format!("{dir}/yay-bin")]);
+    as_user(&mut c, u);
+    if !run(&mut c).success() {
+        die("yay-bin ließ sich nicht aus dem AUR holen");
+    }
+    let mut c = Command::new("makepkg");
+    c.args(["--noconfirm", "--nodeps"]).current_dir(format!("{dir}/yay-bin"));
+    as_user(&mut c, u);
+    c.current_dir(format!("{dir}/yay-bin"));
+    if !run(&mut c).success() {
+        die("yay ließ sich nicht bauen");
+    }
+    let pkg = std::fs::read_dir(format!("{dir}/yay-bin"))
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains(".pkg.tar") && !p.to_string_lossy().contains("-debug-")))
+        .unwrap_or_else(|| die("yay-Paket nicht gefunden"));
+    if !root_cmd(&["pacman", "-U", "--noconfirm", &pkg.to_string_lossy()]) {
+        die("yay ließ sich nicht installieren");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::write(format!("/{DONE}"), "1\n");
+    export_apps("/", INSIDE_APPS);
+    say("Fertig. Apps installieren mit: lucent-box pacman -S NAME  oder  lucent-box yay -S NAME");
+}
+
+/// .desktop-Einträge des Containers als LucentOS-Apps (Startmenü) bereitstellen
+fn export_apps(root: &str, out: &str) {
+    let src = Path::new(root).join("usr/share/applications");
+    let _ = std::fs::create_dir_all(out);
+    if let Ok(rd) = std::fs::read_dir(out) {
+        for e in rd.flatten() {
+            if e.path().extension().is_some_and(|x| x == "app") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(&src) else { return };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "desktop") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Some(app) = desktop_entry(&text) else { continue };
+        let id = p.file_stem().unwrap().to_string_lossy().into_owned();
+        let body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, app.2, app.3);
+        if std::fs::write(Path::new(out).join(format!("box-{id}.app")), body).is_ok() {
+            n += 1;
+        }
+    }
+    eprintln!("    {n} Apps im Startmenü");
+}
+
+/// (Name, Befehl, Symbol, Stichwörter) aus einer .desktop-Datei
+fn desktop_entry(text: &str) -> Option<(String, String, String, String)> {
+    let mut sect = false;
+    let mut kv = std::collections::HashMap::new();
+    for l in text.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            sect = l == "[Desktop Entry]";
+            continue;
+        }
+        if sect {
+            if let Some((k, v)) = l.split_once('=') {
+                kv.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    let get = |k: &str| kv.get(&format!("{k}[de]")).or_else(|| kv.get(k)).cloned();
+    if kv.get("Type").map(String::as_str) != Some("Application")
+        || kv.get("NoDisplay").is_some_and(|v| v == "true")
+        || kv.get("Hidden").is_some_and(|v| v == "true")
+        || kv.get("Terminal").is_some_and(|v| v == "true")
+        || kv.contains_key("OnlyShowIn")
+    {
+        return None;
+    }
+    let name = get("Name")?;
+    let exec: Vec<String> = kv
+        .get("Exec")?
+        .split_whitespace()
+        .filter(|w| !(w.len() == 2 && w.starts_with('%')))
+        .map(|w| w.trim_matches('"').replace("%%", "%"))
+        .collect();
+    if exec.is_empty() {
+        return None;
+    }
+    let mut kw = get("Keywords").unwrap_or_default().replace(';', " ");
+    if let Some(g) = get("GenericName") {
+        kw = format!("{kw} {g}");
+    }
+    Some((name, exec.join(" "), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase()))
+}
+
+fn help() {
+    println!(
+        "lucent-box – Apps aus Arch Linux\n\n\
+         \x20 lucent-box einrichten        Arch-Container anlegen (einmalig, ~1 GB)\n\
+         \x20 lucent-box pacman ARGS…      Pakete verwalten, z. B. pacman -S firefox\n\
+         \x20 lucent-box yay ARGS…         dasselbe mit dem AUR, z. B. yay -S spotify\n\
+         \x20 lucent-box run PROGRAMM…     Programm aus dem Container starten\n\
+         \x20 lucent-box shell             Kommandozeile im Container\n\
+         \x20 lucent-box apps              Startmenü-Einträge neu erzeugen"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first().cloned() else {
+        help();
+        return;
+    };
+    if matches!(cmd.as_str(), "hilfe" | "help" | "-h" | "--help") {
+        help();
+        return;
+    }
+    if lsys::geteuid() != 0 {
+        die("braucht Root-Rechte zum Einhängen (Datei muss setuid root sein)");
+    }
+    let root = ROOT;
+    let apps = APPS;
+    let u = caller();
+    let rest: Vec<String> = args[1..].to_vec();
+    match cmd.as_str() {
+        "einrichten" | "setup" => setup(root, apps, &u),
+        "apps" => {
+            if !ready(root) {
+                die("noch nicht eingerichtet (lucent-box einrichten)");
+            }
+            export_apps(root, apps);
+        }
+        "pacman" | "yay" | "run" | "shell" => {
+            if !ready(root) {
+                die("noch nicht eingerichtet – zuerst: lucent-box einrichten");
+            }
+            if cmd == "run" && rest.is_empty() {
+                die("welches Programm? (lucent-box run firefox)");
+            }
+            enter(root, apps);
+            sync_password(&u);
+            let mut c = match cmd.as_str() {
+                "pacman" => {
+                    let mut c = Command::new("sudo");
+                    c.arg("pacman").args(&rest);
+                    c
+                }
+                "yay" => {
+                    let mut c = Command::new("yay");
+                    c.args(&rest);
+                    c
+                }
+                "shell" => {
+                    let mut c = Command::new("bash");
+                    c.arg("-l");
+                    c
+                }
+                _ => {
+                    let mut c = Command::new(&rest[0]);
+                    c.args(&rest[1..]);
+                    c
+                }
+            };
+            as_user(&mut c, &u);
+            if cmd == "run" {
+                // Programm ersetzt lucent-box (keine Rechte mehr übrig)
+                let e = c.exec();
+                die(&format!("{}: {e}", rest[0]));
+            }
+            let st = run(&mut c);
+            if cmd == "pacman" || cmd == "yay" {
+                export_apps("/", INSIDE_APPS);
+            }
+            std::process::exit(st.code().unwrap_or(1));
+        }
+        _ => {
+            eprintln!("lucent-box: unbekannter Befehl „{cmd}“\n");
+            help();
+            std::process::exit(2);
+        }
+    }
+}

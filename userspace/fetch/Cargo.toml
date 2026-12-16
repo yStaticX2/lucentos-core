@@ -1,0 +1,8 @@
+[package]
+name = "lucent-fetch"
+version.workspace = true
+edition.workspace = true
+description = "HTTP/HTTPS-Downloads für LucentOS Core (eigenes TLS 1.3)"
+
+[dependencies]
+lucent-crypto = { path = "../crypto" }

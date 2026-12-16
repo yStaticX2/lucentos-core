@@ -39,9 +39,14 @@ cp -a "$ROOT/image/rootfs/." "$RFS/"
 for b in lucent-init lucent-shell; do
   install -m 0755 "$BIN/$b" "$RFS/bin/$b"
 done
-for b in lucent-term lucent-settings lsh lucent-net; do
+for b in lucent-term lucent-settings lsh lucent-net lucent-fetch; do
   [ -f "$BIN/$b" ] && install -m 0755 "$BIN/$b" "$RFS/bin/$b" || true
 done
+# lucent-box hängt den Arch-Container ein (setuid root, gibt die Rechte danach ab)
+install -m 4755 "$BIN/lucent-box" "$RFS/bin/lucent-box"
+# Wurzelzertifikate für HTTPS (Mozilla-Liste, wie sie Debian/Ubuntu ausliefert)
+mkdir -p "$RFS/etc/ssl"
+cp /etc/ssl/certs/ca-certificates.crt "$RFS/etc/ssl/certs.pem"
 
 # Schriften (SIL Open Font License): Inter und JetBrains Mono
 FONTS="$WORK/fonts"
@@ -97,6 +102,7 @@ LIST="$WORK/initramfs.list"
       echo "dir $p $mode $uid $gid"
     else
       mode=0644; [ -x "$src" ] && mode=0755
+      [ -u "$src" ] && mode=4755
       echo "file $p $src $mode $uid $gid"
     fi
   done
@@ -130,7 +136,7 @@ make -s CC="$KCC" x86_64_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
 make -s CC="$KCC" olddefconfig
 # Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
-for opt in CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
+for opt in CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
 done
 cp .config "$OUT/kernel.config"

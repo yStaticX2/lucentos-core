@@ -15,6 +15,30 @@ name = "lsys"
 version = "0.1.0"
 
 [[package]]
+name = "lucent-box"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+ "lucent-crypto",
+ "lucent-fetch",
+ "lucent-pack",
+]
+
+[[package]]
+name = "lucent-crypto"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+]
+
+[[package]]
+name = "lucent-fetch"
+version = "0.1.0"
+dependencies = [
+ "lucent-crypto",
+]
+
+[[package]]
 name = "lucent-init"
 version = "0.1.0"
 dependencies = [
@@ -27,6 +51,10 @@ version = "0.1.0"
 dependencies = [
  "lsys",
 ]
+
+[[package]]
+name = "lucent-pack"
+version = "0.1.0"
 
 [[package]]
 name = "lucent-settings"

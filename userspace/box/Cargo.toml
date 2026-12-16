@@ -1,0 +1,11 @@
+[package]
+name = "lucent-box"
+version.workspace = true
+edition.workspace = true
+description = "Arch-Container für Apps auf LucentOS Core (pacman, yay/AUR)"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-crypto = { path = "../crypto" }
+lucent-fetch = { path = "../fetch" }
+lucent-pack = { path = "../pack" }

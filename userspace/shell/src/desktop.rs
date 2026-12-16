@@ -303,7 +303,7 @@ impl Desktop {
     fn bar_apps(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.apps.len()).filter(|&i| self.apps[i].pinned).collect();
         for w in self.windows.iter().filter(|w| w.popup.is_none()) {
-            if let Some(i) = self.apps.iter().position(|a| a.id == w.app_id) {
+            if let Some(i) = self.apps.iter().position(|a| a.matches(&w.app_id)) {
                 if !v.contains(&i) {
                     v.push(i);
                 }
@@ -356,7 +356,7 @@ impl Desktop {
         for (i, it) in items.iter().enumerate() {
             let r = it.rect;
             let hovered = self.bar_hover == Some(i) && it.kind != BarKind::Sep;
-            let active = matches!(it.kind, BarKind::App(a) if Some(&self.apps[a].id) == focused_app.as_ref());
+            let active = matches!(it.kind, BarKind::App(a) if focused_app.as_ref().is_some_and(|f| self.apps[a].matches(f)));
             if active {
                 cv.fill_rrect(r, r.h as f32 / 2.0, &Paint::Solid(self.pal.active_bg), false);
             } else if hovered {
@@ -376,7 +376,7 @@ impl Desktop {
                     let sz = self.px(20.0);
                     AppIcon::for_app(&self.apps[a].icon).draw(cv, r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
-                    if self.windows.iter().any(|w| w.app_id == self.apps[a].id) && !active {
+                    if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.px(2.0)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
                     }
                 }
@@ -489,6 +489,8 @@ impl Desktop {
     }
 
     fn start_overlay(&mut self, now: u64) {
+        // Neu installierte Apps (lucent-box) sofort zeigen
+        self.apps = apps::load();
         self.ov_closing = false;
         self.ov_anim = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(380), curve: anim::SPRING };
         self.overlay_damage();
@@ -1407,7 +1409,7 @@ impl Desktop {
                 BarKind::Logo => self.open_menu(now),
                 BarKind::App(a) => {
                     let app = self.apps[a].clone();
-                    let found = self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing && w.ws == self.ws).or_else(|| self.windows.iter().rev().find(|w| w.app_id == app.id && !w.closing)).map(|w| (w.id, w.ws));
+                    let found = self.windows.iter().rev().find(|w| app.matches(&w.app_id) && !w.closing && w.ws == self.ws).or_else(|| self.windows.iter().rev().find(|w| app.matches(&w.app_id) && !w.closing)).map(|w| (w.id, w.ws));
                     if let Some((w, ws)) = found {
                         self.switch_ws(ws);
                         self.focus(w);

@@ -131,7 +131,9 @@ impl AppIcon {
             "files" | "lucent-files" => AppIcon::Files,
             "monitor" | "lucent-monitor" => AppIcon::Monitor,
             "store" | "lucent-store" => AppIcon::Store,
-            "browser" => AppIcon::Browser,
+            "browser" | "firefox" | "chromium" | "google-chrome" | "brave-browser" | "librewolf" | "org.mozilla.firefox" => AppIcon::Browser,
+            "org.gnome.Nautilus" | "system-file-manager" | "thunar" | "org.kde.dolphin" => AppIcon::Files,
+            "utilities-terminal" | "foot" | "Alacritty" | "kitty" | "org.gnome.Console" => AppIcon::Terminal,
             _ => AppIcon::Generic,
         }
     }

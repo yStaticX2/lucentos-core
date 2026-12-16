@@ -1,0 +1,8 @@
+[package]
+name = "lucent-crypto"
+version.workspace = true
+edition.workspace = true
+description = "Kryptografie für LucentOS Core (SHA-2, HMAC/HKDF, AES-GCM, X25519, RSA, ECDSA, TLS 1.3)"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+lsys = { path = "../sys" }

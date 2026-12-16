@@ -18,11 +18,23 @@ pub struct App {
     pub pinned: bool,
 }
 
+impl App {
+    /// Gehört ein Fenster (Wayland-app_id) zu dieser App?
+    pub fn matches(&self, app_id: &str) -> bool {
+        let id = self.id.strip_prefix("box-").unwrap_or(&self.id);
+        id.eq_ignore_ascii_case(app_id) || self.id == app_id
+    }
+}
+
 pub const APP_DIR: &str = "/usr/share/lucent/apps";
+/// Von lucent-box erzeugte Einträge für Apps aus dem Arch-Container
+pub const BOX_DIR: &str = "/data/box/apps";
 
 pub fn load() -> Vec<App> {
     let mut apps = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(APP_DIR) {
+    for dir in [APP_DIR, BOX_DIR] {
+    let Ok(rd) = std::fs::read_dir(dir) else { continue };
+    {
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().map(|x| x == "app").unwrap_or(false) {
@@ -34,6 +46,10 @@ pub fn load() -> Vec<App> {
                 }
             }
         }
+    }
+    }
+    if !apps.iter().any(|a| !a.id.starts_with("box-")) {
+        apps.extend(builtin());
     }
     if apps.is_empty() {
         apps = builtin();

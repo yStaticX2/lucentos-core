@@ -1,0 +1,88 @@
+#!/bin/bash
+# Arch-Container (lucent-box) direkt auf dem CI-Rechner testen – so wie im System:
+# setuid root, als normaler Benutzer aufgerufen. Geprüft wird die ganze Kette:
+# HTTPS mit eigenem TLS, eigenes zstd/tar, pacman, yay aus dem AUR, ein AUR-Paket,
+# Firefox im eigenen Compositor und der Eintrag im Startmenü.
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/userspace/target/x86_64-unknown-linux-musl/release"
+OUT="$ROOT/out/box"
+mkdir -p "$OUT"
+FEHLER=0
+fehler() { echo "FEHLER: $*" >&2; FEHLER=1; }
+
+sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
+sudo cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs.pem
+sudo install -m 0755 "$BIN/lucent-fetch" /usr/local/bin/lucent-fetch
+
+echo "== HTTPS mit eigenem TLS"
+for u in https://archlinux.org/ https://aur.archlinux.org/ https://github.com/ https://www.kernel.org/; do
+  if lucent-fetch "$u" > /dev/null 2> "$OUT/fetch.err"; then echo "ok  $u"; else fehler "$u: $(cat "$OUT/fetch.err")"; fi
+done
+
+echo "== lucent-box einrichten"
+t0=$(date +%s)
+lucent-box einrichten 2>&1 | tee "$OUT/einrichten.log" | grep -v '^\s*[0-9]* %' | tail -40
+[ "${PIPESTATUS[0]}" = 0 ] || fehler "einrichten"
+echo "Dauer: $(( $(date +%s) - t0 )) s"
+
+echo "== yay aus dem AUR"
+lucent-box run yay --version || fehler "yay fehlt"
+lucent-box yay -S --noconfirm --answerdiff=None --answerclean=None --answeredit=None pfetch > "$OUT/yay.log" 2>&1 || { fehler "yay -S pfetch"; tail -30 "$OUT/yay.log"; }
+lucent-box run pfetch || fehler "pfetch läuft nicht"
+
+echo "== Firefox mit pacman"
+lucent-box pacman -S --noconfirm --needed firefox noto-fonts > "$OUT/pacman.log" 2>&1 || { fehler "pacman -S firefox"; tail -30 "$OUT/pacman.log"; }
+ls /data/box/apps/
+[ -f /data/box/apps/box-firefox.app ] && cat /data/box/apps/box-firefox.app || fehler "kein Startmenü-Eintrag für Firefox"
+du -sh /data/arch 2>/dev/null | sed 's/^/Container: /'
+
+echo "== Firefox im Compositor"
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+export WAYLAND_DISPLAY=wayland-0
+FIFO="$XDG_RUNTIME_DIR/cmd"
+mkfifo "$FIFO"
+"$BIN/lucent-shell" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
+SPID=$!
+exec 3> "$FIFO"
+cmd() { echo "$*" >&3; }
+sleep 1
+cat > /tmp/lucent-hallo.html <<'HTML'
+<!doctype html><meta charset="utf-8"><title>LucentOS</title>
+<body style="font-family:sans-serif;background:linear-gradient(135deg,#0b1d3a,#3b1d5e);color:#fff;display:flex;align-items:center;justify-content:center;height:90vh;margin:0">
+<div style="text-align:center"><div style="font-size:64px">◆</div><h1 style="font-weight:600">Firefox auf LucentOS Core</h1>
+<p>aus dem Arch-Container (lucent-box), gezeichnet vom eigenen Compositor</p></div></body>
+HTML
+PROF=/tmp/lucent-ffprofil
+mkdir -p $PROF
+cat > $PROF/user.js <<'JS'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+JS
+lucent-box run firefox --no-remote --profile $PROF file:///tmp/lucent-hallo.html > "$OUT/firefox.log" 2>&1 &
+FF=$!
+sleep 30
+cmd shot box-firefox
+sleep 2
+# Startmenü-Suche: Super, dann „fire“
+cmd key 125
+sleep 1
+for k in 33 23 19 18; do cmd key $k; sleep 0.1; done
+sleep 1
+cmd shot box-suche
+cmd key 1
+sleep 1
+kill $FF 2>/dev/null
+pkill -f firefox 2>/dev/null
+sleep 1
+kill -0 $SPID 2>/dev/null || fehler "Compositor abgestürzt"
+cmd quit
+sleep 1
+echo "---- Compositor ----"; cat "$OUT/shell.log"
+echo "---- Firefox (Ende) ----"; tail -20 "$OUT/firefox.log"
+exit $FEHLER

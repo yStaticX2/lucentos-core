@@ -55,6 +55,10 @@ pub mod nr {
     pub const ACCEPT4: usize = 288;
     pub const SIGNALFD4: usize = 289;
     pub const MEMFD_CREATE: usize = 319;
+    pub const GETRANDOM: usize = 318;
+    pub const UNSHARE: usize = 272;
+    pub const CHROOT: usize = 161;
+    pub const GETEUID: usize = 107;
 }
 
 pub type Result<T> = core::result::Result<T, Errno>;
@@ -177,6 +181,18 @@ pub fn set_nonblocking(fd: i32) {
 
 pub const MFD_CLOEXEC: usize = 1;
 pub const MFD_ALLOW_SEALING: usize = 2;
+/// Zufallsbytes vom Kernel; wartet beim Systemstart, bis der Zufallsgenerator bereit ist.
+pub fn getrandom(buf: &mut [u8]) {
+    let mut off = 0;
+    while off < buf.len() {
+        match unsafe { syscall(nr::GETRANDOM, buf[off..].as_mut_ptr() as usize, buf.len() - off, 0) } {
+            Ok(n) => off += n,
+            Err(Errno::EINTR) => {}
+            Err(e) => panic!("getrandom: {e}"),
+        }
+    }
+}
+
 pub fn memfd_create(name: &str, flags: usize) -> Result<i32> {
     let p = CPath::new(name);
     unsafe { syscall(nr::MEMFD_CREATE, p.ptr(), flags, 0).map(|f| f as i32) }
@@ -204,6 +220,16 @@ pub fn getpid() -> i32 {
 }
 pub fn getuid() -> u32 {
     unsafe { syscall(nr::GETUID, 0, 0, 0).unwrap_or(0) as u32 }
+}
+pub fn geteuid() -> u32 {
+    unsafe { syscall(nr::GETEUID, 0, 0, 0).unwrap_or(0) as u32 }
+}
+pub fn unshare(flags: usize) -> Result<usize> {
+    unsafe { syscall(nr::UNSHARE, flags, 0, 0) }
+}
+pub fn chroot(path: &str) -> Result<usize> {
+    let p = CPath::new(path);
+    unsafe { syscall(nr::CHROOT, p.ptr(), 0, 0) }
 }
 pub fn setsid() -> Result<usize> {
     unsafe { syscall(nr::SETSID, 0, 0, 0) }
@@ -335,6 +361,9 @@ pub const MS_NOEXEC: usize = 8;
 pub const MS_NOATIME: usize = 1024;
 pub const MS_BIND: usize = 4096;
 pub const MS_REMOUNT: usize = 32;
+pub const MS_REC: usize = 16384;
+pub const MS_PRIVATE: usize = 1 << 18;
+pub const CLONE_NEWNS: usize = 0x20000;
 pub const MS_RDONLY: usize = 1;
 pub const MNT_DETACH: usize = 2;
 
