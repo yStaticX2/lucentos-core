@@ -11,7 +11,7 @@ use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
 use lucent_ui::font::Fonts;
 use lucent_ui::glass;
-use lucent_ui::icons::{AppIcon, Icon, IconCache};
+use lucent_ui::icons::{Icon, IconCache};
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_ui::settings::Settings;
 use lucent_ui::theme::Palette;
@@ -107,9 +107,9 @@ struct Hit {
     action: Option<Action>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum HitIcon {
-    App(AppIcon),
+    App(String, Option<std::rc::Rc<Image>>),
     Sym(Icon),
     Calc,
 }
@@ -374,7 +374,7 @@ impl Desktop {
                 }
                 BarKind::App(a) => {
                     let sz = self.px(20.0);
-                    AppIcon::for_app(&self.apps[a].icon).draw(cv, r.x + (r.w - sz) / 2, cy - sz / 2, sz);
+                    apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.px(2.0)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
@@ -520,7 +520,7 @@ impl Desktop {
         if q.is_empty() {
             if *all {
                 for a in &self.apps {
-                    hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(AppIcon::for_app(&a.icon)), action: Some(Action::Launch(a.exec.clone())) });
+                    hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
                 }
             }
             return;
@@ -531,7 +531,7 @@ impl Desktop {
         let mut scored: Vec<(u32, &App)> = self.apps.iter().filter_map(|a| apps::score(a, q).map(|s| (s, a))).collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
         for (_, a) in scored {
-            hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(AppIcon::for_app(&a.icon)), action: Some(Action::Launch(a.exec.clone())) });
+            hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
         let sys: [(&str, &str, Icon, Action); 3] = [
@@ -582,12 +582,12 @@ impl Desktop {
             let isz = self.px(26.0);
             let ix = row.x + self.px(10.0);
             let iy = row.y + (rowh - isz) / 2;
-            match hit.icon {
-                HitIcon::App(a) => a.draw(cv, ix, iy, isz),
+            match &hit.icon {
+                HitIcon::App(name, img) => apps::draw_icon(cv, name, img.as_deref(), ix, iy, isz),
                 HitIcon::Sym(ic) => {
                     cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(self.pal.fg.with_alpha(0.12 * opacity)), true);
                     let ss = self.px(16.0);
-                    self.icons.draw(cv, ic, ix + (isz - ss) / 2, iy + (isz - ss) / 2, ss, self.pal.text.mul_alpha(opacity));
+                    self.icons.draw(cv, *ic, ix + (isz - ss) / 2, iy + (isz - ss) / 2, ss, self.pal.text.mul_alpha(opacity));
                 }
                 HitIcon::Calc => {
                     cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(Color::rgb(0xFF, 0x9F, 0x0A).mul_alpha(opacity)), true);

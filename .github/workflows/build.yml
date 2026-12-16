@@ -35,10 +35,10 @@ jobs:
             work/fonts
           key: lucent-deps-v1
 
-      # Übersetzte Kernel-Teile: Jeder Lauf speichert einen neuen Stand und startet
-      # vom letzten gespeicherten.
+      # Übersetzte Kernel-Teile: Jeder Lauf startet vom letzten gespeicherten Stand und
+      # speichert direkt nach dem Bauen einen neuen – auch wenn spätere Tests scheitern.
       - name: Cache (Kernel-Übersetzungen)
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: work/ccache
           key: kernel-ccache-${{ github.run_id }}
@@ -54,6 +54,14 @@ jobs:
           CCACHE_MAXSIZE: 1500M
           CCACHE_COMPRESS: "true"
         run: LUCENT_DEBUG=1 bash image/build.sh
+
+      - name: Kernel-Übersetzungen sichern
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: work/ccache
+          key: kernel-ccache-${{ github.run_id }}
 
       - name: Fremde Wayland-Apps testen
         run: bash image/wayland-test.sh

@@ -8,7 +8,7 @@
 //! pinned = true
 //! ```
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -16,6 +16,8 @@ pub struct App {
     pub icon: String,
     pub keywords: String,
     pub pinned: bool,
+    /// Echtes Symbol (PNG), falls `icon` ein Pfad ist – sonst eigenes Vektorsymbol
+    pub image: Option<std::rc::Rc<Image>>,
 }
 
 impl App {
@@ -23,6 +25,35 @@ impl App {
     pub fn matches(&self, app_id: &str) -> bool {
         let id = self.id.strip_prefix("box-").unwrap_or(&self.id);
         id.eq_ignore_ascii_case(app_id) || self.id == app_id
+    }
+}
+
+use lucent_ui::canvas::{Canvas, Image, Rect};
+use lucent_ui::icons::AppIcon;
+
+/// Große Symbole vorab halbieren (2×2-Mittel), damit sie klein sauber aussehen
+fn shrink(mut img: Image, max: i32) -> Image {
+    while img.w > max && img.w % 2 == 0 && img.h % 2 == 0 {
+        let (w, h) = (img.w / 2, img.h / 2);
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let p = |dx: i32, dy: i32| img.px[((2 * y + dy) * img.w + 2 * x + dx) as usize];
+                let q = [p(0, 0), p(1, 0), p(0, 1), p(1, 1)];
+                let ch = |s: u32| (q.iter().map(|v| (v >> s) & 255).sum::<u32>() + 2) / 4;
+                px.push(ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0));
+            }
+        }
+        img = Image { w, h, px };
+    }
+    img
+}
+
+/// Symbol einer App zeichnen: echtes Bild oder eigenes Vektorsymbol
+pub fn draw_icon(cv: &mut Canvas, icon: &str, image: Option<&Image>, x: i32, y: i32, sz: i32) {
+    match image {
+        Some(img) => cv.draw_image_scaled(img, Rect::new(x, y, sz, sz), 1.0),
+        None => AppIcon::for_app(icon).draw(cv, x, y, sz),
     }
 }
 
@@ -59,7 +90,7 @@ pub fn load() -> Vec<App> {
 }
 
 fn parse(id: &str, text: &str) -> Option<App> {
-    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false };
+    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, image: None };
     for l in text.lines() {
         if let Some((k, v)) = l.split_once('=') {
             let v = v.trim().to_string();
@@ -72,6 +103,9 @@ fn parse(id: &str, text: &str) -> Option<App> {
                 _ => {}
             }
         }
+    }
+    if a.icon.starts_with('/') && a.icon.ends_with(".png") {
+        a.image = std::fs::read(&a.icon).ok().and_then(|d| lucent_ui::png::decode(&d)).map(|i| std::rc::Rc::new(shrink(i, 96)));
     }
     if a.name.is_empty() || a.exec.is_empty() {
         None
@@ -89,6 +123,7 @@ pub fn builtin() -> Vec<App> {
         icon: id.into(),
         keywords: kw.into(),
         pinned,
+        image: None,
     };
     vec![
         a("terminal", "Terminal", "/bin/lucent-term", "shell konsole kommandozeile", true),

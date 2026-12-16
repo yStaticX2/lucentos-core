@@ -73,3 +73,127 @@ pub fn encode(img: &Image) -> Vec<u8> {
     chunk(&mut out, b"IEND", &[]);
     out
 }
+
+/// PNG lesen (8/16 Bit, Graustufen, RGB, Palette, mit Alpha; ohne Zeilensprung).
+/// Ergebnis: vormultipliziertes ARGB wie überall im Toolkit.
+pub fn decode(data: &[u8]) -> Option<Image> {
+    if data.get(..8)? != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut i = 8;
+    let (mut w, mut h, mut depth, mut ctype) = (0usize, 0usize, 0u8, 0u8);
+    let mut pal: Vec<[u8; 4]> = Vec::new();
+    let mut idat = Vec::new();
+    while i + 8 <= data.len() {
+        let len = u32::from_be_bytes(data[i..i + 4].try_into().ok()?) as usize;
+        let typ = &data[i + 4..i + 8];
+        let body = data.get(i + 8..i + 8 + len)?;
+        match typ {
+            b"IHDR" => {
+                w = u32::from_be_bytes(body[0..4].try_into().ok()?) as usize;
+                h = u32::from_be_bytes(body[4..8].try_into().ok()?) as usize;
+                depth = body[8];
+                ctype = body[9];
+                if body[12] != 0 || w == 0 || h == 0 || w > 4096 || h > 4096 {
+                    return None; // Zeilensprung oder unsinnige Größe
+                }
+            }
+            b"PLTE" => pal = body.chunks(3).map(|c| [c[0], c[1], c[2], 255]).collect(),
+            b"tRNS" if ctype == 3 => {
+                for (k, a) in body.iter().enumerate() {
+                    if let Some(p) = pal.get_mut(k) {
+                        p[3] = *a;
+                    }
+                }
+            }
+            b"IDAT" => idat.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        i += 12 + len;
+    }
+    let ch = match ctype {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    if !(depth == 8 || depth == 16 || (ctype == 3 && depth < 8)) {
+        return None;
+    }
+    let bits = ch * depth as usize;
+    let stride = (w * bits).div_ceil(8);
+    let bpp = bits.div_ceil(8).max(1);
+    let raw = crate::inflate::inflate(idat.get(2..)?, (stride + 1) * h)?;
+    if raw.len() < (stride + 1) * h {
+        return None;
+    }
+    let mut cur = vec![0u8; stride];
+    let mut prev = vec![0u8; stride];
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let line = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+        let f = line[0];
+        for x in 0..stride {
+            let a = if x >= bpp { cur[x - bpp] as i32 } else { 0 };
+            let b = prev[x] as i32;
+            let c = if x >= bpp { prev[x - bpp] as i32 } else { 0 };
+            let v = line[1 + x] as i32;
+            cur[x] = match f {
+                0 => v,
+                1 => v + a,
+                2 => v + b,
+                3 => v + (a + b) / 2,
+                4 => {
+                    let p = a + b - c;
+                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    v + if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                }
+                _ => return None,
+            } as u8;
+        }
+        for x in 0..w {
+            let s = |k: usize| -> u8 { if depth == 16 { cur[(x * ch + k) * 2] } else { cur[x * ch + k] } };
+            let [r, g, b, a] = match ctype {
+                0 => [s(0), s(0), s(0), 255],
+                2 => [s(0), s(1), s(2), 255],
+                4 => [s(0), s(0), s(0), s(1)],
+                6 => [s(0), s(1), s(2), s(3)],
+                _ => {
+                    let idx = if depth == 8 {
+                        cur[x] as usize
+                    } else {
+                        let per = 8 / depth as usize;
+                        let byte = cur[x / per];
+                        let shift = 8 - depth as usize * (x % per + 1);
+                        ((byte >> shift) & ((1 << depth) - 1)) as usize
+                    };
+                    *pal.get(idx)?
+                }
+            };
+            let pm = |c: u8| (c as u32 * a as u32 + 127) / 255;
+            px.push((a as u32) << 24 | pm(r) << 16 | pm(g) << 8 | pm(b));
+        }
+        std::mem::swap(&mut cur, &mut prev);
+    }
+    Some(Image { w: w as i32, h: h as i32, px })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hin_und_zurueck() {
+        let mut img = Image { w: 3, h: 2, px: vec![0xff102030, 0x80402010, 0, 0xffffffff, 0xff000000, 0x40404040] };
+        let back = decode(&encode(&img)).unwrap();
+        assert_eq!((back.w, back.h), (3, 2));
+        for (a, b) in img.px.iter_mut().zip(&back.px) {
+            for s in [0, 8, 16, 24] {
+                assert!(((*a >> s) & 255).abs_diff((b >> s) & 255) <= 1, "{a:08x} {b:08x}");
+            }
+        }
+    }
+}

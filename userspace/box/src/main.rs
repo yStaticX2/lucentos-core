@@ -363,12 +363,30 @@ fn export_apps(root: &str, out: &str) {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, app.2, app.3);
+        let icon = find_icon(root, &app.2).unwrap_or(app.2.clone());
+        let body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, icon, app.3);
         if std::fs::write(Path::new(out).join(format!("box-{id}.app")), body).is_ok() {
             n += 1;
         }
     }
     eprintln!("    {n} Apps im Startmenü");
+}
+
+/// PNG-Symbol im Container suchen; Ergebnis als Pfad im Grundsystem (für die Shell)
+fn find_icon(root: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut cands = Vec::new();
+    if name.starts_with('/') {
+        cands.push(name.to_string());
+    } else {
+        for size in ["64x64", "96x96", "128x128", "48x48", "256x256", "512x512", "32x32"] {
+            cands.push(format!("/usr/share/icons/hicolor/{size}/apps/{name}.png"));
+        }
+        cands.push(format!("/usr/share/pixmaps/{name}.png"));
+    }
+    cands.into_iter().filter(|c| c.ends_with(".png")).find(|c| Path::new(root).join(c.trim_start_matches('/')).is_file()).map(|c| format!("{ROOT}{c}"))
 }
 
 /// (Name, Befehl, Symbol, Stichwörter) aus einer .desktop-Datei

@@ -19,6 +19,7 @@ pub mod glass;
 pub mod icons;
 pub mod keymap;
 pub mod path;
+pub mod inflate;
 pub mod png;
 pub mod raster;
 pub mod settings;
