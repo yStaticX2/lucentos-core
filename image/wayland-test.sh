@@ -65,8 +65,8 @@ gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
 WF=$!
 sleep 5
 cmd shot fremd-gtk4-widgets
-# Rechtsklick-Menü bzw. Hauptmenü (F10) als Popup
-cmd key 68
+# Aufklappliste (Popup-Menü) über den Pfeil des ersten Eingabefelds öffnen
+cmd click 409 133
 sleep 2
 cmd shot fremd-gtk4-menue
 cmd key 1

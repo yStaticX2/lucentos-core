@@ -69,7 +69,8 @@ sleep 4
 shot fetch
 
 # Mitteilung aus dem Terminal (bleibt 5 s sichtbar)
-tippe n o t i f y spc h a l l o spc w e l t ret
+# QEMU sendet US-Tastennamen; mit deutscher Belegung liegt „y“ auf der Taste „z“
+tippe n o t i f z spc h a l l o spc w e l t ret
 sleep 1.5
 shot mitteilung
 sleep 5
