@@ -803,6 +803,7 @@ impl Desktop {
 
     pub fn set_content(&mut self, id: u32, img: Image) {
         let th = self.title_h();
+        let wa = self.work_area();
         self.damage_window(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             let (iw, ih) = (img.w, img.h);
@@ -815,6 +816,12 @@ impl Desktop {
                 None if w.tile == Tile::Free && (w.frame.w != iw || w.frame.h != ih + extra) => {
                     w.frame.w = iw;
                     w.frame.h = ih + extra;
+                    // Im Arbeitsbereich halten; ist das Fenster größer (Mindestgröße der App),
+                    // bleibt wenigstens die linke obere Ecke mit der Titelzeile sichtbar.
+                    if w.popup.is_none() {
+                        w.frame.x = w.frame.x.min(wa.right() - w.frame.w).max(wa.x);
+                        w.frame.y = w.frame.y.min(wa.bottom() - w.frame.h).max(wa.y);
+                    }
                 }
                 None => {}
             }

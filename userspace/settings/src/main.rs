@@ -11,6 +11,9 @@ use lucent_ui::settings::Settings;
 use lucent_ui::theme::Palette;
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_wayland::client::{Event, Window};
+use std::io::Write;
+use std::os::fd::IntoRawFd;
+use std::process::{Child, Command, Stdio};
 
 const W: i32 = 720;
 const H: i32 = 600;
@@ -24,17 +27,19 @@ enum Page {
     Windows,
     Input,
     Network,
+    Apps,
     Account,
     Power,
     About,
 }
 
-const PAGES: [(Page, &str); 8] = [
+const PAGES: [(Page, &str); 9] = [
     (Page::Look, "Darstellung"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
     (Page::Input, "Eingabe"),
     (Page::Network, "Netzwerk"),
+    (Page::Apps, "Apps"),
     (Page::Account, "Konto"),
     (Page::Power, "Energie"),
     (Page::About, "Über LucentOS"),
@@ -50,10 +55,16 @@ enum Ctl {
     /// Passwortfeld (Index in App::fields)
     Field(usize),
     Button(&'static str),
+    /// Sichtbares Eingabefeld (Index in App::fields), Platzhalter
+    Input(usize, &'static str),
+    /// Knopf für eine Aktion (Index in App::actions)
+    Act(String, usize),
 }
 
 struct Row {
-    label: &'static str,
+    label: String,
+    /// zweite, kleinere Zeile (z. B. Paketbeschreibung)
+    sub: String,
     ctl: Ctl,
 }
 
@@ -62,8 +73,73 @@ struct Group {
     rows: Vec<Row>,
 }
 
-fn row(label: &'static str, ctl: Ctl) -> Row {
-    Row { label, ctl }
+fn row(label: impl Into<String>, ctl: Ctl) -> Row {
+    Row { label: label.into(), sub: String::new(), ctl }
+}
+
+fn row2(label: impl Into<String>, sub: impl Into<String>, ctl: Ctl) -> Row {
+    Row { label: label.into(), sub: sub.into(), ctl }
+}
+
+// ---------------------------------------------------------------- Apps (lucent-box)
+
+const BOX_ROOT_DONE: &str = "/data/arch/.lucent-box";
+const BOX_APPS: &str = "/data/box/apps";
+
+fn box_bin() -> String {
+    std::env::var("LUCENT_BOX").unwrap_or_else(|_| "/bin/lucent-box".into())
+}
+
+#[derive(Clone)]
+struct Pkg {
+    name: String,
+    ver: String,
+    inst: bool,
+    desc: String,
+}
+
+#[derive(Clone)]
+enum Action {
+    Setup,
+    Search,
+    Install(String),
+    Remove(String),
+}
+
+struct Job {
+    action: Action,
+    child: Child,
+    /// stdout, stderr (−1 = zu)
+    fds: [i32; 2],
+    out: Vec<u8>,
+    last: String,
+}
+
+/// Installierte Apps: (Name, Paket), je Paket einmal
+fn installed_apps() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(BOX_APPS) else { return v };
+    for e in rd.flatten() {
+        let Ok(t) = std::fs::read_to_string(e.path()) else { continue };
+        let get = |k: &str| t.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, b)| b.trim().to_string())).unwrap_or_default();
+        let (name, pkg) = (get("name"), get("package"));
+        if name.is_empty() || pkg.is_empty() || v.iter().any(|x| x.1 == pkg) {
+            continue;
+        }
+        v.push((name, pkg));
+    }
+    v.sort_by_key(|a| a.0.to_lowercase());
+    v
+}
+
+fn parse_search(out: &[u8]) -> Vec<Pkg> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '\t');
+            Some(Pkg { name: p.next()?.into(), ver: p.next()?.into(), inst: p.next()? == "1", desc: p.next().unwrap_or("").into() })
+        })
+        .collect()
 }
 
 fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
@@ -186,6 +262,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw },
             ]
         }
+        Page::Apps => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -268,9 +345,59 @@ enum Hit {
     Swatch(&'static str, &'static str),
     Field(usize),
     Button,
+    Act(usize),
+}
+
+/// Zeichenfläche in logischen Pixeln: rechnet bei Bildschirmskalierung auf physische um,
+/// damit die Oberfläche scharf bleibt.
+struct Sc<'a> {
+    cv: Canvas<'a>,
+    k: f32,
+}
+
+impl Sc<'_> {
+    fn r(&self, r: Rect) -> Rect {
+        let k = self.k;
+        let (x0, y0) = ((r.x as f32 * k).round() as i32, (r.y as f32 * k).round() as i32);
+        let (x1, y1) = (((r.x + r.w) as f32 * k).round() as i32, ((r.y + r.h) as f32 * k).round() as i32);
+        Rect::new(x0, y0, (x1 - x0).max(if r.w > 0 { 1 } else { 0 }), (y1 - y0).max(if r.h > 0 { 1 } else { 0 }))
+    }
+    fn clear(&mut self, c: Color) {
+        self.cv.clear(c);
+    }
+    fn set_clip(&mut self, r: Rect) {
+        let r = self.r(r);
+        self.cv.set_clip(r);
+    }
+    fn reset_clip(&mut self) {
+        self.cv.reset_clip();
+    }
+    fn fill_rect(&mut self, r: Rect, c: Color) {
+        let r = self.r(r);
+        self.cv.fill_rect(r, c);
+    }
+    fn fill_rrect(&mut self, r: Rect, rad: f32, p: &Paint, smooth: bool) {
+        let k = self.k;
+        self.cv.fill_rrect_f(r.x as f32 * k, r.y as f32 * k, r.w as f32 * k, r.h as f32 * k, rad * k, p, smooth);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn fill_rrect_f(&mut self, x: f32, y: f32, w: f32, h: f32, rad: f32, p: &Paint, smooth: bool) {
+        let k = self.k;
+        self.cv.fill_rrect_f(x * k, y * k, w * k, h * k, rad * k, p, smooth);
+    }
+    fn stroke_rrect(&mut self, r: Rect, rad: f32, width: f32, p: &Paint, smooth: bool) {
+        let (r, k) = (self.r(r), self.k);
+        self.cv.stroke_rrect(r, rad * k, width * k, p, smooth);
+    }
+    fn fill_circle(&mut self, x: f32, y: f32, rad: f32, c: Color) {
+        let k = self.k;
+        self.cv.fill_circle(x * k, y * k, rad * k, c);
+    }
 }
 
 struct App {
+    /// Bildschirmskalierung
+    k: f32,
     settings: Settings,
     pal: Palette,
     regular: Option<Font>,
@@ -284,7 +411,12 @@ struct App {
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
-    fields: [String; 3],
+    fields: [String; 5],
+    actions: Vec<Action>,
+    job: Option<Job>,
+    results: Vec<Pkg>,
+    installed: Vec<(String, String)>,
+    status: Option<(String, bool)>,
     focus_field: Option<usize>,
     msg: Option<(String, bool)>,
     mods: Mods,
@@ -297,6 +429,7 @@ impl App {
         let layout = Layout::parse(settings.get("input.keyboard"));
         let Fonts { regular, semibold, .. } = Fonts::load(fontdir);
         App {
+            k: 1.0,
             pal: Palette::from_settings(&settings),
             settings,
             regular,
@@ -311,6 +444,11 @@ impl App {
             dirty: true,
             has_pw: None,
             fields: Default::default(),
+            actions: Vec::new(),
+            job: None,
+            results: Vec::new(),
+            installed: Vec::new(),
+            status: None,
             focus_field: None,
             msg: None,
             mods: Mods::default(),
@@ -330,10 +468,10 @@ impl App {
         self.dirty = true;
     }
 
-    fn text(&self, cv: &mut Canvas, x: f32, y: f32, s: &str, px: f32, c: Color, bold: bool) -> f32 {
+    fn text(&self, cv: &mut Sc, x: f32, y: f32, s: &str, px: f32, c: Color, bold: bool) -> f32 {
         let f = if bold { self.bold.as_ref().or(self.regular.as_ref()) } else { self.regular.as_ref() };
         match f {
-            Some(f) => f.draw(cv, x, y, s, px, c),
+            Some(f) => f.draw(&mut cv.cv, x * cv.k, y * cv.k, s, px * cv.k, c) / cv.k,
             None => 0.0,
         }
     }
@@ -344,7 +482,9 @@ impl App {
     }
 
     fn draw(&mut self, px: &mut [u32], w: i32, h: i32) {
-        let mut cv = Canvas::new(px, w, h, w);
+        let k = self.k;
+        let mut cv = Sc { cv: Canvas::new(px, w, h, w), k };
+        let (w, h) = ((w as f32 / k).round() as i32, (h as f32 / k).round() as i32);
         let pal = self.pal.clone();
         cv.clear(if self.settings.bool("glass.windows") { pal.window } else { pal.window_solid });
         self.hits.clear();
@@ -372,7 +512,9 @@ impl App {
         let title = PAGES.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l).unwrap_or("");
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
-        for g in page(self.page, self.has_pw) {
+        self.actions.clear();
+        let groups = if self.page == Page::Apps { self.apps_groups() } else { page(self.page, self.has_pw) };
+        for g in groups {
             self.text(&mut cv, x0 + 4.0, y + 24.0, g.title, 13.0, pal.text_dim, true);
             y += 32.0;
             let gh = g.rows.len() as f32 * 48.0;
@@ -382,7 +524,17 @@ impl App {
                 if i > 0 {
                     cv.fill_rect(Rect::new((x0 + 14.0) as i32, ry as i32, (cw - 28.0) as i32, 1), pal.line);
                 }
-                self.text(&mut cv, x0 + 14.0, ry + 29.0, r.label, 13.5, pal.text, false);
+                if r.sub.is_empty() {
+                    self.text(&mut cv, x0 + 14.0, ry + 29.0, &r.label, 13.5, pal.text, false);
+                } else {
+                    let maxw = cw - 28.0 - 150.0;
+                    let (l, d) = match &self.regular {
+                        Some(f) => (f.ellipsize(&r.label, 13.5, maxw), f.ellipsize(&r.sub, 11.5, maxw)),
+                        None => (r.label.clone(), r.sub.clone()),
+                    };
+                    self.text(&mut cv, x0 + 14.0, ry + 21.0, &l, 13.5, pal.text, false);
+                    self.text(&mut cv, x0 + 14.0, ry + 38.0, &d, 11.5, pal.text_dim, false);
+                }
                 self.control(&mut cv, &r.ctl, x0 + cw - 14.0, ry + 24.0, &pal);
             }
             y += gh + 6.0;
@@ -392,7 +544,7 @@ impl App {
     }
 
     /// Zeichnet ein Bedienelement rechtsbündig bis `right`, vertikal mittig um `cy`.
-    fn control(&mut self, cv: &mut Canvas, ctl: &Ctl, right: f32, cy: f32, pal: &Palette) {
+    fn control(&mut self, cv: &mut Sc, ctl: &Ctl, right: f32, cy: f32, pal: &Palette) {
         match ctl {
             Ctl::Switch(key) => {
                 let on = self.settings.bool(key);
@@ -490,6 +642,38 @@ impl App {
                     self.text(cv, NAV_W + 32.0, cy + 4.5, &m, 13.0, c, false);
                 }
             }
+            Ctl::Input(i, placeholder) => {
+                let (fw, fh) = (240.0, 30.0);
+                let x = right - fw;
+                let focused = self.focus_field == Some(*i);
+                cv.fill_rrect_f(x, cy - fh / 2.0, fw, fh, 8.0, &Paint::Solid(pal.hover), true);
+                if focused {
+                    cv.stroke_rrect(Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), 8.0, 2.0, &Paint::Solid(pal.accent), true);
+                }
+                let t = self.fields[*i].clone();
+                if t.is_empty() && !focused {
+                    self.text(cv, x + 10.0, cy + 4.5, placeholder, 13.0, pal.text_dim, false);
+                } else {
+                    let tw = self.text(cv, x + 10.0, cy + 4.5, &t, 13.0, pal.text, false);
+                    if focused {
+                        cv.fill_rect(Rect::new((x + 11.0 + tw) as i32, (cy - 8.0) as i32, 2, 16), pal.accent);
+                    }
+                }
+                self.hits.push((Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), Hit::Field(*i)));
+            }
+            Ctl::Act(label, i) => {
+                let busy = self.job.is_some();
+                let tw = self.measure(label, 12.5, true);
+                let (bw, bh) = (tw + 24.0, 28.0);
+                let x = right - bw;
+                let hov = !busy && self.hover == Some(Hit::Act(*i));
+                let bg = if busy { pal.hover } else if hov { pal.accent.mix(Color::WHITE, 0.12) } else { pal.accent };
+                cv.fill_rrect_f(x, cy - bh / 2.0, bw, bh, 8.0, &Paint::Solid(bg), true);
+                self.text(cv, x + 12.0, cy + 4.5, label, 12.5, if busy { pal.text_dim } else { Color::WHITE }, true);
+                if !busy {
+                    self.hits.push((Rect::new(x as i32, (cy - bh / 2.0) as i32, bw as i32, bh as i32), Hit::Act(*i)));
+                }
+            }
             Ctl::Text(t) => {
                 let maxw = 330.0;
                 let s = match &self.regular {
@@ -518,6 +702,11 @@ impl App {
                     }
                     self.msg = None;
                     self.focus_field = None;
+                    if p == Page::Apps {
+                        self.refresh_account();
+                        self.installed = installed_apps();
+                        self.focus_field = Some(3);
+                    }
                     if p == Page::Account {
                         self.refresh_account();
                         self.focus_field = Some(if self.has_pw == Some(true) { 0 } else { 1 });
@@ -538,6 +727,11 @@ impl App {
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
+            Hit::Act(i) => {
+                if let Some(a) = self.actions.get(i).cloned() {
+                    self.start(a);
+                }
+            }
         }
     }
 
@@ -575,7 +769,12 @@ impl App {
             return;
         }
         let Some(i) = self.focus_field else { return };
-        let order: Vec<usize> = if self.has_pw == Some(true) { vec![0, 1, 2] } else { vec![1, 2] };
+        let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
+            (Page::Apps, true) => vec![3, 4],
+            (Page::Apps, false) => vec![3],
+            (_, true) => vec![0, 1, 2],
+            _ => vec![1, 2],
+        };
         match keymap::translate(self.layout, code, &self.mods) {
             Key::Char(c) if !self.mods.ctrl && self.fields[i].len() < 200 => self.fields[i].push(c),
             Key::Backspace => {
@@ -589,6 +788,11 @@ impl App {
                 let p = order.iter().position(|&x| x == i).unwrap_or(0);
                 self.focus_field = Some(order[(p + order.len() - 1) % order.len()]);
             }
+            Key::Enter if self.page == Page::Apps => {
+                if i == 3 {
+                    self.start(Action::Search);
+                }
+            }
             Key::Enter => {
                 if i == 2 {
                     self.save_password();
@@ -601,6 +805,205 @@ impl App {
             _ => return,
         }
         self.msg = None;
+        self.dirty = true;
+    }
+
+    fn add_action(&mut self, a: Action) -> usize {
+        self.actions.push(a);
+        self.actions.len() - 1
+    }
+
+    /// Seite „Apps“: Arch-Container, installierte Apps, Suche
+    fn apps_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let mut groups = Vec::new();
+        let mut state = Vec::new();
+        if !std::path::Path::new(BOX_ROOT_DONE).exists() {
+            let i = self.add_action(Action::Setup);
+            state.push(row2("Apps aus Arch Linux", "Einmalig einrichten, lädt etwa 1 GB", Act("Einrichten".into(), i)));
+        }
+        if let Some(j) = &self.job {
+            let what = match &j.action {
+                Action::Setup => "Einrichten".to_string(),
+                Action::Search => "Suche".to_string(),
+                Action::Install(p) => format!("Installiere {p}"),
+                Action::Remove(p) => format!("Entferne {p}"),
+            };
+            state.push(row2(what, j.last.clone(), Text("läuft …".into())));
+        } else if let Some((m, _)) = &self.status {
+            state.push(row("Status", Text(m.clone())));
+        }
+        if !state.is_empty() {
+            groups.push(Group { title: "Status", rows: state });
+        }
+        if !std::path::Path::new(BOX_ROOT_DONE).exists() {
+            return groups;
+        }
+        let mut inst = Vec::new();
+        for (name, pkg) in self.installed.clone() {
+            let i = self.add_action(Action::Remove(pkg.clone()));
+            inst.push(row2(name, format!("Paket {pkg}"), Act("Entfernen".into(), i)));
+        }
+        if inst.is_empty() {
+            inst.push(row("Noch keine Apps installiert", Text(String::new())));
+        }
+        groups.push(Group { title: "Installiert", rows: inst });
+        let mut find = vec![row("Paket suchen", Input(3, "z. B. gimp, vlc …"))];
+        if self.has_pw == Some(true) {
+            find.push(row("Passwort für Änderungen", Field(4)));
+        }
+        groups.push(Group { title: "Neue Apps (offizielle Arch-Pakete)", rows: find });
+        if !self.results.is_empty() {
+            let mut res = Vec::new();
+            for p in self.results.clone().into_iter().take(15) {
+                let ctl = if p.inst { Text("installiert".into()) } else { Act("Installieren".into(), self.add_action(Action::Install(p.name.clone()))) };
+                res.push(row2(format!("{}  {}", p.name, p.ver), p.desc, ctl));
+            }
+            groups.push(Group { title: "Treffer", rows: res });
+        }
+        groups
+    }
+
+    /// lucent-box im Hintergrund starten
+    fn start(&mut self, a: Action) {
+        if self.job.is_some() {
+            return;
+        }
+        let mut c = Command::new(box_bin());
+        let mut needs_pw = false;
+        match &a {
+            Action::Setup => {
+                c.arg("einrichten");
+            }
+            Action::Search => {
+                let terms: Vec<String> = self.fields[3].split_whitespace().filter(|t| !t.starts_with('-')).map(String::from).collect();
+                if terms.is_empty() {
+                    return;
+                }
+                c.arg("suche").args(terms);
+            }
+            Action::Install(p) | Action::Remove(p) => {
+                c.arg(if matches!(a, Action::Install(_)) { "installieren" } else { "entfernen" }).arg(p);
+                needs_pw = self.has_pw == Some(true);
+                if needs_pw && self.fields[4].is_empty() {
+                    self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
+                    self.focus_field = Some(4);
+                    self.dirty = true;
+                    return;
+                }
+            }
+        }
+        c.stdin(if needs_pw { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = match c.spawn() {
+            Ok(ch) => ch,
+            Err(e) => {
+                self.status = Some((format!("lucent-box: {e}"), false));
+                self.dirty = true;
+                return;
+            }
+        };
+        if needs_pw {
+            if let Some(mut si) = child.stdin.take() {
+                let mut line = self.fields[4].clone();
+                line.push('\n');
+                let _ = si.write_all(line.as_bytes());
+                wipe(&mut line);
+            }
+        }
+        let mut fds = [-1, -1];
+        if let Some(o) = child.stdout.take() {
+            fds[0] = o.into_raw_fd();
+        }
+        if let Some(e) = child.stderr.take() {
+            fds[1] = e.into_raw_fd();
+        }
+        for fd in fds {
+            if fd >= 0 {
+                let fl = lsys::fcntl(fd, 3, 0).unwrap_or(0); // F_GETFL
+                let _ = lsys::fcntl(fd, 4, fl | 0o4000); // F_SETFL O_NONBLOCK
+            }
+        }
+        self.status = None;
+        self.job = Some(Job { action: a, child, fds, out: Vec::new(), last: String::new() });
+        self.dirty = true;
+    }
+
+    fn job_fds(&self) -> Vec<lsys::PollFd> {
+        self.job.as_ref().map(|j| j.fds.iter().filter(|&&f| f >= 0).map(|&f| lsys::PollFd::new(f)).collect()).unwrap_or_default()
+    }
+
+    /// Ausgabe des Hintergrundauftrags lesen; am Ende auswerten
+    fn pump_job(&mut self) {
+        let Some(j) = &mut self.job else { return };
+        let mut buf = [0u8; 8192];
+        for k in 0..2 {
+            let fd = j.fds[k];
+            if fd < 0 {
+                continue;
+            }
+            loop {
+                match lsys::read(fd, &mut buf) {
+                    Ok(0) => {
+                        lsys::close(fd);
+                        j.fds[k] = -1;
+                        break;
+                    }
+                    Ok(n) => {
+                        if k == 0 {
+                            j.out.extend_from_slice(&buf[..n]);
+                        }
+                        let t = String::from_utf8_lossy(&buf[..n]);
+                        if let Some(l) = t.split(['\n', '\r']).map(str::trim).rfind(|l| !l.is_empty()) {
+                            if !matches!(j.action, Action::Search) || k == 1 {
+                                j.last = l.chars().take(120).collect();
+                            }
+                        }
+                        self.dirty = true;
+                    }
+                    Err(e) if e == lsys::Errno::EAGAIN => break,
+                    Err(_) => {
+                        lsys::close(fd);
+                        j.fds[k] = -1;
+                        break;
+                    }
+                }
+            }
+        }
+        if j.fds != [-1, -1] {
+            return;
+        }
+        let mut j = self.job.take().unwrap();
+        let ok = j.child.wait().map(|s| s.success()).unwrap_or(false);
+        let err = if j.last.is_empty() { "fehlgeschlagen".to_string() } else { j.last.trim_start_matches("lucent-box: ").to_string() };
+        self.status = Some(match (&j.action, ok) {
+            (Action::Search, true) => {
+                self.results = parse_search(&j.out);
+                if self.results.is_empty() {
+                    ("Keine Treffer".into(), false)
+                } else {
+                    return self.finish_ok();
+                }
+            }
+            (Action::Install(p), true) => {
+                self.results.iter_mut().filter(|r| r.name == *p).for_each(|r| r.inst = true);
+                (format!("{p} ist installiert und im Startmenü"), true)
+            }
+            (Action::Remove(p), true) => {
+                self.results.iter_mut().filter(|r| r.name == *p).for_each(|r| r.inst = false);
+                (format!("{p} wurde entfernt"), true)
+            }
+            (Action::Setup, true) => ("Eingerichtet – jetzt kannst du Apps suchen".into(), true),
+            (_, false) => (err, false),
+        });
+        if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
+            wipe(&mut self.fields[4]);
+        }
+        self.installed = installed_apps();
+        self.dirty = true;
+    }
+
+    fn finish_ok(&mut self) {
+        self.status = None;
         self.dirty = true;
     }
 
@@ -644,6 +1047,7 @@ fn main() {
             Some("windows") => Page::Windows,
             Some("input") => Page::Input,
             Some("network") => Page::Network,
+            Some("apps") => Page::Apps,
             Some("power") => Page::Power,
             Some("account") => Page::Account,
             Some("about") => Page::About,
@@ -651,11 +1055,13 @@ fn main() {
         };
         let mut app = App::new(args.get(4).map(|s| s.as_str()).unwrap_or("/usr/share/fonts/lucent"));
         app.page = page;
-        let mut img = Image::new(W, H);
+        app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let (pw, ph) = ((W as f32 * app.k).round() as i32, (H as f32 * app.k).round() as i32);
+        let mut img = Image::new(pw, ph);
         // Für die Vorschau ohne Compositor: dunkler Hintergrund statt Glas
         img.canvas().clear(Color::rgb(0x18, 0x18, 0x1C));
-        let mut layer = Image::new(W, H);
-        app.draw(&mut layer.px, W, H);
+        let mut layer = Image::new(pw, ph);
+        app.draw(&mut layer.px, pw, ph);
         img.canvas().draw_image(&layer, 0, 0, 1.0);
         if let Err(e) = std::fs::write(&args[2], lucent_ui::png::encode(&img)) {
             eprintln!("{}: {e}", args[2]);
@@ -670,8 +1076,17 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let mut app = App::new("/usr/share/fonts/lucent");
-    let mut win = Window::open("Einstellungen", "settings", W, H)?;
+    let mut app = App::new(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"));
+    let mut win = Window::open_with("Einstellungen", "settings", W, H, true)?;
+    // `lucent-settings apps [suchbegriff]` öffnet direkt die Seite „Apps“
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("apps") {
+        app.click(Hit::Nav(Page::Apps));
+        if let Some(t) = args.get(2) {
+            app.fields[3] = t.clone();
+            app.start(Action::Search);
+        }
+    }
     let (mut vw, mut vh) = (W, H);
     // Änderungen von außen (z. B. Datei von Hand bearbeitet) übernehmen
     let notify = lsys::inotify_init().map_err(|e| e.to_string())?;
@@ -682,8 +1097,12 @@ fn run() -> Result<(), String> {
     let _ = lsys::inotify_add_watch(notify, "/run/lucent", lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
 
     loop {
-        let mut extra = [lsys::PollFd::new(notify)];
+        let mut extra = vec![lsys::PollFd::new(notify)];
+        extra.extend(app.job_fds());
         let events = win.wait(-1, &mut extra)?;
+        if extra.len() > 1 {
+            app.pump_job();
+        }
         if extra[0].readable() {
             let names = lsys::inotify_drain(notify);
             if app.page == Page::Network && names.iter().any(|n| n == "net") {
@@ -704,14 +1123,18 @@ fn run() -> Result<(), String> {
                     vh = h;
                     app.dirty = true;
                 }
-                Event::Motion(x, y) => app.motion(x, y),
+                Event::Motion(x, y) => app.motion(x / app.k, y / app.k),
+                Event::Scale(k) => {
+                    app.k = k;
+                    app.dirty = true;
+                }
                 Event::Button(0x110, true) => {
                     if let Some(h) = app.hit_at(app.pointer.0, app.pointer.1) {
                         app.click(h);
                     }
                 }
                 Event::Button(0x110, false) => app.drag = None,
-                Event::Scroll(_, dy) => app.scroll_by(dy, vh as f32),
+                Event::Scroll(_, dy) => app.scroll_by(dy, vh as f32 / app.k),
                 Event::PointerLeave => {
                     app.drag = None;
                     if app.hover.take().is_some() {

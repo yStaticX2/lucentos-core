@@ -101,12 +101,100 @@ fn enter(root: &str, apps: &str) {
 }
 
 /// Passwort des Grundsystems in den Container übernehmen (für sudo)
-fn sync_password(u: &User) {
+/// Passwort-Hash des Grundsystems (None = kein Passwort gesetzt)
+fn host_hash() -> Option<String> {
     let hash = SHADOW.iter().find_map(|p| {
         let t = std::fs::read_to_string(p).ok()?;
         t.lines().find_map(|l| l.strip_prefix("lucent:").map(|h| h.trim().to_string()))
     });
-    let hash = hash.filter(|h| h.starts_with('$'));
+    hash.filter(|h| h.starts_with('$'))
+}
+
+/// Für Änderungen ohne Terminal (Einstellungen): Passwort als erste Zeile auf stdin,
+/// geprüft von lucent-init (gleiche Sperre nach Fehlversuchen wie der Sperrbildschirm).
+fn authorize() {
+    if host_hash().is_none() {
+        return;
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    let pw = line.trim_end_matches(['\n', '\r']);
+    let req = format!("auth\n{pw}");
+    let answer = lsys::request("/run/lucent/init.sock", req.as_bytes(), 5000);
+    let mut line = line.into_bytes();
+    line.iter_mut().for_each(|b| *b = 0);
+    match answer.as_deref() {
+        Ok(b"ok") => {}
+        Ok(b"wait") => die("zu viele Fehlversuche – bitte kurz warten"),
+        Ok(_) => die("Passwort falsch"),
+        Err(_) => die("Passwort lässt sich nicht prüfen (lucent-init antwortet nicht)"),
+    }
+}
+
+/// Paketnamen sind harmlos zu übergeben (keine Optionen einschleusen)
+fn check_pkgs(p: &[String]) {
+    if p.is_empty() {
+        die("welches Paket?");
+    }
+    for n in p {
+        if n.starts_with('-') || !n.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c)) {
+            die(&format!("ungültiger Paketname: {n}"));
+        }
+    }
+}
+
+/// `pacman -Ss` als Benutzer, Ausgabe als Zeilen: Name, Version, installiert (0/1), Beschreibung
+fn search(u: &User, terms: &[String]) {
+    for t in terms {
+        if t.starts_with('-') {
+            die("ungültiger Suchbegriff");
+        }
+    }
+    let mut c = Command::new("pacman");
+    c.args(["-Ss", "--color", "never"]).args(terms);
+    as_user(&mut c, u);
+    let out = c.output().unwrap_or_else(|e| die(&format!("pacman: {e}")));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().peekable();
+    while let Some(l) = lines.next() {
+        if l.starts_with(' ') {
+            continue;
+        }
+        let mut parts = l.split_whitespace();
+        let (Some(repo_name), Some(ver)) = (parts.next(), parts.next()) else { continue };
+        let name = repo_name.split_once('/').map(|x| x.1).unwrap_or(repo_name);
+        let inst = l.contains("[installiert") || l.contains("[installed");
+        let desc = match lines.peek() {
+            Some(d) if d.starts_with(' ') => d.trim(),
+            _ => "",
+        };
+        println!("{name}\t{ver}\t{}\t{desc}", inst as u8);
+    }
+}
+
+/// Zuordnung .desktop-Datei → Paket aus der lokalen pacman-Datenbank
+fn desktop_owners(root: &str) -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    let db = Path::new(root).join("var/lib/pacman/local");
+    let Ok(rd) = std::fs::read_dir(db) else { return m };
+    for e in rd.flatten() {
+        let Ok(files) = std::fs::read_to_string(e.path().join("files")) else { continue };
+        let desc = std::fs::read_to_string(e.path().join("desc")).unwrap_or_default();
+        let name = desc.split("%NAME%\n").nth(1).and_then(|x| x.lines().next()).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        for f in files.lines().filter(|f| f.starts_with("usr/share/applications/") && f.ends_with(".desktop")) {
+            if let Some(stem) = Path::new(f).file_stem() {
+                m.insert(stem.to_string_lossy().into_owned(), name.clone());
+            }
+        }
+    }
+    m
+}
+
+fn sync_password(u: &User) {
+    let hash = host_hash();
     if let Ok(t) = std::fs::read_to_string("/etc/shadow") {
         let line = format!("{}:{}:20000:0:99999:7:::", u.name, hash.as_deref().unwrap_or("!"));
         let mut out: Vec<String> = t.lines().filter(|l| !l.starts_with(&format!("{}:", u.name))).map(String::from).collect();
@@ -354,6 +442,7 @@ fn export_apps(root: &str, out: &str) {
         }
     }
     let Ok(rd) = std::fs::read_dir(&src) else { return };
+    let owners = desktop_owners(root);
     let mut n = 0;
     for e in rd.flatten() {
         let p = e.path();
@@ -364,7 +453,10 @@ fn export_apps(root: &str, out: &str) {
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
         let icon = find_icon(root, &app.2).unwrap_or(app.2.clone());
-        let body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, icon, app.3);
+        let mut body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, icon, app.3);
+        if let Some(pkg) = owners.get(&id) {
+            body.push_str(&format!("package = {pkg}\n"));
+        }
         if std::fs::write(Path::new(out).join(format!("box-{id}.app")), body).is_ok() {
             n += 1;
         }
@@ -439,7 +531,11 @@ fn help() {
          \x20 lucent-box yay ARGS…         dasselbe mit dem AUR, z. B. yay -S spotify\n\
          \x20 lucent-box run PROGRAMM…     Programm aus dem Container starten\n\
          \x20 lucent-box shell             Kommandozeile im Container\n\
-         \x20 lucent-box apps              Startmenü-Einträge neu erzeugen"
+         \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\n\
+         Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
+         \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
+         \x20 lucent-box installieren PAKET…\n\
+         \x20 lucent-box entfernen PAKET…"
     );
 }
 
@@ -472,6 +568,31 @@ fn main() {
                 die("noch nicht eingerichtet (lucent-box einrichten)");
             }
             export_apps(root, apps);
+        }
+        "suche" | "installieren" | "entfernen" => {
+            if !ready(root) {
+                die("noch nicht eingerichtet – zuerst: lucent-box einrichten");
+            }
+            if cmd != "suche" {
+                check_pkgs(&rest);
+                authorize();
+            }
+            enter(root, apps);
+            if cmd == "suche" {
+                search(&u, &rest);
+                return;
+            }
+            sync_password(&u);
+            let mut c = Command::new("pacman");
+            if cmd == "installieren" {
+                c.args(["-Syu", "--noconfirm", "--needed", "--noprogressbar", "--color", "never"]);
+            } else {
+                c.args(["-Rns", "--noconfirm", "--noprogressbar", "--color", "never"]);
+            }
+            c.args(&rest).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin").env("LANG", "de_DE.UTF-8");
+            let st = run(&mut c);
+            export_apps("/", INSIDE_APPS);
+            std::process::exit(st.code().unwrap_or(1));
         }
         "pacman" | "yay" | "run" | "shell" => {
             if !ready(root) {

@@ -9,6 +9,7 @@ BIN="$ROOT/userspace/target/x86_64-unknown-linux-musl/release"
 OUT="$ROOT/out/box"
 mkdir -p "$OUT"
 FEHLER=0
+APPS=/data/box/apps
 fehler() { echo "FEHLER: $*" >&2; FEHLER=1; }
 
 sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
@@ -94,6 +95,36 @@ sleep 1
 kill $FF 2>/dev/null
 pkill -f firefox 2>/dev/null
 sleep 1
+# ---- App-Verwaltung: lucent-box suche/installieren/entfernen und die Einstellungen
+echo "== App-Verwaltung"
+lucent-box suche gnome-calculator | head -3
+lucent-box suche gnome-calculator | grep -q "^gnome-calculator	" || fehler "Suche findet gnome-calculator nicht"
+lucent-box installieren 'x;y' 2>&1 | grep -q "ungültiger Paketname" || fehler "Paketname nicht geprüft"
+# Einstellungen auf der Seite „Apps“ mit Suche, dann „Installieren“ beim ersten Treffer klicken
+HOME="$XDG_RUNTIME_DIR" LUCENT_BOX="$(command -v lucent-box)" LUCENT_FONTS="$ROOT/work/fonts" \
+  "$BIN/lucent-settings" apps gnome-calculator > "$OUT/settings.log" 2>&1 &
+LS=$!
+sleep 8
+cmd shot box-apps-suche
+cmd move 921 422
+sleep 0.5
+cmd click 921 422
+for i in $(seq 1 60); do grep -qs "package = gnome-calculator" "$APPS"/*.app && break; sleep 2; done
+sleep 2
+cmd shot box-apps-installiert
+grep -qs "package = gnome-calculator" "$APPS"/*.app && echo "Installation über die Einstellungen: ok" || {
+  echo "Klick hat nicht installiert – über die Kommandozeile"; lucent-box installieren gnome-calculator | tail -3; }
+grep -qs "package = gnome-calculator" "$APPS"/*.app || fehler "gnome-calculator nicht im Startmenü"
+kill $LS 2>/dev/null
+lucent-box run gnome-calculator > "$OUT/calc.log" 2>&1 &
+sleep 6
+cmd shot box-rechner
+pkill -f gnome-calculator 2>/dev/null
+sleep 1
+lucent-box entfernen gnome-calculator | tail -2
+grep -qs "package = gnome-calculator" "$APPS"/*.app && fehler "gnome-calculator nach dem Entfernen noch im Startmenü"
+cat "$OUT/settings.log"
+
 kill -0 $SPID 2>/dev/null || fehler "Compositor abgestürzt"
 cmd quit
 sleep 1

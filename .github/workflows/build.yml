@@ -74,9 +74,10 @@ jobs:
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
-          for p in look windows input network account about; do
+          for p in look windows input network apps account about; do
             HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
           done
+          HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-look-150.png look work/fonts 1.5
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test

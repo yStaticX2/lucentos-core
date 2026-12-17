@@ -97,6 +97,11 @@ tippe 18 46 35 24 57 35 30 38 38 24 28
 sleep 1
 cmd shot skala-150-terminal
 kill $LT 2>/dev/null
+HOME="$XDG_RUNTIME_DIR" LUCENT_FONTS="$ROOT/work/fonts" "$(dirname "$SHELL_BIN")/lucent-settings" > "$OUT/settings.log" 2>&1 &
+LS=$!
+sleep 2
+cmd shot skala-150-einstellungen
+kill $LS 2>/dev/null
 foot > "$OUT/foot-hidpi.log" 2>&1 &
 FOOT=$!
 sleep 3
