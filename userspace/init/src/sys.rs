@@ -1,7 +1,7 @@
 //! Hilfsfunktionen von init auf Basis von `lsys` und der Standardbibliothek.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 pub fn log(msg: &str) {
     // Ins Kernel-Log schreiben, damit es in `dmesg` landet.
@@ -12,7 +12,7 @@ pub fn log(msg: &str) {
     }
     // Testabbild: zusätzlich auf die serielle Konsole
     if std::path::Path::new("/etc/lucent/debug").exists() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).custom_flags(0o4000 | 0o400).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {
             let _ = writeln!(f, "lucent-init: {msg}\r");
         }
     }
