@@ -22,8 +22,3 @@ jobs:
         run: cargo build --release --target x86_64-unknown-linux-musl -p lucent-net --manifest-path userspace/Cargo.toml
       - name: WLAN-Test (mac80211_hwsim + hostapd)
         run: sudo bash image/wlan-test.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: wlan-protokolle
-          path: out/wlan
