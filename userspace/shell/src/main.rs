@@ -70,6 +70,8 @@ fn preview(args: &[String]) {
             d.preview_query("12*(3+4)");
         }
         "menu" => d.preview_menu(),
+        "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
+        "ton" => d.preview_quick(desktop::QuickKind::Volume),
         "lock" => d.preview_lock(),
         "notify" => d.preview_notes(),
         "windows" => {
@@ -211,6 +213,9 @@ fn run() -> Result<(), String> {
             if names.iter().any(|n| n == "net") {
                 desk.refresh_status();
             }
+            if names.iter().any(|n| n == "wifi") {
+                desk.wifi_changed();
+            }
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
                 server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
@@ -328,6 +333,7 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
             }
             Action::KeyToClient(id, code, pressed) => server.key(id, code, pressed),
             Action::ModKey(code, pressed) => server.mod_key(code, pressed),
+            Action::NetCommand(cmd) => net_command(&cmd),
             Action::PointerToClient(id, x, y) => {
                 over_window = true;
                 server.motion(id, x, y)
@@ -469,6 +475,14 @@ fn notify_socket() -> i32 {
 /// Anfrage an lucent-init mit Antwort (Passwortprüfung). None, wenn init nicht antwortet.
 fn init_request(cmd: &str) -> Option<String> {
     lsys::request("/run/lucent/init.sock", cmd.as_bytes(), 3000).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+fn net_command(cmd: &str) {
+    if let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) {
+        let _ = lsys::setsockopt_int(fd, lsys::SOL_SOCKET, lsys::SO_PASSCRED, 1);
+        let _ = lsys::sendto_unix(fd, cmd.as_bytes(), "/run/lucent/net.sock");
+        lsys::close(fd);
+    }
 }
 
 fn init_command(cmd: &str) {

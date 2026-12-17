@@ -1588,6 +1588,10 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("netzwerk") {
         app.click(Hit::Nav(Page::Network));
+        // aus dem WLAN-Menü der Leiste: gleich nach dem Passwort fragen
+        if let Some(ssid) = args.get(2) {
+            app.wifi_action(Action::WifiConnect(ssid.clone(), true));
+        }
     }
     if args.get(1).map(String::as_str) == Some("apps") {
         app.click(Hit::Nav(Page::Apps));

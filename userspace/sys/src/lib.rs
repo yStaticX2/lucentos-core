@@ -7,6 +7,8 @@
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use core::arch::asm;
+pub mod mixer;
+
 use core::mem::{size_of, zeroed};
 
 #[cfg(not(target_arch = "aarch64"))]

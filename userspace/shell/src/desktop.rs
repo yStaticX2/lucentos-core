@@ -17,6 +17,10 @@ use lucent_ui::settings::Settings;
 use lucent_ui::theme::Palette;
 use lucent_ui::time::{DateTime, Zone};
 
+#[path = "quick.rs"]
+mod quick;
+pub use quick::QuickKind;
+
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +37,8 @@ pub enum Action {
     /// Umschalt/Strg/Alt/Super gedrückt oder losgelassen, ohne dass es an eine App geht
     /// (Suche, Menü, Sperre offen): nur den Zustand der Modifikatoren nachführen
     ModKey(u16, bool),
+    /// Befehl an lucent-net (scan, connect, disconnect)
+    NetCommand(String),
     /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
     PointerToClient(u32, f32, f32),
     ButtonToClient(u32, u16, bool),
@@ -127,6 +133,7 @@ enum Overlay {
     None,
     Search { query: String, sel: usize, hits: Vec<Hit>, all: bool },
     Menu { hover: Option<usize> },
+    Quick { kind: QuickKind, hover: Option<usize> },
 }
 
 pub struct Desktop {
@@ -164,6 +171,11 @@ pub struct Desktop {
     clock_text: String,
     /// Build-Nummer, zu der schon „Update verfügbar“ gemeldet wurde
     update_seen: String,
+    mixer: Option<lsys::mixer::Mixer>,
+    /// Lautstärke 0–100 und stumm
+    vol: (u8, bool),
+    vol_drag: bool,
+    vol_card: Option<String>,
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
@@ -233,6 +245,10 @@ impl Desktop {
             actions: Vec::new(),
             clock_text: String::new(),
             update_seen: String::new(),
+            mixer: None,
+            vol: (0, false),
+            vol_drag: false,
+            vol_card: None,
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
@@ -322,6 +338,11 @@ impl Desktop {
             }
             let b = self.bar_rect();
             self.add_damage(b.inset(-self.px(30.0)));
+        }
+        // Offenes WLAN-Menü: Suchergebnisse und Verbindungsstand laufend zeigen
+        if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Wifi, .. }) {
+            self.overlay_damage();
+            return 1;
         }
         60 - local.second as u64
     }
@@ -445,7 +466,8 @@ impl Desktop {
                 }
                 BarKind::Volume => {
                     let sz = self.px(17.0);
-                    self.icons.draw(cv, Icon::Volume, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
+                    let ic = if self.vol.1 || (self.mixer.is_some() && self.vol.0 == 0) { Icon::Mute } else { Icon::Volume };
+                    self.icons.draw(cv, ic, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Clock => {
                     if let Some(f) = self.fonts.bold() {
@@ -506,6 +528,7 @@ impl Desktop {
             Overlay::None => Rect::default(),
             Overlay::Search { .. } => self.search_rect(),
             Overlay::Menu { .. } => self.menu_rect(),
+            Overlay::Quick { .. } => self.quick_rect(),
         }
     }
 
@@ -732,6 +755,7 @@ impl Desktop {
             match self.overlay {
                 Overlay::Search { .. } => self.draw_search_content(cv, full, 1.0),
                 Overlay::Menu { .. } => self.draw_menu_content(cv, full, 1.0),
+                Overlay::Quick { .. } => self.draw_quick_content(cv, full),
                 Overlay::None => {}
             }
         } else {
@@ -743,6 +767,7 @@ impl Desktop {
                 match self.overlay {
                     Overlay::Search { .. } => self.draw_search_content(&mut c, local, 1.0),
                     Overlay::Menu { .. } => self.draw_menu_content(&mut c, local, 1.0),
+                    Overlay::Quick { .. } => self.draw_quick_content(&mut c, local),
                     Overlay::None => {}
                 }
             }
@@ -1362,6 +1387,16 @@ impl Desktop {
             self.bar_hover = hover;
             self.bar_changed();
         }
+        if self.vol_drag {
+            self.slide_to(x);
+        }
+        if let Overlay::Quick { kind, hover } = self.overlay {
+            let h = self.quick_hit(x, y);
+            if h != hover {
+                self.overlay = Overlay::Quick { kind, hover: h };
+                self.overlay_damage();
+            }
+        }
         if let Overlay::Menu { hover } = self.overlay {
             let h = self.menu_hit(x, y);
             if h != hover {
@@ -1405,6 +1440,10 @@ impl Desktop {
             }
         }
         let (x, y) = self.pointer;
+        if !pressed && self.vol_drag {
+            self.vol_drag = false;
+            return;
+        }
         if !pressed {
             if let Some(d) = self.drag.take() {
                 if let (Drag::Move { id, .. }, Some((t, r))) = (d, self.snap.take()) {
@@ -1433,6 +1472,20 @@ impl Desktop {
         }
         // Offenes Menü / Suche
         match self.overlay {
+            Overlay::Quick { kind, .. } => {
+                // Klick auf das eigene Leisten-Symbol schließt; auf das andere wechselt
+                let other = self.bar_items().into_iter().find(|it| it.rect.contains(x as i32, y as i32)).and_then(|it| match it.kind {
+                    BarKind::Wifi => Some(QuickKind::Wifi),
+                    BarKind::Volume => Some(QuickKind::Volume),
+                    _ => None,
+                });
+                match other {
+                    Some(k) if k != kind => self.open_quick(k, now),
+                    Some(_) => self.close_overlay(now),
+                    None => self.quick_click(x, y, now),
+                }
+                return;
+            }
             Overlay::Menu { .. } => {
                 if let Some(i) = self.menu_hit(x, y) {
                     if let Some(a) = self.menu_entries().swap_remove(i).action {
@@ -1473,7 +1526,8 @@ impl Desktop {
                     }
                 }
                 BarKind::Clock => self.open_search(now),
-                BarKind::Wifi => self.actions.push(Action::Launch("/bin/lucent-settings netzwerk".into())),
+                BarKind::Wifi => self.open_quick(QuickKind::Wifi, now),
+                BarKind::Volume => self.open_quick(QuickKind::Volume, now),
                 BarKind::Workspaces => {
                     let r = it.rect;
                     let i = (0..WORKSPACES).min_by_key(|&i| (self.ws_dot_x(r, i) - x as i32).abs()).unwrap_or(0);
@@ -1530,6 +1584,17 @@ impl Desktop {
             return;
         }
         let (x, y) = self.pointer;
+        // Mausrad über dem Lautsprecher in der Leiste oder dem Ton-Menü: Lautstärke
+        let over_vol = self.bar_items().iter().any(|it| it.kind == BarKind::Volume && it.rect.contains(x as i32, y as i32))
+            || (matches!(self.overlay, Overlay::Quick { kind: QuickKind::Volume, .. }) && self.quick_rect().contains(x as i32, y as i32));
+        if over_vol {
+            if dy != 0.0 {
+                self.refresh_volume();
+                let step = if dy > 0.0 { -5 } else { 5 };
+                self.set_volume(self.vol.0 as i32 + step);
+            }
+            return;
+        }
         if let Some(i) = self.window_at(x, y) {
             self.actions.push(Action::ScrollToClient(self.windows[i].id, dx, dy));
         }
@@ -1689,7 +1754,7 @@ impl Desktop {
                 }
                 true
             }
-            Overlay::Menu { .. } => {
+            Overlay::Menu { .. } | Overlay::Quick { .. } => {
                 if pressed && key == Key::Escape {
                     self.close_overlay(now);
                 }
