@@ -51,7 +51,12 @@ dnsmasq --interface=wlan0 --bind-interfaces --port=0 --dhcp-range=192.168.77.50,
 sleep 2
 
 in_ns() { ip netns exec sta env LUCENT_RUN=$T/run LUCENT_RESOLV=$T/run/resolv.conf LUCENT_WIFI_CONF=$T/wifi.conf LUCENT_NET_ONLY=wlan2 "$@"; }
-starte() { in_ns "$NET" >> $OUT/lucent-net.log 2>&1 & NPID=$!; }
+starte() {
+  ip netns exec sta env LUCENT_RUN=$T/run LUCENT_RESOLV=$T/run/resolv.conf LUCENT_WIFI_CONF=$T/wifi.conf LUCENT_NET_ONLY=wlan2 \
+    "$NET" >> $OUT/lucent-net.log 2>&1 &
+  NPID=$!
+}
+stoppe() { pkill -x lucent-net; sleep 1; pgrep -x lucent-net && fehler "lucent-net läuft noch"; }
 warte() { # warte BEDINGUNG SEKUNDEN
   for i in $(seq 1 "$2"); do eval "$1" && return 0; sleep 1; done; return 1; }
 
@@ -81,7 +86,8 @@ grep -q "$(printf LucentTest | xxd -p)" $T/wifi.conf || fehler "Netz nicht gespe
 grep -c . $T/wifi.conf
 
 echo "== Neustart: gespeichertes Netz automatisch"
-kill $NPID; sleep 1
+stoppe
+echo "-- Neustart --" >> $OUT/lucent-net.log
 in_ns ip addr flush dev wlan2
 rm -f $T/run/net $T/run/wifi
 starte
@@ -100,7 +106,7 @@ in_ns "$NET" wlan vergessen LucentTest
 sleep 1
 grep -q "$(printf LucentTest | xxd -p)" $T/wifi.conf && fehler "Vergessen geht nicht"
 
-kill $NPID 2>/dev/null
+stoppe
 echo "---- lucent-net ----"; cat $OUT/lucent-net.log
 echo "---- hostapd (WPA2) ----"; tail -25 $OUT/hostapd-wpa2.log
 echo "---- dnsmasq ----"; tail -8 $OUT/dnsmasq.log
