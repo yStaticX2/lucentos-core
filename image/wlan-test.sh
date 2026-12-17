@@ -83,6 +83,7 @@ grep -c . $T/wifi.conf
 echo "== Neustart: gespeichertes Netz automatisch"
 kill $NPID; sleep 1
 in_ns ip addr flush dev wlan2
+rm -f $T/run/net $T/run/wifi
 starte
 warte 'grep -q "^state=up" $T/run/net 2>/dev/null' 30 && echo "automatisch verbunden: ok" || fehler "nach Neustart nicht automatisch verbunden"
 in_ns ping -c 2 -W 2 192.168.77.1 > /dev/null || fehler "Ping nach Neustart"

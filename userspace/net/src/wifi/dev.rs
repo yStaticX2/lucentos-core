@@ -103,6 +103,14 @@ impl Wifi {
         };
         w.load();
         iface::set_up(&w.ifc.name);
+        // Eine noch bestehende Verbindung (z. B. vom vorigen Start des Dienstes) lösen:
+        // ohne Schlüssel und Handshake-Zustand wäre sie ohnehin nutzlos.
+        let mut m = Msg::genl(w.nl.family, nl::CMD_DISCONNECT, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, w.ifc.index as u32);
+        m.u16(nl::ATTR_REASON_CODE, 3);
+        if w.nl.request(&m).is_ok() {
+            log(&format!("{}: alte Verbindung getrennt", w.ifc.name));
+        }
         Ok(w)
     }
 
