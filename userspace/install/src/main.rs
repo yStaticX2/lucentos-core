@@ -21,6 +21,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MIB: u64 = 1 << 20;
+/// Standardpfad, den jede UEFI-Firmware ohne Starteintrag lädt
+const BOOT_NAME: &str = if cfg!(target_arch = "aarch64") { "BOOTAA64.EFI" } else { "BOOTX64.EFI" };
 const ESP_MIB: u64 = 512;
 const TEMPLATE: &str = "/usr/share/lucent/data.ext4.zst";
 const WORK: &str = "/run/lucent/install";
@@ -39,7 +41,7 @@ fn klog(msg: &str) {
         let _ = writeln!(f, "lucent-install: {msg}");
     }
     if Path::new("/etc/lucent/debug").exists() {
-        if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/ttyS0") {
+        if let Ok(mut f) = OpenOptions::new().write(true).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {
             let _ = writeln!(f, "lucent-install: {msg}\r");
         }
     }
@@ -254,7 +256,7 @@ fn find_kernel(target: &str) -> String {
     for p in esps {
         let _ = std::fs::create_dir_all(&src);
         if lsys::mount(&format!("/dev/{p}"), &src, "vfat", lsys::MS_RDONLY, "").is_ok() {
-            let k = format!("{src}/EFI/BOOT/BOOTX64.EFI");
+            let k = format!("{src}/EFI/BOOT/{BOOT_NAME}");
             if Path::new(&k).exists() {
                 return k;
             }
@@ -335,7 +337,7 @@ fn install(disk: &str, keep_data: bool, kernel: Option<String>) {
     step("System kopieren");
     let esp = format!("{WORK}/efi");
     mount(&esp_dev, &esp, "vfat", 0);
-    for (dir, name) in [("EFI/BOOT", "BOOTX64.EFI"), ("EFI/LucentOS", "lucent.efi")] {
+    for (dir, name) in [("EFI/BOOT", BOOT_NAME), ("EFI/LucentOS", "lucent.efi")] {
         let _ = std::fs::create_dir_all(format!("{esp}/{dir}"));
         if let Err(e) = std::fs::copy(&kernel, format!("{esp}/{dir}/{name}")) {
             die(&format!("Kernel kopieren: {e}"));
@@ -398,7 +400,7 @@ fn install(disk: &str, keep_data: bool, kernel: Option<String>) {
             println!("starteintrag=Boot{n:04X}");
             klog(&format!("Starteintrag Boot{n:04X}"));
         }
-        // Ohne Eintrag startet die Firmware trotzdem über \EFI\BOOT\BOOTX64.EFI
+        // Ohne Eintrag startet die Firmware trotzdem über dem Standardpfad \EFI\BOOT
         Err(e) => println!("hinweis=Starteintrag nicht gesetzt ({e}); die Platte startet trotzdem über den Standardpfad"),
     }
     lsys::sync();

@@ -166,7 +166,7 @@ impl Service {
 
         // Testläufe (Datei /etc/lucent/debug): Ausgaben direkt auf die serielle Konsole.
         let debug = std::path::Path::new("/etc/lucent/debug").exists();
-        let logpath = if debug { "/dev/ttyS0".to_string() } else { format!("/run/log/{}.log", self.spec.name) };
+        let logpath = if debug { (if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }).to_string() } else { format!("/run/log/{}.log", self.spec.name) };
         let log_file = if debug { std::fs::OpenOptions::new().write(true).open(&logpath).ok() } else { std::fs::File::create(&logpath).ok() };
         if log_file.is_some() && !debug {
             let _ = std::os::unix::fs::chown(&logpath, Some(user.uid), Some(user.gid));

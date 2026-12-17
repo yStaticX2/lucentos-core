@@ -1,14 +1,15 @@
 //! lsys – eigene Linux-Systemaufrufe für LucentOS Core.
 //!
 //! Bewusst ohne das `libc`-Crate: Die wenigen Aufrufe, die die Rust-Standardbibliothek nicht
-//! anbietet, gehen hier direkt per `syscall`-Instruktion an den Kernel. Nur x86_64.
+//! anbietet, gehen hier direkt an den Kernel (`syscall` auf x86_64, `svc #0` auf AArch64).
 
 #![allow(clippy::missing_safety_doc)]
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use core::arch::asm;
 use core::mem::{size_of, zeroed};
 
+#[cfg(not(target_arch = "aarch64"))]
 pub mod nr {
     pub const READ: usize = 0;
     pub const WRITE: usize = 1;
@@ -60,6 +61,58 @@ pub mod nr {
     pub const CHROOT: usize = 161;
     pub const GETEUID: usize = 107;
 }
+#[cfg(target_arch = "aarch64")]
+pub mod nr {
+    // asm-generic: OPEN, POLL, DUP2 und PAUSE gibt es nicht (siehe open/poll/dup2/pause)
+    pub const DUP3: usize = 24;
+    pub const FCNTL: usize = 25;
+    pub const INOTIFY_INIT1: usize = 26;
+    pub const INOTIFY_ADD_WATCH: usize = 27;
+    pub const IOCTL: usize = 29;
+    pub const UMOUNT2: usize = 39;
+    pub const MOUNT: usize = 40;
+    pub const FTRUNCATE: usize = 46;
+    pub const CHROOT: usize = 51;
+    pub const OPENAT: usize = 56;
+    pub const CLOSE: usize = 57;
+    pub const READ: usize = 63;
+    pub const WRITE: usize = 64;
+    pub const PPOLL: usize = 73;
+    pub const SIGNALFD4: usize = 74;
+    pub const SYNC: usize = 81;
+    pub const TIMERFD_CREATE: usize = 85;
+    pub const TIMERFD_SETTIME: usize = 86;
+    pub const UNSHARE: usize = 97;
+    pub const CLOCK_SETTIME: usize = 112;
+    pub const CLOCK_GETTIME: usize = 113;
+    pub const KILL: usize = 129;
+    pub const RT_SIGACTION: usize = 134;
+    pub const RT_SIGPROCMASK: usize = 135;
+    pub const REBOOT: usize = 142;
+    pub const SETGID: usize = 144;
+    pub const SETUID: usize = 146;
+    pub const SETSID: usize = 157;
+    pub const SETGROUPS: usize = 159;
+    pub const SETHOSTNAME: usize = 161;
+    pub const GETPID: usize = 172;
+    pub const GETUID: usize = 174;
+    pub const GETEUID: usize = 175;
+    pub const SOCKET: usize = 198;
+    pub const BIND: usize = 200;
+    pub const LISTEN: usize = 201;
+    pub const CONNECT: usize = 203;
+    pub const SENDTO: usize = 206;
+    pub const RECVFROM: usize = 207;
+    pub const SETSOCKOPT: usize = 208;
+    pub const SENDMSG: usize = 211;
+    pub const RECVMSG: usize = 212;
+    pub const MUNMAP: usize = 215;
+    pub const MMAP: usize = 222;
+    pub const ACCEPT4: usize = 242;
+    pub const WAIT4: usize = 260;
+    pub const GETRANDOM: usize = 278;
+    pub const MEMFD_CREATE: usize = 279;
+}
 
 pub type Result<T> = core::result::Result<T, Errno>;
 
@@ -102,8 +155,22 @@ pub unsafe fn syscall6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usiz
     ret(r)
 }
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[inline]
+pub unsafe fn syscall6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> Result<usize> {
+    let r: isize;
+    asm!(
+        "svc #0",
+        in("x8") n,
+        inlateout("x0") a as isize => r,
+        in("x1") b, in("x2") c, in("x3") d, in("x4") e, in("x5") f,
+        options(nostack)
+    );
+    ret(r)
+}
+
 /// Auf anderen Systemen (z. B. macOS für die Vorschau) gibt es keine Linux-Aufrufe.
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 pub unsafe fn syscall6(_n: usize, _a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize) -> Result<usize> {
     Err(Errno(38)) // ENOSYS
 }
@@ -140,7 +207,10 @@ pub const O_CLOEXEC: usize = 0o2000000;
 
 pub fn open(path: &str, flags: usize, mode: usize) -> Result<i32> {
     let p = CPath::new(path);
-    unsafe { syscall(nr::OPEN, p.ptr(), flags, mode).map(|f| f as i32) }
+    #[cfg(not(target_arch = "aarch64"))]
+    return unsafe { syscall(nr::OPEN, p.ptr(), flags, mode).map(|f| f as i32) };
+    #[cfg(target_arch = "aarch64")]
+    return unsafe { syscall6(nr::OPENAT, (-100isize) as usize /* AT_FDCWD */, p.ptr(), flags, mode, 0, 0).map(|f| f as i32) };
 }
 pub fn close(fd: i32) {
     unsafe {
@@ -154,7 +224,16 @@ pub fn write(fd: i32, buf: &[u8]) -> Result<usize> {
     unsafe { syscall(nr::WRITE, fd as usize, buf.as_ptr() as usize, buf.len()) }
 }
 pub fn dup2(old: i32, new: i32) -> Result<i32> {
-    unsafe { syscall(nr::DUP2, old as usize, new as usize, 0).map(|f| f as i32) }
+    #[cfg(not(target_arch = "aarch64"))]
+    return unsafe { syscall(nr::DUP2, old as usize, new as usize, 0).map(|f| f as i32) };
+    #[cfg(target_arch = "aarch64")]
+    {
+        // dup3 lehnt gleiche Nummern ab; dup2 prüft dann nur, ob old gültig ist.
+        if old == new {
+            return fcntl(old, 1 /* F_GETFD */, 0).map(|_| new);
+        }
+        unsafe { syscall(nr::DUP3, old as usize, new as usize, 0).map(|f| f as i32) }
+    }
 }
 pub unsafe fn ioctl(fd: i32, req: usize, arg: usize) -> Result<usize> {
     syscall(nr::IOCTL, fd as usize, req, arg)
@@ -248,7 +327,11 @@ pub fn kill(pid: i32, sig: i32) -> Result<usize> {
 }
 pub fn pause() {
     unsafe {
+        #[cfg(not(target_arch = "aarch64"))]
         let _ = syscall(nr::PAUSE, 0, 0, 0);
+        // ohne Deskriptoren und ohne Zeitlimit: schläft bis zum nächsten Signal
+        #[cfg(target_arch = "aarch64")]
+        let _ = syscall6(nr::PPOLL, 0, 0, 0, 0, 0, 0);
     }
 }
 pub const WNOHANG: usize = 1;
@@ -455,7 +538,14 @@ impl PollFd {
 }
 /// Gibt die Anzahl bereiter Dateideskriptoren zurück; `timeout_ms < 0` wartet unbegrenzt.
 pub fn poll(fds: &mut [PollFd], timeout_ms: i32) -> Result<usize> {
-    unsafe { syscall(nr::POLL, fds.as_mut_ptr() as usize, fds.len(), timeout_ms as isize as usize) }
+    #[cfg(not(target_arch = "aarch64"))]
+    return unsafe { syscall(nr::POLL, fds.as_mut_ptr() as usize, fds.len(), timeout_ms as isize as usize) };
+    #[cfg(target_arch = "aarch64")]
+    {
+        let ts: [i64; 2] = [(timeout_ms / 1000) as i64, (timeout_ms % 1000) as i64 * 1_000_000];
+        let tp = if timeout_ms < 0 { 0 } else { ts.as_ptr() as usize };
+        unsafe { syscall6(nr::PPOLL, fds.as_mut_ptr() as usize, fds.len(), tp, 0, 8, 0) }
+    }
 }
 
 // ---------------------------------------------------------------- Sockets

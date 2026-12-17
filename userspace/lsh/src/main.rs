@@ -181,7 +181,7 @@ fn run(mut words: Vec<String>) -> i32 {
             }
             Ok(())
         }
-        "uname" => writeln!(out, "LucentOS Core {} x86_64", read_trim("/proc/sys/kernel/osrelease")).map_err(|e| e.to_string()),
+        "uname" => writeln!(out, "LucentOS Core {} {}", read_trim("/proc/sys/kernel/osrelease"), std::env::consts::ARCH).map_err(|e| e.to_string()),
         "uptime" => writeln!(out, "läuft seit {}", uptime()).map_err(|e| e.to_string()),
         "free" => free(&mut out),
         "ps" => ps(&mut out),
@@ -448,7 +448,7 @@ fn fetch(out: &mut dyn Write) -> Result<(), String> {
     let user = std::env::var("USER").unwrap_or_else(|_| "lucent".into());
     let info = [
         format!("{C_BOLD}{user}{C_RESET}@{C_BOLD}lucentos{C_RESET}"),
-        format!("{C_ACCENT}System{C_RESET}    LucentOS Core x86_64"),
+        format!("{C_ACCENT}System{C_RESET}    LucentOS Core {}", std::env::consts::ARCH),
         format!("{C_ACCENT}Kernel{C_RESET}    Linux {}", read_trim("/proc/sys/kernel/osrelease")),
         format!("{C_ACCENT}Laufzeit{C_RESET}  {}", uptime()),
         format!("{C_ACCENT}Shell{C_RESET}     lsh · Terminal lucent-term"),

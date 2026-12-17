@@ -9,6 +9,9 @@
 #   3. Linux-Kernel mit eigener Konfiguration; das Root-Dateisystem steckt als Initramfs darin
 #   4. Datenträger-Image: GPT mit einer EFI-Partition, darin nur EFI/BOOT/BOOTX64.EFI
 #
+# ARM64 (Vorschau auf Apple-Silicon-Macs): LUCENT_ARCH=arm64, gebaut auf x86_64 mit
+# gcc-aarch64-linux-gnu; ergibt out/lucentos-core-arm64.img mit EFI/BOOT/BOOTAA64.EFI.
+#
 # Benötigt: rustup (Ziel x86_64-unknown-linux-musl), gcc, make, flex, bison, bc, libelf-dev,
 #           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio
 
@@ -24,7 +27,25 @@ log() { printf '\n==> %s\n' "$*"; }
 
 # ---------------------------------------------------------------- 1. Userspace
 log "Userspace bauen"
-TARGET=x86_64-unknown-linux-musl
+LARCH="${LUCENT_ARCH:-x86_64}"
+if [ "$LARCH" = arm64 ]; then
+  TARGET=aarch64-unknown-linux-musl
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
+  KMAKE=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+  KGCC=aarch64-linux-gnu-gcc
+  KDEFCONFIG=defconfig
+  KIMAGE=arch/arm64/boot/Image
+  EFINAME=BOOTAA64.EFI
+  IMGNAME=lucentos-core-arm64.img
+else
+  TARGET=x86_64-unknown-linux-musl
+  KMAKE=()
+  KGCC=gcc
+  KDEFCONFIG=x86_64_defconfig
+  KIMAGE=arch/x86/boot/bzImage
+  EFINAME=BOOTX64.EFI
+  IMGNAME=lucentos-core.img
+fi
 ( cd "$ROOT/userspace" && cargo build --release --target "$TARGET" )
 BIN="$ROOT/userspace/target/$TARGET/release"
 
@@ -78,6 +99,7 @@ cp /usr/share/zoneinfo/Europe/Berlin "$RFS/etc/localtime"
 # Grafik-Firmware nur für die Zielhardware (spart RAM, das Initramfs liegt im Speicher):
 # RDNA4 (RX 9070 XT) und die iGPU der Ryzen-9000-Prozessoren.
 FW="$WORK/linux-firmware"
+if [ "$LARCH" = x86_64 ]; then
 if [ ! -d "$FW/amdgpu" ]; then
   git clone -q --depth 1 --filter=blob:none --sparse \
     https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git "$FW"
@@ -112,6 +134,7 @@ done
 [ -e /lib/firmware/regulatory.db ] && cp -L /lib/firmware/regulatory.db "$RFS/lib/firmware/" || echo "WARNUNG: regulatory.db fehlt"
 ls "$RFS/lib/firmware" "$RFS/lib/firmware/mediatek" "$RFS/lib/firmware/rtw89" | tr '\n' ' '; echo
 du -sh "$RFS/lib/firmware" || true
+fi # x86_64
 
 # Initramfs-Liste (gen_init_cpio): so entstehen Gerätedateien und Besitzer ohne root-Rechte.
 LIST="$WORK/initramfs.list"
@@ -153,43 +176,50 @@ log "Kernel konfigurieren"
 cd "$KSRC"
 # ccache: Bereits übersetzte Kernel-Teile werden zwischen CI-Läufen wiederverwendet.
 # Feste Bau-Angaben, damit sich die Dateien nicht bei jedem Lauf unterscheiden.
-KCC="gcc"
-command -v ccache > /dev/null && KCC="ccache gcc"
+KCC="$KGCC"
+command -v ccache > /dev/null && KCC="ccache $KGCC"
 export KBUILD_BUILD_USER=lucent KBUILD_BUILD_HOST=lucentos
 export KBUILD_BUILD_TIMESTAMP="$(date -u +%Y-%m-%d)"
-make -s CC="$KCC" x86_64_defconfig
+make -s "${KMAKE[@]}" CC="$KCC" "$KDEFCONFIG"
 {
   cat "$ROOT/kernel/lucent.config"
+  [ "$LARCH" = arm64 ] && cat "$ROOT/kernel/lucent-arm64.config"
   echo "CONFIG_INITRAMFS_SOURCE=\"$LIST\""
   echo "CONFIG_INITRAMFS_ROOT_UID=0"
   echo "CONFIG_INITRAMFS_ROOT_GID=0"
 } > "$WORK/lucent-full.config"
-./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
-make -s CC="$KCC" olddefconfig
+env "${KMAKE[@]}" ./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
+make -s "${KMAKE[@]}" CC="$KCC" olddefconfig
 # Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
-for opt in CONFIG_CFG80211 CONFIG_MAC80211 CONFIG_IWLWIFI CONFIG_MT7921E CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
+REQ="CONFIG_CFG80211 CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME CONFIG_EXT4_FS CONFIG_VFAT_FS"
+if [ "$LARCH" = arm64 ]; then
+  REQ="$REQ CONFIG_SERIAL_AMBA_PL011_CONSOLE CONFIG_VIRTIO_INPUT CONFIG_VIRTIO_BLK CONFIG_VIRTIO_NET"
+else
+  REQ="$REQ CONFIG_MAC80211 CONFIG_IWLWIFI CONFIG_MT7921E CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS"
+fi
+for opt in $REQ; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
 done
 cp .config "$OUT/kernel.config"
 
 log "Kernel bauen ($JOBS Kerne)"
 command -v ccache > /dev/null && ccache -z > /dev/null
-make -s -j"$JOBS" CC="$KCC" bzImage
+make -s -j"$JOBS" "${KMAKE[@]}" CC="$KCC" "$(basename "$KIMAGE")"
 command -v ccache > /dev/null && ccache -s | grep -Ei "hits|misses|cache size" || true
-cp arch/x86/boot/bzImage "$OUT/BOOTX64.EFI"
-ls -lh "$OUT/BOOTX64.EFI"
+cp "$KIMAGE" "$OUT/$EFINAME"
+ls -lh "$OUT/$EFINAME"
 
 # ---------------------------------------------------------------- 4. Image
 log "Datenträger-Image erstellen"
-IMG="$OUT/lucentos-core.img"
-EFI_SIZE_MB=$(( $(stat -c %s "$OUT/BOOTX64.EFI") / 1048576 + 16 ))
+IMG="$OUT/$IMGNAME"
+EFI_SIZE_MB=$(( $(stat -c %s "$OUT/$EFINAME") / 1048576 + 16 ))
 ESP="$WORK/esp.img"
 rm -f "$ESP" "$IMG"
 truncate -s "${EFI_SIZE_MB}M" "$ESP"
 # FAT-Typ selbst wählen lassen: FAT32 braucht mindestens 65525 Cluster, sonst lehnt UEFI es ab.
 mkfs.vfat -n LUCENTOS "$ESP" > /dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT
-mcopy -i "$ESP" "$OUT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i "$ESP" "$OUT/$EFINAME" "::/EFI/BOOT/$EFINAME"
 # Datenpartition (ext4) für Benutzerdaten, Einstellungen und Passwort. Sie ist im Image
 # klein; lucent-init vergrößert sie beim ersten Start auf den ganzen freien Platz.
 DATA_SIZE_MB=64
