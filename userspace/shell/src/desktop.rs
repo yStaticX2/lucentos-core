@@ -173,12 +173,19 @@ fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Skalierung: Einstellung „display.scale“ (z. B. 1.5) oder automatisch nach der
+/// Bildschirmhöhe (1080p = 1,0; 1440p = 1,25; 4K = 2,0).
+pub fn scale_for(settings: &Settings, h: i32) -> f32 {
+    match settings.get("display.scale").trim().replace(',', ".").parse::<f32>() {
+        Ok(v) if v >= 1.0 => v.clamp(1.0, 3.0),
+        _ => (((h as f32 / 1080.0) * 4.0).round() / 4.0).clamp(1.0, 2.0),
+    }
+}
+
 impl Desktop {
     pub fn new(w: i32, h: i32, font_dir: &str) -> Desktop {
         let settings = Settings::load();
-        // Bedienelemente skalieren mit der Bildschirmhöhe (1080p = 1,0; 1440p = 1,25; 4K = 2,0).
-        let s = ((h as f32 / 1080.0) * 4.0).round() / 4.0;
-        let s = s.clamp(1.0, 2.0);
+        let s = scale_for(&settings, h);
         let mut d = Desktop {
             w,
             h,
@@ -250,6 +257,12 @@ impl Desktop {
         self.settings = Settings::load();
         self.pal = Palette::from_settings(&self.settings);
         self.layout = Layout::parse(self.settings.get("input.keyboard"));
+        self.s = scale_for(&self.settings, self.h);
+        self.damage_all();
+    }
+
+    pub fn set_scale(&mut self, s: f32) {
+        self.s = s;
         self.damage_all();
     }
 

@@ -29,6 +29,8 @@ const GLOBALS: &[(u32, &str, u32)] = &[
     (6, "xdg_wm_base", 5),
     (7, "wl_data_device_manager", 3),
     (8, "zxdg_decoration_manager_v1", 1),
+    (9, "wp_viewporter", 1),
+    (10, "wp_fractional_scale_manager_v1", 1),
 ];
 
 const SERVER_ID_START: u32 = 0xff00_0000;
@@ -151,6 +153,29 @@ struct Surf {
     children: Vec<u32>,
     configured: bool,
     window: Option<u32>,
+    /// Puffer-Skalierung (wl_surface.set_buffer_scale), 0 = 1
+    p_bscale: Option<i32>,
+    bscale: i32,
+    /// Viewport (wp_viewport): Quelle in Oberflächenkoordinaten, Ziel in logischer Größe
+    p_src: Option<Option<(f32, f32, f32, f32)>>,
+    p_dst: Option<Option<(i32, i32)>>,
+    src: Option<(f32, f32, f32, f32)>,
+    dst: Option<(i32, i32)>,
+}
+
+impl Surf {
+    /// Logische Größe (Oberflächenkoordinaten)
+    fn logical(&self) -> Option<(f32, f32)> {
+        let img = self.img.as_ref()?;
+        if let Some((w, h)) = self.dst {
+            return Some((w as f32, h as f32));
+        }
+        if let Some((_, _, w, h)) = self.src {
+            return Some((w, h));
+        }
+        let b = self.bscale.max(1) as f32;
+        Some((img.w as f32 / b, img.h as f32 / b))
+    }
 }
 
 enum Obj {
@@ -181,6 +206,10 @@ enum Obj {
     DataOffer { src: Option<(u32, u32)> },
     DecoManager,
     Deco { surface: u32 },
+    Viewporter,
+    Viewport { surface: u32 },
+    FracManager,
+    Frac,
 }
 
 fn kind(o: &Obj) -> &'static str {
@@ -212,6 +241,10 @@ fn kind(o: &Obj) -> &'static str {
         Obj::DataOffer { .. } => "data_offer",
         Obj::DecoManager => "deco_manager",
         Obj::Deco { .. } => "deco",
+        Obj::Viewporter => "viewporter",
+        Obj::Viewport { .. } => "viewport",
+        Obj::FracManager => "frac_manager",
+        Obj::Frac => "frac",
     }
 }
 
@@ -240,6 +273,10 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("data_offer", 2)
             | ("deco_manager", 0)
             | ("deco", 0)
+            | ("viewporter", 0)
+            | ("viewport", 0)
+            | ("frac_manager", 0)
+            | ("frac", 0)
     )
 }
 
@@ -302,6 +339,8 @@ pub struct Server {
     out_w: i32,
     out_h: i32,
     refresh_mhz: i32,
+    /// Bildschirmskalierung (physische Pixel je logischem Pixel)
+    scale: f32,
 }
 
 impl Server {
@@ -331,7 +370,48 @@ impl Server {
             out_w: w,
             out_h: h,
             refresh_mhz: refresh as i32 * 1000,
+            scale: 1.0,
         })
+    }
+
+    /// Physisch → logisch
+    fn lg(&self, v: i32) -> i32 {
+        (v as f32 / self.scale).round() as i32
+    }
+
+    /// Skalierung setzen und allen Apps mitteilen (Ausgabe, Bruchteil, neue Größen)
+    pub fn set_scale(&mut self, scale: f32, desk: &mut Desktop) {
+        let scale = scale.clamp(0.5, 4.0);
+        if (scale - self.scale).abs() < 0.001 {
+            return;
+        }
+        self.scale = scale;
+        let int = scale.ceil() as i32;
+        let frac = (scale * 120.0).round() as u32;
+        for c in &mut self.clients {
+            for (o, v) in c.ids(|o| matches!(o, Obj::Output)) {
+                if v >= 2 {
+                    c.conn.send(o, 3, Args::new().i(int));
+                    c.conn.send(o, 2, Args::new());
+                }
+            }
+            for (f, _) in c.ids(|o| matches!(o, Obj::Frac)) {
+                c.conn.send(f, 0, Args::new().u(frac));
+            }
+        }
+        let wins: Vec<u32> = self.windows.keys().copied().collect();
+        for w in wins {
+            if let Some(b) = desk.body_of(w) {
+                let (lw, lh) = (self.lg(b.w), self.lg(b.h));
+                let Some(&(cid, sid)) = self.windows.get(&w) else { continue };
+                let Some(ci) = self.ci(cid) else { continue };
+                if let Some(Surf { role: Role::Toplevel(t), .. }) = self.clients[ci].surf_mut(sid) {
+                    t.size = (lw.max(1), lh.max(1));
+                }
+                self.send_configure(w);
+            }
+        }
+        self.flush_all();
     }
 
     pub fn set_layout(&mut self, l: Layout) {
@@ -542,6 +622,43 @@ impl Server {
                 }
             }
             ("surface", 6) => self.commit(ci, m.obj, desk, now),
+            ("surface", 8) => {
+                let b = r.i();
+                if let Some(s) = c.surf_mut(m.obj) {
+                    s.p_bscale = Some(b.clamp(1, 8));
+                }
+            }
+
+            // ---------------------------------------------------------- Skalierung
+            ("viewporter", 1) => {
+                let id = r.u();
+                let surface = r.u();
+                c.objs.insert(id, Ent { o: Obj::Viewport { surface }, v: ver });
+            }
+            ("viewport", op @ (1 | 2)) => {
+                let Some(Ent { o: Obj::Viewport { surface }, .. }) = c.objs.get(&m.obj) else { return };
+                let sf = *surface;
+                if op == 1 {
+                    let (x, y, w, h) = (r.fixed() as f32, r.fixed() as f32, r.fixed() as f32, r.fixed() as f32);
+                    let v = if w < 0.0 { None } else { Some((x, y, w.max(1.0), h.max(1.0))) };
+                    if let Some(s) = c.surf_mut(sf) {
+                        s.p_src = Some(v);
+                    }
+                } else {
+                    let (w, h) = (r.i(), r.i());
+                    let v = if w <= 0 { None } else { Some((w, h.max(1))) };
+                    if let Some(s) = c.surf_mut(sf) {
+                        s.p_dst = Some(v);
+                    }
+                }
+            }
+            ("frac_manager", 1) => {
+                let id = r.u();
+                let _surface = r.u();
+                c.objs.insert(id, Ent { o: Obj::Frac, v: ver });
+                let frac = (self.scale * 120.0).round() as u32;
+                c.conn.send(id, 0, Args::new().u(frac));
+            }
 
             // ---------------------------------------------------------- wl_shm
             ("shm", 0) => {
@@ -865,6 +982,7 @@ impl Server {
 
     fn bind(&mut self, ci: usize, name: u32, v: u32, id: u32) {
         let (w, h, mhz) = (self.out_w, self.out_h, self.refresh_mhz);
+        let scale_int = self.scale.ceil() as i32;
         let c = &mut self.clients[ci];
         let o = match name {
             1 => Obj::Compositor,
@@ -885,7 +1003,7 @@ impl Server {
                 c.conn.send(id, 0, Args::new().i(0).i(0).i(0).i(0).i(0).s("LucentOS").s("Bildschirm").i(0));
                 c.conn.send(id, 1, Args::new().u(3).i(w).i(h).i(mhz));
                 if v >= 2 {
-                    c.conn.send(id, 3, Args::new().i(1));
+                    c.conn.send(id, 3, Args::new().i(scale_int));
                 }
                 if v >= 4 {
                     c.conn.send(id, 4, Args::new().s("LUCENT-1"));
@@ -899,6 +1017,8 @@ impl Server {
             6 => Obj::WmBase,
             7 => Obj::DataManager,
             8 => Obj::DecoManager,
+            9 => Obj::Viewporter,
+            10 => Obj::FracManager,
             _ => return,
         };
         c.objs.insert(id, Ent { o, v });
@@ -975,6 +1095,16 @@ impl Server {
                     }
                 }
             }
+            "viewport" => {
+                let c = &mut self.clients[ci];
+                if let Some(Ent { o: Obj::Viewport { surface }, .. }) = c.objs.get(&id) {
+                    let sf = *surface;
+                    if let Some(s) = c.surf_mut(sf) {
+                        s.p_src = Some(None);
+                        s.p_dst = Some(None);
+                    }
+                }
+            }
             "deco" => {
                 let c = &mut self.clients[ci];
                 if let Some(Ent { o: Obj::Deco { surface }, .. }) = c.objs.get(&id) {
@@ -1021,6 +1151,15 @@ impl Server {
         if let Some(g) = s.p_geo.take() {
             s.geo = Some(g);
         }
+        if let Some(b) = s.p_bscale.take() {
+            s.bscale = b;
+        }
+        if let Some(v) = s.p_src.take() {
+            s.src = v;
+        }
+        if let Some(v) = s.p_dst.take() {
+            s.dst = v;
+        }
         if let Some(buf_id) = pending {
             let img = if buf_id == 0 {
                 None
@@ -1058,13 +1197,14 @@ impl Server {
     fn initial_toplevel(&mut self, ci: usize, sid: u32, desk: &Desktop) {
         let serial = self.next_serial();
         let wa = desk.work_area();
+        let (bw, bh) = (self.lg(wa.w), self.lg(wa.h));
         let c = &mut self.clients[ci];
         let Some(s) = c.surf(sid) else { return };
         let Role::Toplevel(t) = &s.role else { return };
         let (tl, deco, mode, xdg) = (t.tl, t.deco, t.deco_mode, s.xdg.unwrap_or(0));
         let v = c.objs.get(&tl).map(|e| e.v).unwrap_or(1);
         if v >= 4 {
-            c.conn.send(tl, 2, Args::new().i(wa.w).i(wa.h));
+            c.conn.send(tl, 2, Args::new().i(bw).i(bh));
         }
         if v >= 5 {
             c.conn.send(tl, 3, Args::new().arr(&2u32.to_ne_bytes()));
@@ -1079,8 +1219,9 @@ impl Server {
     /// Popup positionieren (innerhalb des Bildschirms) und konfigurieren.
     fn configure_popup(&mut self, ci: usize, sid: u32, desk: &mut Desktop) {
         let serial = self.next_serial();
-        let (ow, oh) = (self.out_w, self.out_h);
-        let origin = {
+        let (ow, oh) = (self.lg(self.out_w), self.lg(self.out_h));
+        let scale = self.scale;
+        let origin_ph = {
             let c = &self.clients[ci];
             let parent = match c.surf(sid).map(|s| &s.role) {
                 Some(Role::Popup(p)) => p.parent,
@@ -1088,6 +1229,7 @@ impl Server {
             };
             c.surf(parent).and_then(|p| p.window).and_then(|w| desk.body_of(w)).map(|b| (b.x, b.y)).unwrap_or((0, 0))
         };
+        let origin = ((origin_ph.0 as f32 / scale).round() as i32, (origin_ph.1 as f32 / scale).round() as i32);
         let c = &mut self.clients[ci];
         let Some(s) = c.surf_mut(sid) else { return };
         let xdg = s.xdg.unwrap_or(0);
@@ -1121,14 +1263,15 @@ impl Server {
         c.conn.send(popup, 0, Args::new().i(rel.x).i(rel.y).i(rel.w).i(rel.h));
         c.conn.send(xdg, 0, Args::new().u(serial));
         if let Some(w) = window {
-            desk.move_popup(w, origin.0 + rel.x, origin.1 + rel.y);
+            desk.move_popup(w, origin_ph.0 + (rel.x as f32 * scale).round() as i32, origin_ph.1 + (rel.y as f32 * scale).round() as i32);
         }
     }
 
     /// Bild eines Fensters (samt Unterflächen) zusammensetzen und an den Desktop geben.
     fn update_window(&mut self, ci: usize, root: u32, desk: &mut Desktop, now: u64) {
         let cid = self.clients[ci].id;
-        let composed = compose(&self.clients[ci], root);
+        let composed = compose(&self.clients[ci], root, self.scale);
+        let scale = self.scale;
         let c = &mut self.clients[ci];
         let Some(s) = c.surf(root) else { return };
         let window = s.window;
@@ -1172,7 +1315,7 @@ impl Server {
                     (Some(w), _) => desk.set_content(w, img),
                     (None, Some(pw)) => {
                         let Some(b) = desk.body_of(pw) else { return };
-                        let r = Rect::new(b.x + rel.x, b.y + rel.y, img.w, img.h);
+                        let r = Rect::new(b.x + (rel.x as f32 * scale).round() as i32, b.y + (rel.y as f32 * scale).round() as i32, img.w, img.h);
                         let w = desk.add_popup(pw, r, now);
                         desk.set_content(w, img);
                         if let Some(s) = c.surf_mut(root) {
@@ -1246,6 +1389,7 @@ impl Server {
 
     /// Neue Größe an die App melden (xdg_toplevel.configure).
     pub fn configure(&mut self, win: u32, w: i32, h: i32, tile: Tile) {
+        let (w, h) = (self.lg(w), self.lg(h));
         let Some(&(cid, sid)) = self.windows.get(&win) else { return };
         let Some(ci) = self.ci(cid) else { return };
         if let Some(Surf { role: Role::Toplevel(t), .. }) = self.clients[ci].surf_mut(sid) {
@@ -1410,7 +1554,7 @@ impl Server {
         let &(cid, sid) = self.windows.get(&win)?;
         let ci = self.ci(cid)?;
         let g = self.clients[ci].surf(sid).and_then(|s| s.geo).unwrap_or_default();
-        Some((ci, sid, x + g.x as f32, y + g.y as f32))
+        Some((ci, sid, x / self.scale + g.x as f32, y / self.scale + g.y as f32))
     }
 
     fn pointer_enter(&mut self, target: Option<(usize, u32, f32, f32)>) {
@@ -1518,37 +1662,65 @@ fn copy_buffer(b: &Buf) -> Option<Image> {
     Some(im)
 }
 
-fn draw_children(c: &Client, sid: u32, cv: &mut lucent_ui::canvas::Canvas, ox: i32, oy: i32, depth: u32) {
+/// Bild einer Oberfläche (Viewport-Quelle beachtet) an logischer Stelle zeichnen
+fn draw_surface(s: &Surf, cv: &mut lucent_ui::canvas::Canvas, x: f32, y: f32, scale: f32) {
+    let (Some(img), Some((lw, lh))) = (&s.img, s.logical()) else { return };
+    let b = s.bscale.max(1) as f32;
+    let cropped;
+    let img = match s.src {
+        Some((sx, sy, sw, sh)) => {
+            let r = Rect::new((sx * b) as i32, (sy * b) as i32, (sw * b).round() as i32, (sh * b).round() as i32).intersect(&Rect::new(0, 0, img.w, img.h));
+            if r.w <= 0 || r.h <= 0 {
+                return;
+            }
+            let mut c = Image::new(r.w, r.h);
+            c.canvas().copy_image(img, -r.x, -r.y);
+            cropped = c;
+            &cropped
+        }
+        None => img,
+    };
+    let dst = Rect::new((x * scale).round() as i32, (y * scale).round() as i32, (lw * scale).round() as i32, (lh * scale).round() as i32);
+    if dst.w == img.w && dst.h == img.h {
+        cv.draw_image(img, dst.x, dst.y, 1.0);
+    } else {
+        cv.draw_image_scaled(img, dst, 1.0);
+    }
+}
+
+fn draw_children(c: &Client, sid: u32, cv: &mut lucent_ui::canvas::Canvas, ox: f32, oy: f32, scale: f32, depth: u32) {
     let Some(s) = c.surf(sid) else { return };
     if depth > 8 {
         return;
     }
     for &ch in &s.children {
         if let Some(cs) = c.surf(ch) {
-            let (x, y) = (ox + cs.sub_pos.0, oy + cs.sub_pos.1);
-            if let Some(img) = &cs.img {
-                cv.draw_image(img, x, y, 1.0);
-            }
-            draw_children(c, ch, cv, x, y, depth + 1);
+            let (x, y) = (ox + cs.sub_pos.0 as f32, oy + cs.sub_pos.1 as f32);
+            draw_surface(cs, cv, x, y, scale);
+            draw_children(c, ch, cv, x, y, scale, depth + 1);
         }
     }
 }
 
-/// Oberfläche samt Unterflächen zusammensetzen und auf die Fenstergeometrie zuschneiden.
-fn compose(c: &Client, root: u32) -> Option<Image> {
+/// Oberfläche samt Unterflächen in physischen Pixeln zusammensetzen und auf die
+/// Fenstergeometrie (logisch) zuschneiden.
+fn compose(c: &Client, root: u32, scale: f32) -> Option<Image> {
     let s = c.surf(root)?;
     let base = s.img.as_ref()?;
-    let full = Rect::new(0, 0, base.w, base.h);
+    let (lw, lh) = s.logical()?;
+    let full = Rect::new(0, 0, lw.round() as i32, lh.round() as i32);
     let geo = s.geo.map(|g| g.intersect(&full)).filter(|g| g.w > 0 && g.h > 0).unwrap_or(full);
     let has_children = s.children.iter().any(|&ch| c.surf(ch).map(|x| x.img.is_some()).unwrap_or(false));
-    if !has_children && geo == full {
+    let (pw, ph) = ((geo.w as f32 * scale).round() as i32, (geo.h as f32 * scale).round() as i32);
+    if !has_children && geo == full && s.src.is_none() && base.w == pw && base.h == ph {
         return Some(base.clone());
     }
-    let mut out = Image::new(geo.w, geo.h);
+    let mut out = Image::new(pw.max(1), ph.max(1));
     {
         let mut cv = out.canvas();
-        cv.copy_image(base, -geo.x, -geo.y);
-        draw_children(c, root, &mut cv, -geo.x, -geo.y, 0);
+        let (ox, oy) = (-geo.x as f32, -geo.y as f32);
+        draw_surface(s, &mut cv, ox, oy, scale);
+        draw_children(c, root, &mut cv, ox, oy, scale, 0);
     }
     Some(out)
 }

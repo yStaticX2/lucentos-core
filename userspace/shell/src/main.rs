@@ -150,6 +150,8 @@ fn run() -> Result<(), String> {
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
+    let s = desk.s;
+    server.set_scale(s, &mut desk);
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
@@ -212,6 +214,8 @@ fn run() -> Result<(), String> {
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
                 server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
+                let s = desk.s;
+                server.set_scale(s, &mut desk);
                 input.natural_scroll = desk.settings.bool("input.natural_scroll");
                 input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
             }
@@ -355,6 +359,8 @@ fn headless(args: &[String]) -> Result<(), String> {
     desk.use_software_cursor(drm::cursor_image());
     let mut server = wl::Server::new(w, h, 60)?;
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
+    let s = desk.s;
+    server.set_scale(s, &mut desk);
     eprintln!("lucent-shell: kopflos {w}x{h}, Wayland-Socket bereit");
     let mut frame = Image::new(w, h);
     let mut stdin_buf = String::new();
@@ -400,6 +406,12 @@ fn headless(args: &[String]) -> Result<(), String> {
                         let path = format!("{outdir}/{}.png", p.get(1).unwrap_or(&"shot"));
                         let _ = std::fs::write(&path, lucent_ui::png::encode(&frame));
                         eprintln!("lucent-shell: {path} geschrieben ({} Fenster)", desk.windows.iter().filter(|w| !w.closing).count());
+                    }
+                    Some("scale") => {
+                        if let Some(v) = p.get(1).and_then(|v| v.parse::<f32>().ok()) {
+                            desk.set_scale(v);
+                            server.set_scale(v, &mut desk);
+                        }
                     }
                     Some("move") => {
                         moved = true;

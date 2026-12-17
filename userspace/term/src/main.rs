@@ -127,6 +127,17 @@ struct App {
 }
 
 impl App {
+    /// Schrift und Abstände für eine neue Bildschirmskalierung berechnen
+    fn set_scale(&mut self, scale: f32) {
+        self.size = 14.0 * scale;
+        self.pad = 10.0 * scale;
+        if let Some(f) = &self.font {
+            self.cw = f.advance(f.glyph_index('M'), self.size).max(1.0);
+            self.ch = (f.line_height(self.size) * 1.12).ceil();
+        }
+        self.term.dirty = true;
+    }
+
     fn grid_for(&self, w: i32, h: i32) -> (usize, usize) {
         let cols = ((w as f32 - 2.0 * self.pad) / self.cw).floor().max(2.0) as usize;
         let rows = ((h as f32 - 2.0 * self.pad) / self.ch).floor().max(2.0) as usize;
@@ -274,7 +285,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let scale: f32 = std::env::var("LUCENT_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let scale = 1.0f32;
     let settings = Settings::load();
     let fonts = Fonts::load(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"));
     let font = fonts.mono.or(fonts.regular);
@@ -288,7 +299,7 @@ fn run() -> Result<(), String> {
     let w = (cols as f32 * cw + 2.0 * pad).ceil() as i32;
     let h = (rows as f32 * ch + 2.0 * pad).ceil() as i32;
 
-    let mut win = Window::open("Terminal", "terminal", w, h)?;
+    let mut win = Window::open_with("Terminal", "terminal", w, h, true)?;
     let pty = Pty::spawn(cols, rows)?;
     let mut app = App {
         term: Term::new(cols, rows),
@@ -370,6 +381,7 @@ fn run() -> Result<(), String> {
                     app.view_offset = (app.view_offset as i64 - lines).clamp(0, sb) as usize;
                     app.term.dirty = true;
                 }
+                Event::Scale(s) => app.set_scale(s),
                 Event::Frame => {}
                 _ => {}
             }

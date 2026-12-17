@@ -24,6 +24,8 @@ pub enum Event {
     Frame,
     PointerLeave,
     Focus(bool),
+    /// Neue Bildschirmskalierung (Breite/Höhe bleiben physische Pixel)
+    Scale(f32),
 }
 
 struct Buf {
@@ -59,6 +61,14 @@ pub struct Window {
     frame_cb: Option<u32>,
     pub configured: bool,
     events: Vec<Event>,
+    /// Physische Pixel je logischem Pixel (vom Compositor, wp_fractional_scale)
+    pub scale: f32,
+    /// Logische Größe (wie der Compositor sie sieht)
+    lw: i32,
+    lh: i32,
+    viewport: u32,
+    frac: u32,
+    dest_set: (i32, i32),
 }
 
 fn socket_path() -> String {
@@ -72,7 +82,15 @@ fn socket_path() -> String {
 }
 
 impl Window {
+    /// Fenster öffnen; die App zeichnet in logischen Pixeln (bei Skalierung vergrößert
+    /// der Compositor das Bild).
     pub fn open(title: &str, app_id: &str, w: i32, h: i32) -> Result<Window, String> {
+        Window::open_with(title, app_id, w, h, false)
+    }
+
+    /// Wie `open`, aber mit `hidpi` zeichnet die App in physischen Pixeln (scharf) und
+    /// bekommt `Event::Scale`; `width`/`height` sind dann physisch, `w`/`h` logisch.
+    pub fn open_with(title: &str, app_id: &str, w: i32, h: i32, hidpi: bool) -> Result<Window, String> {
         let fd = lsys::socket(lsys::AF_UNIX, lsys::SOCK_STREAM | lsys::SOCK_CLOEXEC, 0).map_err(|e| e.to_string())?;
         let path = socket_path();
         lsys::connect_unix(fd, &path).map_err(|e| format!("{path}: {e}"))?;
@@ -103,6 +121,12 @@ impl Window {
             frame_cb: None,
             configured: false,
             events: Vec::new(),
+            scale: 1.0,
+            lw: w,
+            lh: h,
+            viewport: 0,
+            frac: 0,
+            dest_set: (0, 0),
         };
 
         // Registry abfragen und mit einem Sync auf die vollständige Liste warten.
@@ -155,6 +179,17 @@ impl Window {
             let deco = win.new_id();
             win.conn.send(deco_mgr, 1, Args::new().u(deco).u(win.toplevel));
             win.conn.send(deco, 1, Args::new().u(2));
+        }
+        // Scharfe Darstellung bei Skalierung: in physischen Pixeln zeichnen, Viewport auf
+        // die logische Größe setzen
+        let has = |n: &str| globals.iter().any(|g| g.1 == n);
+        if !hidpi || !has("wp_viewporter") || !has("wp_fractional_scale_manager_v1") {
+            // ohne HiDPI nichts binden
+        } else if let (Ok(vp), Ok(fm)) = (bind(&mut win, "wp_viewporter", 1), bind(&mut win, "wp_fractional_scale_manager_v1", 1)) {
+            win.viewport = win.new_id();
+            win.conn.send(vp, 1, Args::new().u(win.viewport).u(win.surface));
+            win.frac = win.new_id();
+            win.conn.send(fm, 1, Args::new().u(win.frac).u(win.surface));
         }
         if win.seat != 0 {
             win.pointer = win.new_id();
@@ -238,12 +273,25 @@ impl Window {
             self.pending_serial = Some(serial);
             let (w, h) = self.pending_size;
             if w > 0 && h > 0 {
-                self.width = w;
-                self.height = h;
+                self.lw = w;
+                self.lh = h;
             }
+            self.width = (self.lw as f32 * self.scale).round() as i32;
+            self.height = (self.lh as f32 * self.scale).round() as i32;
             self.configured = true;
             self.events.push(Event::Configure { w: self.width, h: self.height, active: self.pending_active });
             self.events.push(Event::Focus(self.pending_active));
+        } else if self.frac != 0 && m.obj == self.frac && m.op == 0 {
+            let s = r.u() as f32 / 120.0;
+            if (s - self.scale).abs() > 0.001 && s > 0.0 {
+                self.scale = s;
+                self.width = (self.lw as f32 * s).round() as i32;
+                self.height = (self.lh as f32 * s).round() as i32;
+                self.events.push(Event::Scale(s));
+                if self.configured {
+                    self.events.push(Event::Configure { w: self.width, h: self.height, active: self.pending_active });
+                }
+            }
         } else if Some(m.obj) == self.frame_cb && m.op == callback::EV_DONE {
             self.frame_cb = None;
             self.events.push(Event::Frame);
@@ -271,15 +319,15 @@ impl Window {
                 pointer::EV_ENTER => {
                     let _ = r.u();
                     let _ = r.u();
-                    let x = r.fixed() as f32;
-                    let y = r.fixed() as f32;
+                    let x = r.fixed() as f32 * self.scale;
+                    let y = r.fixed() as f32 * self.scale;
                     self.events.push(Event::Motion(x, y));
                 }
                 pointer::EV_LEAVE => self.events.push(Event::PointerLeave),
                 pointer::EV_MOTION => {
                     let _ = r.u();
-                    let x = r.fixed() as f32;
-                    let y = r.fixed() as f32;
+                    let x = r.fixed() as f32 * self.scale;
+                    let y = r.fixed() as f32 * self.scale;
                     self.events.push(Event::Motion(x, y));
                 }
                 pointer::EV_BUTTON => {
@@ -385,6 +433,13 @@ impl Window {
         f(px, w, h);
         let id = self.bufs[idx].id;
         self.bufs[idx].busy = true;
+        if self.viewport != 0 {
+            let dest = if (self.scale - 1.0).abs() < 0.001 { (-1, -1) } else { (self.lw.max(1), self.lh.max(1)) };
+            if dest != self.dest_set {
+                self.conn.send(self.viewport, 2, Args::new().i(dest.0).i(dest.1));
+                self.dest_set = dest;
+            }
+        }
         self.conn.send(self.surface, surface::REQ_ATTACH, Args::new().u(id).i(0).i(0));
         self.conn.send(self.surface, surface::REQ_DAMAGE_BUFFER, Args::new().i(0).i(0).i(w).i(h));
         let cb = self.new_id();

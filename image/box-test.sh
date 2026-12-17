@@ -77,6 +77,12 @@ FF=$!
 sleep 30
 cmd shot box-firefox
 sleep 2
+# Bildschirmskalierung live auf 150 % (Firefox: wp_fractional_scale)
+cmd scale 1.5
+sleep 4
+cmd shot box-firefox-150
+cmd scale 1
+sleep 2
 # Startmenü-Suche: Super, dann „fire“
 cmd key 125
 sleep 1

@@ -80,6 +80,47 @@ lebt || ok=1
 cmd quit
 sleep 1
 kill $SPID 2>/dev/null
+exec 3>&-
+
+# ---- Skalierung: 2560x1600 (automatisch 150 %), danach live auf 200 %
+echo "== Skalierung"
+rm -f "$FIFO"; mkfifo "$FIFO"
+"$SHELL_BIN" --headless 2560x1600 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell-hidpi.log" 2>&1 &
+SPID=$!
+exec 3> "$FIFO"
+sleep 1
+TERM_BIN="$(dirname "$SHELL_BIN")/lucent-term"
+LUCENT_FONTS="$ROOT/work/fonts" "$TERM_BIN" > "$OUT/term.log" 2>&1 &
+LT=$!
+sleep 2
+tippe 18 46 35 24 57 35 30 38 38 24 28
+sleep 1
+cmd shot skala-150-terminal
+kill $LT 2>/dev/null
+foot > "$OUT/foot-hidpi.log" 2>&1 &
+FOOT=$!
+sleep 3
+tippe 18 46 35 24 57 35 30 38 38 24 28
+sleep 1
+cmd shot skala-150-foot
+kill $FOOT 2>/dev/null
+sleep 1
+WAYLAND_DEBUG=1 gtk4-widget-factory > "$OUT/gtk-hidpi.log" 2>&1 &
+WF=$!
+sleep 10
+cmd shot skala-150-gtk
+cmd scale 2
+sleep 3
+cmd shot skala-200-gtk
+kill $WF 2>/dev/null
+sleep 1
+lebt || ok=1
+cmd quit
+sleep 1
+kill $SPID 2>/dev/null
+echo "---- Skalierung: Protokoll ----"
+grep -o -E 'wp_fractional_scale_v1@[0-9]+\.preferred_scale\([0-9]+\)|wl_surface@[0-9]+\.set_buffer_scale\([0-9]+\)|wp_viewport@[0-9]+\.set_destination\([-0-9, ]+\)|wl_output@[0-9]+\.scale\([0-9]+\)' "$OUT/gtk-hidpi.log" | sort | uniq -c | head -20
+cat "$OUT/shell-hidpi.log" "$OUT/term.log"
 echo "---- Compositor ----"
 cat "$OUT/shell.log"
 for f in foot gtk4-demo gtk4-widget-factory; do

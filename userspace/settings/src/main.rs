@@ -81,6 +81,10 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 ],
             },
             Group {
+                title: "Bildschirm",
+                rows: vec![row("Skalierung", Seg("display.scale", &[("auto", "Auto"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %"), ("2", "200 %")]))],
+            },
+            Group {
                 title: "Farben",
                 rows: vec![
                     row("Erscheinungsbild", Seg("appearance.scheme", &[("dark", "Dunkel"), ("light", "Hell")])),
