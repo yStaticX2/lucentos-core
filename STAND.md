@@ -74,8 +74,9 @@
 1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
    Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
 2. WLAN: versteckte Netze, WPA3 mit H2E (für 6 GHz), WPA2 mit PMF-Pflicht; Test auf echter Hardware
-3. Update-Schlüssel als GitHub-Geheimnis hinterlegen (UPDATE_SIGNING_KEY), dann Updates aus
-   der Vorabversion „test“ direkt per Adresse
+3. Updates direkt aus der Vorabversion „test“ anbieten (Adresse in den Einstellungen
+   vorbelegen, Versionsvergleich). Update-Schlüssel ist seit 17.12.2026 als GitHub-Geheimnis
+   UPDATE_SIGNING_KEY hinterlegt (Kopie beim Nutzer in ~/.lucentos/update-key.pem)
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
    - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,
      pacman-key einrichten, yay aus dem AUR bauen
