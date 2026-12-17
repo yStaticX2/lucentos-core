@@ -123,7 +123,7 @@ pub fn offer() -> Result<Offer, String> {
     }
     let assets = parse_assets(&get_text(&src)?);
     let find = |n: &str| assets.iter().find(|a| a.0 == n).map(|a| a.1.clone()).ok_or_else(|| format!("„{n}“ fehlt in der Vorabversion"));
-    let (txt, efi, sig) = (find("lucentos-update.txt")?, find(crate::update::FILE)?, find(&format!("{}.sig", crate::update::FILE))?);
+    let (txt, efi, sig) = (find(crate::update::INFO)?, find(crate::update::FILE)?, find(&format!("{}.sig", crate::update::FILE))?);
     let tmp = format!("{}/update-info", crate::WORK);
     let _ = std::fs::create_dir_all(crate::WORK);
     get_asset(&txt, &tmp)?;

@@ -1,9 +1,11 @@
 name: ARM64 bauen
 
 # ARM64-Fassung (Vorschau auf Apple-Silicon-Macs): auf x86 übersetzt, in QEMU emuliert getestet.
-# Vorerst nur von Hand starten (Mac-Vorschau zurückgestellt).
+# Läuft jede Nacht (spart Actions-Minuten gegenüber jedem Push) und von Hand.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "30 2 * * *"
 
 permissions:
   contents: write
@@ -36,6 +38,16 @@ jobs:
           key: kernel-ccache-arm64-${{ github.run_id }}
           restore-keys: kernel-ccache-arm64-
 
+      - name: Update-Schlüssel
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          K="$RUNNER_TEMP/update.pem"
+          if [ -n "$KEY" ]; then printf '%s\n' "$KEY" > "$K"; echo "UPDATE_KEY_REAL=1" >> "$GITHUB_ENV"
+          else openssl ecparam -name prime256v1 -genkey -noout -out "$K"; echo "UPDATE_KEY_REAL=0" >> "$GITHUB_ENV"; fi
+          echo "UPDATE_KEY_FILE=$K" >> "$GITHUB_ENV"
+          echo "LUCENT_UPDATE_PUBKEY=$(openssl ec -in "$K" -pubout -outform DER 2>/dev/null | tail -c 65 | xxd -p | tr -d '\n')" >> "$GITHUB_ENV"
+
       - name: Image bauen
         env:
           CCACHE_DIR: ${{ github.workspace }}/work/ccache
@@ -63,6 +75,13 @@ jobs:
           xz -T0 -9 -k -c out/lucentos-core-arm64.img > out/lucentos-core-arm64.img.xz
           gh release view test > /dev/null 2>&1 || gh release create test --prerelease --title "Testversion" --notes "Automatisch aus main gebaut"
           gh release upload test out/lucentos-core-arm64.img.xz --clobber
+          # Online-Update für die Mac-App (eigene Dateien, das x86-System lädt sie nicht)
+          if [ "$UPDATE_KEY_REAL" = 1 ]; then
+            cp out/BOOTAA64.EFI out/lucentos-update-arm64.efi
+            openssl dgst -sha256 -sign "$UPDATE_KEY_FILE" -out out/lucentos-update-arm64.efi.sig out/lucentos-update-arm64.efi
+            { cat out/build-info; echo "sha256=$(sha256sum out/lucentos-update-arm64.efi | cut -d' ' -f1)"; } > out/lucentos-update-arm64.txt
+            gh release upload test out/lucentos-update-arm64.efi out/lucentos-update-arm64.efi.sig out/lucentos-update-arm64.txt --clobber
+          fi
 
       - name: Bildschirmfotos
         if: always() && github.ref == 'refs/heads/main'

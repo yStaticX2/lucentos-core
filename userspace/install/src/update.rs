@@ -15,7 +15,9 @@ use std::path::Path;
 
 const KEY: &str = "/etc/lucent/update-key";
 const UPDATE_DESC: &str = "LucentOS (Update)";
-pub const FILE: &str = "lucentos-update.efi";
+/// Update-Dateien je Architektur (die ARM64-Fassung für den Mac hat ihre eigenen)
+pub const FILE: &str = if cfg!(target_arch = "aarch64") { "lucentos-update-arm64.efi" } else { "lucentos-update.efi" };
+pub const INFO: &str = if cfg!(target_arch = "aarch64") { "lucentos-update-arm64.txt" } else { "lucentos-update.txt" };
 
 fn cmdline() -> String {
     read_trim("/proc/cmdline")
