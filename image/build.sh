@@ -210,6 +210,7 @@ fi
 for opt in $REQ; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
 done
+grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' .config && echo "WARNUNG: fbcon ist trotzdem an (von einer anderen Option gewählt)"
 cp .config "$OUT/kernel.config"
 
 log "Kernel bauen ($JOBS Kerne)"
