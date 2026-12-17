@@ -12,6 +12,7 @@ use lucent_ui::theme::Palette;
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_wayland::client::{Event, Window};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::IntoRawFd;
 use std::process::{Child, Command, Stdio};
 
@@ -1192,12 +1193,16 @@ impl App {
             }
         }
         wipe(&mut self.fields[6]);
+        #[allow(unused_mut)]
         let mut fds = [-1, -1];
-        if let Some(o) = child.stdout.take() {
-            fds[0] = o.into_raw_fd();
-        }
-        if let Some(e) = child.stderr.take() {
-            fds[1] = e.into_raw_fd();
+        #[cfg(unix)]
+        {
+            if let Some(o) = child.stdout.take() {
+                fds[0] = o.into_raw_fd();
+            }
+            if let Some(e) = child.stderr.take() {
+                fds[1] = e.into_raw_fd();
+            }
         }
         for fd in fds {
             if fd >= 0 {
@@ -1448,6 +1453,59 @@ fn run() -> Result<(), String> {
             app.dirty = false;
             let _ = vw;
             win.draw(|px, w, h| app.draw(px, w, h));
+        }
+    }
+}
+
+/// Schnittstelle für die Browser-Vorschau (lucent-web): dieselbe App, ohne Wayland
+#[cfg(target_arch = "wasm32")]
+pub mod web {
+    use super::*;
+
+    pub struct SettingsApp(App);
+
+    pub const SIZE: (i32, i32) = (W, H);
+
+    impl SettingsApp {
+        pub fn new() -> SettingsApp {
+            SettingsApp(App::new("/usr/share/fonts/lucent"))
+        }
+        pub fn set_scale(&mut self, k: f32) {
+            self.0.k = k;
+            self.0.dirty = true;
+        }
+        pub fn settings(&self) -> &Settings {
+            &self.0.settings
+        }
+        pub fn take_dirty(&mut self) -> bool {
+            std::mem::take(&mut self.0.dirty)
+        }
+        pub fn draw(&mut self, px: &mut [u32], w: i32, h: i32) {
+            self.0.draw(px, w, h);
+        }
+        pub fn motion(&mut self, x: f32, y: f32) {
+            self.0.motion(x, y);
+        }
+        pub fn button(&mut self, pressed: bool) {
+            if pressed {
+                if let Some(h) = self.0.hit_at(self.0.pointer.0, self.0.pointer.1) {
+                    self.0.click(h);
+                }
+            } else {
+                self.0.drag = None;
+            }
+        }
+        pub fn scroll(&mut self, dy: f32, view_h: f32) {
+            self.0.scroll_by(dy, view_h);
+        }
+        pub fn key(&mut self, code: u16, pressed: bool) {
+            self.0.key(code, pressed);
+        }
+        pub fn leave(&mut self) {
+            self.0.drag = None;
+            if self.0.hover.take().is_some() {
+                self.0.dirty = true;
+            }
         }
     }
 }

@@ -133,6 +133,7 @@ impl core::fmt::Display for Errno {
 }
 
 #[inline]
+#[allow(dead_code)]
 fn ret(r: isize) -> Result<usize> {
     if (-4095..0).contains(&r) {
         Err(Errno(-r as i32))

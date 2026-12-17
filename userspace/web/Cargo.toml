@@ -1,0 +1,14 @@
+[package]
+name = "lucent-web"
+version.workspace = true
+edition.workspace = true
+description = "Browser-Vorschau: der echte Desktop von lucent-shell und die Einstellungen als WebAssembly"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }
+lucent-wayland = { path = "../wayland" }

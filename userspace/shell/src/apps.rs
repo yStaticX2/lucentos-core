@@ -156,6 +156,7 @@ pub fn launch(exec: &str) {
     let mut c = std::process::Command::new(cmd);
     c.args(parts).stdin(std::process::Stdio::null());
     // Die Shell ignoriert SIGCHLD; Apps sollen wieder normal auf ihre Kinder warten können.
+    #[cfg(unix)]
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut c, || {
             lsys::default_signal(lsys::SIGCHLD);

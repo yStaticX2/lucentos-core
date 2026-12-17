@@ -1,5 +1,8 @@
 //! Ortszeit ohne libc: liest /etc/localtime (TZif) selbst und rechnet Kalenderdaten aus.
 
+/// Versatz, wenn /etc/localtime fehlt (Browser-Vorschau: vom Browser gemeldet)
+pub static FALLBACK_OFFSET: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 pub struct Zone {
     /// (ab Unix-Zeit, Versatz in Sekunden)
     transitions: Vec<(i64, i32)>,
@@ -8,7 +11,10 @@ pub struct Zone {
 
 impl Zone {
     pub fn load() -> Zone {
-        std::fs::read("/etc/localtime").ok().and_then(|d| Zone::parse(&d)).unwrap_or(Zone { transitions: Vec::new(), default_offset: 0 })
+        std::fs::read("/etc/localtime")
+            .ok()
+            .and_then(|d| Zone::parse(&d))
+            .unwrap_or(Zone { transitions: Vec::new(), default_offset: FALLBACK_OFFSET.load(std::sync::atomic::Ordering::Relaxed) })
     }
 
     pub fn parse(d: &[u8]) -> Option<Zone> {

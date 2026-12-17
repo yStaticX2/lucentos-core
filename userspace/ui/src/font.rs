@@ -51,8 +51,22 @@ fn u32_at(d: &[u8], o: usize) -> u32 {
     d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0)
 }
 
+/// Schriften ohne Dateisystem (Browser-Vorschau): Dateiname → Inhalt
+static EMBEDDED: std::sync::Mutex<Vec<(String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Schrift unter ihrem Dateinamen bereitstellen; `Font::load` nimmt sie dann statt der Datei.
+pub fn register(name: &str, data: Vec<u8>) {
+    if let Ok(mut e) = EMBEDDED.lock() {
+        e.push((name.to_string(), data));
+    }
+}
+
 impl Font {
     pub fn load(path: &str) -> Option<Font> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if let Some(d) = EMBEDDED.lock().ok().and_then(|e| e.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())) {
+            return Font::from_bytes(d);
+        }
         Font::from_bytes(std::fs::read(path).ok()?)
     }
 

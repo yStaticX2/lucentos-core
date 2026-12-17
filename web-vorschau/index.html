@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LucentOS Core – Vorschau</title>
+<meta name="claude:search" content="Interaktive Browser-Vorschau des Desktops von LucentOS Core, einem eigenen Betriebssystem auf dem Linux-Kernel. Man klickt durch Leiste, Startmenü, Suche, Fenster, Sperrbildschirm und die Einstellungen; es läuft derselbe Code wie im System, als WebAssembly. Dunkler Glas-Desktop ähnlich einem Linux-Tiling-Desktop.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0b0b0f;color:#e8e8ee;font:15px/1.45 -apple-system,"Inter",system-ui,sans-serif;overflow:hidden}
+#screen{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none;cursor:default;touch-action:none}
+#boot{position:fixed;inset:0;display:grid;place-items:center;background:#0b0b0f;transition:opacity .4s}
+#boot.weg{opacity:0;pointer-events:none}
+#boot div{text-align:center}
+#boot b{display:block;font-size:30px;font-weight:600;letter-spacing:-.01em;margin-bottom:6px}
+#boot p{margin:0;color:#9a9aa6}
+#bar{width:220px;height:4px;border-radius:2px;background:#24242c;margin:18px auto 0;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:#0a84ff;transition:width .2s}
+#hilfe{position:fixed;right:12px;bottom:12px;max-width:340px;padding:12px 14px;border-radius:12px;background:rgba(20,20,26,.86);backdrop-filter:blur(12px);font-size:13px;color:#c9c9d3;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+#hilfe b{color:#fff}
+#hilfe button{float:right;margin:-4px -6px 0 8px;background:none;border:0;color:#9a9aa6;font-size:18px;cursor:pointer;min-width:32px;min-height:32px}
+#hilfe kbd{background:#2a2a33;border-radius:4px;padding:1px 5px;font:12px ui-monospace,monospace}
+@media (prefers-reduced-motion:reduce){#boot,#bar i{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="screen" tabindex="0" aria-label="LucentOS-Desktop"></canvas>
+<div id="boot"><div><b>LucentOS Core</b><p id="msg">wird geladen …</p><div id="bar"><i></i></div></div></div>
+<div id="hilfe" hidden>
+<button id="zu" aria-label="Hinweis schließen">×</button>
+<b>Vorschau im Browser.</b> Hier läuft der echte Desktop-Code von LucentOS als WebAssembly.
+Logo oben links: Startmenü · Uhr: Suche · <kbd>⌘</kbd>/<kbd>Win</kbd>: Suche · <kbd>⌘</kbd>+<kbd>L</kbd> geht im Browser nicht – Sperren über das Startmenü.
+Einstellungen ausprobieren: Farben, Glas, Leiste wirken sofort. Terminal und Apps laufen nur im echten System.
+</div>
+<script>
+{
+const cv = document.getElementById('screen');
+const ctx = cv.getContext('2d');
+const bar = document.querySelector('#bar i');
+const msg = document.getElementById('msg');
+const KEYS = {Escape:1,Digit1:2,Digit2:3,Digit3:4,Digit4:5,Digit5:6,Digit6:7,Digit7:8,Digit8:9,Digit9:10,Digit0:11,Minus:12,Equal:13,Backspace:14,Tab:15,
+KeyQ:16,KeyW:17,KeyE:18,KeyR:19,KeyT:20,KeyY:21,KeyU:22,KeyI:23,KeyO:24,KeyP:25,BracketLeft:26,BracketRight:27,Enter:28,ControlLeft:29,
+KeyA:30,KeyS:31,KeyD:32,KeyF:33,KeyG:34,KeyH:35,KeyJ:36,KeyK:37,KeyL:38,Semicolon:39,Quote:40,Backquote:41,ShiftLeft:42,Backslash:43,
+KeyZ:44,KeyX:45,KeyC:46,KeyV:47,KeyB:48,KeyN:49,KeyM:50,Comma:51,Period:52,Slash:53,ShiftRight:54,AltLeft:56,Space:57,CapsLock:58,
+F1:59,F2:60,F3:61,F4:62,F5:63,F6:64,F7:65,F8:66,F9:67,F10:68,IntlBackslash:86,F11:87,F12:88,NumpadEnter:96,ControlRight:97,AltRight:100,
+Home:102,ArrowUp:103,PageUp:104,ArrowLeft:105,ArrowRight:106,End:107,ArrowDown:108,PageDown:109,Insert:110,Delete:111,MetaLeft:125,MetaRight:126};
+const BTN = [0x110, 0x112, 0x111];
+let W = 0, H = 0, ex, mem, img;
+
+async function holen(url, teil, anteil) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + ': ' + r.status);
+  const n = +r.headers.get('Content-Length') || 0, rd = r.body.getReader(), stücke = [];
+  let da = 0;
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    stücke.push(value); da += value.length;
+    if (n) bar.style.width = (teil + anteil * da / n) * 100 + '%';
+  }
+  const out = new Uint8Array(da); let o = 0;
+  for (const s of stücke) { out.set(s, o); o += s.length; }
+  bar.style.width = (teil + anteil) * 100 + '%';
+  return out;
+}
+
+function bytes(b) {
+  const p = ex.alloc(b.length);
+  new Uint8Array(ex.memory.buffer, p, b.length).set(b);
+  return p;
+}
+
+async function start() {
+  const wasm = await holen('lucent_web.wasm', 0, 0.4);
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { lucent_now_ms: () => Date.now() } });
+  ex = instance.exports;
+  const fonts = ['Inter-Regular.ttf', 'Inter-SemiBold.ttf', 'JetBrainsMono-Regular.ttf'];
+  for (let i = 0; i < fonts.length; i++) {
+    const d = await holen(fonts[i], 0.4 + i * 0.2, 0.2);
+    const name = new TextEncoder().encode(fonts[i]);
+    ex.font(bytes(name), name.length, bytes(d), d.length);
+  }
+  msg.textContent = 'startet …';
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.round(innerWidth * dpr); H = Math.round(innerHeight * dpr);
+  cv.width = W; cv.height = H;
+  ex.init(W, H, -new Date().getTimezoneOffset());
+  img = ctx.createImageData(W, H);
+  document.getElementById('boot').classList.add('weg');
+  const hilfe = document.getElementById('hilfe');
+  try { if (!localStorage.getItem('lucent-hilfe-zu')) hilfe.hidden = false; } catch { hilfe.hidden = false; }
+  document.getElementById('zu').onclick = () => { hilfe.hidden = true; try { localStorage.setItem('lucent-hilfe-zu', '1'); } catch {} };
+  cv.focus();
+  bind(dpr);
+  requestAnimationFrame(tick);
+}
+
+function tick(t) {
+  if (ex.frame(t)) {
+    const px = new Uint8Array(ex.memory.buffer, ex.pixels(), W * H * 4), d = img.data;
+    // 0xAARRGGBB (little-endian: B G R A) → RGBA
+    for (let i = 0; i < d.length; i += 4) { d[i] = px[i + 2]; d[i + 1] = px[i + 1]; d[i + 2] = px[i]; d[i + 3] = 255; }
+    ctx.putImageData(img, 0, 0);
+  }
+  requestAnimationFrame(tick);
+}
+
+function bind(dpr) {
+  const pos = e => { const r = cv.getBoundingClientRect(); ex.pointer((e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr); };
+  cv.addEventListener('pointermove', pos);
+  cv.addEventListener('pointerdown', e => { cv.focus(); cv.setPointerCapture(e.pointerId); pos(e); ex.button(BTN[e.button] || 0x110, 1); e.preventDefault(); });
+  cv.addEventListener('pointerup', e => { pos(e); ex.button(BTN[e.button] || 0x110, 0); });
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('wheel', e => { e.preventDefault(); const f = e.deltaMode === 1 ? 1 : 1 / 40; ex.scroll(e.deltaX * f, e.deltaY * f); }, { passive: false });
+  const taste = (e, down) => {
+    const c = KEYS[e.code];
+    if (!c) return;
+    if (!(e.metaKey && ['KeyQ', 'KeyW', 'KeyR', 'KeyT'].includes(e.code))) e.preventDefault();
+    ex.key(c, down ? 1 : 0);
+  };
+  cv.addEventListener('keydown', e => taste(e, true));
+  cv.addEventListener('keyup', e => taste(e, false));
+  // Fenster verliert den Fokus: gedrückte Sondertasten loslassen
+  addEventListener('blur', () => [29, 42, 54, 56, 97, 100, 125, 126].forEach(c => ex.key(c, 0)));
+  let t;
+  addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => location.reload(), 400); });
+}
+
+start().catch(e => { msg.textContent = 'Fehler: ' + e.message; console.error(e); });
+}
+</script>
+</body>
+</html>

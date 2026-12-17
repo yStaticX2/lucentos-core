@@ -1,10 +1,8 @@
 name: ARM64 bauen
 
 # ARM64-Fassung (Vorschau auf Apple-Silicon-Macs): auf x86 übersetzt, in QEMU emuliert getestet.
+# Vorerst nur von Hand starten (Mac-Vorschau zurückgestellt).
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'STAND.md', 'ANLEITUNG-USB.md']
   workflow_dispatch:
 
 permissions:

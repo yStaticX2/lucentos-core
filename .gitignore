@@ -3,3 +3,5 @@
 /out
 .DS_Store
 image-download/
+web-vorschau/*.wasm
+web-vorschau/*.ttf
