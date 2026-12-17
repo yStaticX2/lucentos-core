@@ -453,7 +453,8 @@ fn export_apps(root: &str, out: &str) {
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
         let icon = find_icon(root, &app.2).unwrap_or(app.2.clone());
-        let mut body = format!("name = {}\nexec = /bin/lucent-box run {}\nicon = {}\nkeywords = {}\n", app.0, app.1, icon, app.3);
+        let exec = if id == "steam" { "/bin/lucent-box steam".to_string() } else { format!("/bin/lucent-box run {}", app.1) };
+        let mut body = format!("name = {}\nexec = {exec}\nicon = {}\nkeywords = {}\n", app.0, icon, app.3);
         if let Some(pkg) = owners.get(&id) {
             body.push_str(&format!("package = {pkg}\n"));
         }
@@ -523,6 +524,110 @@ fn desktop_entry(text: &str) -> Option<(String, String, String, String)> {
     Some((name, exec.join(" "), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase()))
 }
 
+// ---------------------------------------------------------------------- Steam
+//
+// Steam ist ein X11-Programm (32 Bit). Es läuft im Container in einem eigenen Xwayland-
+// Fenster („rootful“): Xwayland ist ein normaler Wayland-Client der Shell und Steam samt
+// Spielen (auch Proton) zeichnet hinein. Spiele rendern auf der Grafikkarte.
+
+fn steam_installed(root: &str) -> bool {
+    Path::new(root).join("usr/bin/steam").exists() && Path::new(root).join("usr/bin/Xwayland").exists()
+}
+
+/// Vulkan-/Mesa-Treiber passend zur Grafikkarte (64 und 32 Bit)
+fn gpu_packages() -> Vec<&'static str> {
+    let mut vendors = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        for e in rd.flatten() {
+            if let Ok(v) = std::fs::read_to_string(e.path().join("device/vendor")) {
+                vendors.push(v.trim().to_string());
+            }
+        }
+    }
+    let mut p = vec!["mesa", "lib32-mesa"];
+    if vendors.iter().any(|v| v == "0x1002") {
+        p.extend(["vulkan-radeon", "lib32-vulkan-radeon"]);
+    } else if vendors.iter().any(|v| v == "0x8086") {
+        p.extend(["vulkan-intel", "lib32-vulkan-intel"]);
+    } else {
+        // Ohne passende Grafikkarte (z. B. in QEMU): Vulkan auf dem Prozessor
+        p.extend(["vulkan-swrast", "lib32-vulkan-swrast"]);
+    }
+    p
+}
+
+/// Bildschirmgröße des angeschlossenen Monitors (bevorzugter Modus)
+fn screen_size() -> (u32, u32) {
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        for e in rd.flatten() {
+            let p = e.path();
+            if std::fs::read_to_string(p.join("status")).map(|s| s.trim() == "connected").unwrap_or(false) {
+                if let Some((w, h)) = std::fs::read_to_string(p.join("modes")).ok().and_then(|m| m.lines().next().and_then(|l| l.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?)))) {
+                    return (w, h);
+                }
+            }
+        }
+    }
+    (1920, 1080)
+}
+
+/// Einrichten (braucht ein Terminal: sudo fragt nach dem Passwort)
+fn steam_setup(u: &User) {
+    say("Steam einrichten: 32-Bit-Paketquelle (multilib) einschalten");
+    let conf = "/etc/pacman.conf";
+    if let Ok(c) = std::fs::read_to_string(conf) {
+        if !c.lines().any(|l| l.trim() == "[multilib]") {
+            let c = c.replace("#[multilib]\n#Include = /etc/pacman.d/mirrorlist", "[multilib]\nInclude = /etc/pacman.d/mirrorlist");
+            let c = if c.lines().any(|l| l.trim() == "[multilib]") { c } else { format!("{c}\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n") };
+            if std::fs::write(conf, c).is_err() {
+                die("pacman.conf lässt sich nicht ändern");
+            }
+        }
+    }
+    let mut pkgs = vec!["steam", "xorg-xwayland", "ttf-liberation", "lib32-pipewire", "lib32-libpulse"];
+    pkgs.extend(gpu_packages());
+    say(&format!("Pakete installieren: {}", pkgs.join(" ")));
+    eprintln!("    (sudo fragt nach deinem Passwort – dasselbe wie beim Sperrbildschirm)");
+    let mut c = Command::new("sudo");
+    c.args(["pacman", "-Syu", "--needed", "--noconfirm"]).args(&pkgs);
+    as_user(&mut c, u);
+    if !run(&mut c).success() {
+        die("Installation fehlgeschlagen");
+    }
+    export_apps("/", INSIDE_APPS);
+}
+
+/// Steam in einem Xwayland-Fenster starten und warten, bis es beendet ist
+fn steam_run(u: &User, args: &[String]) -> i32 {
+    let n = (1..32).find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists()).unwrap_or(9);
+    let (sw, sh) = screen_size();
+    let geo = format!("{}x{}", sw * 9 / 10, sh * 85 / 100);
+    let disp = format!(":{n}");
+    session_services(u);
+    let mut x = Command::new("/usr/bin/Xwayland");
+    x.args([disp.as_str(), "-geometry", &geo, "-shm", "-noreset", "-nolisten", "tcp"]);
+    x.stdin(std::process::Stdio::null());
+    as_user(&mut x, u);
+    let mut xw = x.spawn().unwrap_or_else(|e| die(&format!("Xwayland: {e}")));
+    let sock = format!("/tmp/.X11-unix/X{n}");
+    for _ in 0..100 {
+        if Path::new(&sock).exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut c = Command::new("/usr/bin/steam");
+    c.args(args);
+    as_user(&mut c, u);
+    // Alles in Steam (auch Spiele) soll X11 im Steam-Fenster nutzen
+    c.env("DISPLAY", &disp).env_remove("WAYLAND_DISPLAY");
+    c.env("SDL_VIDEODRIVER", "x11").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb").env("XDG_SESSION_TYPE", "x11").env_remove("ELECTRON_OZONE_PLATFORM_HINT");
+    let code = run(&mut c).code().unwrap_or(1);
+    // Steam beendet sich (der Hauptprozess kehrt sofort zurück, wenn Steam schon lief)
+    let _ = xw.wait();
+    code
+}
+
 fn help() {
     println!(
         "lucent-box – Apps aus Arch Linux\n\n\
@@ -531,7 +636,8 @@ fn help() {
          \x20 lucent-box yay ARGS…         dasselbe mit dem AUR, z. B. yay -S spotify\n\
          \x20 lucent-box run PROGRAMM…     Programm aus dem Container starten\n\
          \x20 lucent-box shell             Kommandozeile im Container\n\
-         \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\n\
+         \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\
+         \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\n\
          Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
          \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
          \x20 lucent-box installieren PAKET…\n\
@@ -562,6 +668,14 @@ fn main() {
         die("Root-Rechte lassen sich nicht übernehmen");
     }
     let rest: Vec<String> = args[1..].to_vec();
+    // Steam aus dem Startmenü, aber noch nicht eingerichtet: im Terminal einrichten
+    // (sudo braucht dort das Passwort). Das Terminal läuft als Benutzer, nicht als root.
+    if cmd == "steam" && !steam_installed(root) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let mut t = Command::new("/bin/lucent-term");
+        t.args(["-e", "/bin/lucent-box", "steam"]).uid(u.uid).gid(u.gid);
+        let e = t.exec();
+        die(&format!("Terminal: {e}"));
+    }
     match cmd.as_str() {
         "einrichten" | "setup" => setup(root, apps, &u),
         "apps" => {
@@ -599,6 +713,24 @@ fn main() {
             let st = run(&mut c);
             export_apps("/", INSIDE_APPS);
             std::process::exit(st.code().unwrap_or(1));
+        }
+        "steam" => {
+            if !ready(root) {
+                say("Zuerst wird der Arch-Container eingerichtet (einmalig, ~1 GB)");
+                // Danach geht es mit Steam weiter
+                let st = Command::new("/bin/lucent-box").arg("einrichten").uid(u.uid).status();
+                if !st.map(|s| s.success()).unwrap_or(false) {
+                    die("Einrichten fehlgeschlagen");
+                }
+            }
+            let fresh = !steam_installed(root);
+            enter(root, apps);
+            sync_password(&u);
+            if fresh {
+                steam_setup(&u);
+                say("Fertig – Steam startet jetzt. Ab dem nächsten Mal direkt über das Startmenü.");
+            }
+            std::process::exit(steam_run(&u, &rest));
         }
         "pacman" | "yay" | "run" | "shell" => {
             if !ready(root) {

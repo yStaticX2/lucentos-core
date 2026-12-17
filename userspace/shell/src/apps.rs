@@ -85,6 +85,10 @@ pub fn load() -> Vec<App> {
     if apps.is_empty() {
         apps = builtin();
     }
+    // Steam aus dem Container ersetzt den Einrichtungs-Eintrag
+    if apps.iter().any(|a| a.id == "box-steam") {
+        apps.retain(|a| a.id != "steam");
+    }
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     apps
 }

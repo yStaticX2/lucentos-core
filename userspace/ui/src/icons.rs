@@ -174,6 +174,7 @@ pub enum AppIcon {
     Store,
     Browser,
     Assist,
+    Games,
     Generic,
 }
 
@@ -185,6 +186,7 @@ impl AppIcon {
             "files" | "lucent-files" => AppIcon::Files,
             "monitor" | "lucent-monitor" => AppIcon::Monitor,
             "assist" | "lucent-assist" => AppIcon::Assist,
+            "steam" | "org.freedesktop.Xwayland" | "Xwayland" => AppIcon::Games,
             "store" | "lucent-store" => AppIcon::Store,
             "browser" | "firefox" | "chromium" | "google-chrome" | "brave-browser" | "librewolf" | "org.mozilla.firefox" => AppIcon::Browser,
             "org.gnome.Nautilus" | "system-file-manager" | "thunar" | "org.kde.dolphin" => AppIcon::Files,
@@ -201,6 +203,7 @@ impl AppIcon {
             AppIcon::Monitor => Paint::Solid(Color::rgb(0x30, 0xB0, 0xC7)),
             AppIcon::Store => Paint::VGradient(vec![(0.0, Color::rgb(0x0A, 0x84, 0xFF)), (1.0, Color::rgb(0x5E, 0x5C, 0xE6))]),
             AppIcon::Browser => Paint::Solid(Color::rgb(0x11, 0x11, 0x14)),
+            AppIcon::Games => Paint::VGradient(vec![(0.0, Color::rgb(0x2A, 0x47, 0x5E)), (1.0, Color::rgb(0x17, 0x1A, 0x21))]),
             AppIcon::Assist => Paint::VGradient(vec![(0.0, Color::rgb(0xBF, 0x5A, 0xF2)), (1.0, Color::rgb(0x5E, 0x5C, 0xE6))]),
             AppIcon::Generic => Paint::VGradient(vec![(0.0, Color::rgb(0x63, 0x63, 0x6A)), (1.0, Color::rgb(0x3A, 0x3A, 0x3F))]),
         }
@@ -248,6 +251,17 @@ impl AppIcon {
                 cv.draw_mask(&m, size, size, x, y, white);
             }
             AppIcon::Assist => fill(cv, "M10.5 5l1.4 4.1 4.1 1.4-4.1 1.4-1.4 4.1-1.4-4.1L5 10.5l4.1-1.4zM16 13.5l.75 2.25L19 16.5l-2.25.75L16 19.5l-.75-2.25L13 16.5l2.25-.75z", white),
+            AppIcon::Games => {
+                // Spielesteuerung
+                fill(cv, "M8 8.5h8a4 4 0 0 1 3.9 4.9l-.7 3a2 2 0 0 1-3.4.9L14 15.5h-4l-1.8 1.8a2 2 0 0 1-3.4-.9l-.7-3A4 4 0 0 1 8 8.5z", white);
+                let bg = Color::rgb(0x22, 0x30, 0x40);
+                let m = Path::parse("M8.5 10.5v3M7 12h3").stroke_mask(s, s, sc, 0.0, 0.0, 1.3);
+                cv.draw_mask(&m, size, size, x, y, bg);
+                for (cx, cy) in [(15.5, 11.2), (17.0, 12.7)] {
+                    let m = Path::circle(cx, cy, 0.85).fill_mask(s, s, sc, 0.0, 0.0);
+                    cv.draw_mask(&m, size, size, x, y, bg);
+                }
+            }
             AppIcon::Browser => {
                 for r in [6.5, 3.4] {
                     let m = Path::circle(12.0, 12.0, r).stroke_mask(s, s, sc, 0.0, 0.0, 1.6);

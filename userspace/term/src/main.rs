@@ -616,6 +616,13 @@ fn run() -> Result<(), String> {
 /// Shell wählen: Einstellung „term.shell“ = lsh (eigene) oder fish (aus dem Arch-Container).
 /// Fehlt fish, startet die eigene Shell.
 fn pick_shell() -> (String, Vec<String>) {
+    // lucent-term -e PROGRAMM ARGS…: statt der Shell ein Programm ausführen
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "-e") {
+        if let Some(prog) = args.get(i + 1) {
+            return (prog.clone(), args[i + 2..].to_vec());
+        }
+    }
     let want = Settings::load().get("term.shell").to_string();
     if want == "fish" && std::path::Path::new("/data/arch/.lucent-box").exists() && std::path::Path::new("/data/arch/usr/bin/fish").exists() {
         fish_config();

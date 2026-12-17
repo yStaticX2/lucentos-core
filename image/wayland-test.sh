@@ -130,6 +130,19 @@ sleep 2
 cmd shot skala-150-assistent
 kill -0 $LA 2>/dev/null || { echo "FEHLER: lucent-assist ist beendet"; cat "$OUT/assist.log"; ok=1; }
 kill $LA 2>/dev/null
+# Xwayland im eigenen Fenster (so läuft Steam): X-Programm darin muss erscheinen
+if command -v Xwayland > /dev/null; then
+  Xwayland :47 -geometry 900x600 -shm -noreset -nolisten tcp > "$OUT/xwayland.log" 2>&1 &
+  XW=$!
+  for i in $(seq 50); do [ -e /tmp/.X11-unix/X47 ] && break; sleep 0.1; done
+  DISPLAY=:47 xeyes -geometry 300x200+50+50 > "$OUT/xeyes.log" 2>&1 &
+  XE=$!
+  sleep 2
+  cmd shot xwayland-fenster
+  kill -0 $XW 2>/dev/null || { echo "FEHLER: Xwayland ist beendet"; cat "$OUT/xwayland.log"; ok=1; }
+  kill -0 $XE 2>/dev/null || { echo "FEHLER: xeyes läuft nicht in Xwayland"; cat "$OUT/xeyes.log"; ok=1; }
+  kill $XE $XW 2>/dev/null
+fi
 foot > "$OUT/foot-hidpi.log" 2>&1 &
 FOOT=$!
 sleep 3
