@@ -88,6 +88,7 @@ pub mod nr {
     pub const GETRANDOM: usize = 318;
     pub const UNSHARE: usize = 272;
     pub const CHROOT: usize = 161;
+    pub const PIVOT_ROOT: usize = 155;
     pub const GETEUID: usize = 107;
 }
 #[cfg(target_arch = "aarch64")]
@@ -102,6 +103,7 @@ pub mod nr {
     pub const MOUNT: usize = 40;
     pub const FTRUNCATE: usize = 46;
     pub const CHROOT: usize = 51;
+    pub const PIVOT_ROOT: usize = 41;
     pub const OPENAT: usize = 56;
     pub const CLOSE: usize = 57;
     pub const READ: usize = 63;
@@ -344,6 +346,12 @@ pub fn geteuid() -> u32 {
 pub fn unshare(flags: usize) -> Result<usize> {
     unsafe { syscall(nr::UNSHARE, flags, 0, 0) }
 }
+/// Wurzel wechseln (neue Wurzel muss ein Einhängepunkt sein); alte landet unter `put_old`
+pub fn pivot_root(new_root: &str, put_old: &str) -> Result<usize> {
+    let (a, b) = (CPath::new(new_root), CPath::new(put_old));
+    unsafe { syscall(nr::PIVOT_ROOT, a.ptr(), b.ptr(), 0) }
+}
+
 pub fn chroot(path: &str) -> Result<usize> {
     let p = CPath::new(path);
     unsafe { syscall(nr::CHROOT, p.ptr(), 0, 0) }

@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 17.12.2026
+- Behoben: Steam meldete „user namespaces“ fehlen – der Arch-Container erlaubt sie jetzt (wichtig auch für die Sandbox von Browsern)
 - Neu: Bluetooth (Einstellungen → Bluetooth) – Geräte suchen, koppeln, verbinden und trennen: Kopfhörer, Lautsprecher, Mäuse, Tastaturen und Controller. Beim ersten Öffnen wird Bluetooth im Arch-Container eingerichtet (dauert etwa eine halbe Minute)
 - Neu: iCloud Drive in „Dateien“ – links auf „iCloud Drive“ klicken; beim ersten Mal meldest du dich im Terminal mit Apple-ID, Passwort und Bestätigungscode an. Danach verbindet sich iCloud Drive per Klick
 - Neu: Hintergrund-Galerie (Einstellungen → Hintergrund) – acht eingebaute Motive, eigene Bilder aus „Bilder“ und eine Online-Galerie mit ausgezeichneten Naturfotos von Wikimedia Commons (Landschaften, Berge, Seen, Abendrot, Wälder, Weltraum). Ein Klick lädt das Bild in Bildschirmauflösung nach „Bilder/Hintergründe“ und setzt es sofort; Urheber und Lizenz stehen daneben

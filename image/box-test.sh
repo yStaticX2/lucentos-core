@@ -31,6 +31,8 @@ echo "== yay aus dem AUR"
 lucent-box run yay --version || fehler "yay fehlt"
 lucent-box yay -S --noconfirm --answerdiff=None --answerclean=None --answeredit=None pfetch > "$OUT/yay.log" 2>&1 || { fehler "yay -S pfetch"; tail -30 "$OUT/yay.log"; }
 lucent-box run pfetch || fehler "pfetch läuft nicht"
+echo "== User-Namespaces im Container (Steam/bwrap, Browser-Sandboxes)"
+lucent-box run unshare --user --map-root-user --mount sh -c 'id -u' | grep -qx 0 || fehler "User-Namespace im Container geht nicht"
 
 echo "== Sitzungsdienste (D-Bus, PipeWire)"
 export XDG_RUNTIME_DIR="$(mktemp -d)"

@@ -94,8 +94,17 @@ fn enter(root: &str, apps: &str) {
     let rc = format!("{root}/etc/resolv.conf");
     let _ = std::fs::remove_file(&rc);
     let _ = std::fs::copy("/etc/resolv.conf", &rc);
-    if let Err(e) = lsys::chroot(root) {
-        die(&format!("chroot nach {root} geht nicht: {e}"));
+    // pivot_root statt chroot: aus einem chroot heraus verbietet Linux neue User-Namespaces,
+    // die Steam (bwrap, Chromium-Sandbox) und Browser-Sandboxes brauchen.
+    if let Err(e) = std::env::set_current_dir(root) {
+        die(&format!("{root}: {e}"));
+    }
+    if let Err(e) = lsys::pivot_root(".", ".") {
+        die(&format!("pivot_root nach {root} geht nicht: {e}"));
+    }
+    // Das alte Wurzelverzeichnis liegt jetzt darüber – aushängen
+    if let Err(e) = lsys::umount(".", lsys::MNT_DETACH) {
+        die(&format!("altes Wurzelverzeichnis lässt sich nicht lösen: {e}"));
     }
     let _ = std::env::set_current_dir("/");
 }
