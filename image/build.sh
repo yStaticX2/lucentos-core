@@ -264,6 +264,7 @@ if command -v xorriso > /dev/null; then
   mcopy -i "$ISOESP" "$OUT/$EFINAME" "::/EFI/BOOT/$EFINAME"
   xorriso -as mkisofs -quiet -iso-level 3 -full-iso9660-filenames -joliet -rational-rock \
     -volid LUCENTOS \
+    -partition_offset 16 --mbr-force-bootable \
     -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$ISOESP" -appended_part_as_gpt \
     -e --interval:appended_partition_2:all:: -no-emul-boot \
     -o "$ISO" "$WORK/iso"
