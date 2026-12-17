@@ -93,6 +93,9 @@ pub struct Window {
     pub popup: Option<u32>,
     /// Angefragte Inhaltsgröße, bis die App sie liefert
     pending: Option<(i32, i32)>,
+    /// In die Leiste verkleinert; Ziel der Animation (Mitte des Leisten-Symbols)
+    pub minimized: bool,
+    min_target: (i32, i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,7 +158,8 @@ pub struct Desktop {
     pub sw_cursor: bool,
     cursor_img: Option<Image>,
     bar_hover: Option<usize>,
-    close_hover: Option<u32>,
+    /// Knopf der Titelzeile unter dem Zeiger: (Fenster, 0 schließen / 1 maximieren / 2 minimieren)
+    close_hover: Option<(u32, u8)>,
     overlay: Overlay,
     ov_anim: Anim,
     ov_closing: bool,
@@ -805,6 +809,8 @@ impl Desktop {
             frame: Rect::new(x, y, fw, fh),
             content: None,
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
+            minimized: false,
+            min_target: (0, 0),
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
@@ -830,6 +836,8 @@ impl Desktop {
             frame: r,
             content: None,
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(140), curve: anim::FLUID },
+            minimized: false,
+            min_target: (0, 0),
             closing: false,
             ws,
             tile: Tile::Free,
@@ -938,7 +946,7 @@ impl Desktop {
     }
 
     pub fn focused(&self) -> Option<u32> {
-        self.windows.iter().rev().find(|w| !w.closing && w.ws == self.ws && w.popup.is_none()).map(|w| w.id)
+        self.windows.iter().rev().find(|w| !w.closing && !w.minimized && w.ws == self.ws && w.popup.is_none()).map(|w| w.id)
     }
 
     fn has_popups(&self) -> bool {
@@ -1045,7 +1053,7 @@ impl Desktop {
     fn edge_at(&self, x: f32, y: f32) -> Option<(u32, u8)> {
         let band = self.px(6.0);
         let (x, y) = (x as i32, y as i32);
-        for w in self.windows.iter().rev().filter(|w| !w.closing && w.ws == self.ws && w.popup.is_none()) {
+        for w in self.windows.iter().rev().filter(|w| !w.closing && !w.minimized && w.ws == self.ws && w.popup.is_none()) {
             let f = w.frame;
             if !f.inset(-band).contains(x, y) {
                 continue;
@@ -1099,7 +1107,11 @@ impl Desktop {
     fn damage_window(&mut self, id: u32) {
         if let Some(w) = self.windows.iter().find(|w| w.id == id) {
             let pad = self.px(48.0);
-            let r = w.frame.inset(-pad);
+            let mut r = w.frame.inset(-pad);
+            if w.minimized {
+                // Weg bis zum Leisten-Symbol
+                r = r.union(&Rect::new(w.min_target.0 - pad, w.min_target.1 - pad, 2 * pad, 2 * pad));
+            }
             self.add_damage(r);
         }
     }
@@ -1112,13 +1124,67 @@ impl Desktop {
     }
 
     fn window_at(&self, x: f32, y: f32) -> Option<usize> {
-        let hit = |w: &Window| !w.closing && w.ws == self.ws && w.frame.contains(x as i32, y as i32);
+        let hit = |w: &Window| !w.closing && !w.minimized && w.ws == self.ws && w.frame.contains(x as i32, y as i32);
         self.windows.iter().rposition(|w| w.popup.is_some() && hit(w)).or_else(|| self.windows.iter().rposition(|w| w.popup.is_none() && hit(w)))
     }
 
-    fn close_button(&self, w: &Window) -> Rect {
+    /// Knöpfe rechts in der Titelzeile: 0 schließen, 1 maximieren, 2 minimieren
+    fn title_button(&self, w: &Window, n: i32) -> Rect {
         let sz = self.px(24.0);
-        Rect::new(w.frame.right() - self.px(10.0) - sz, w.frame.y + self.px(10.0), sz, sz)
+        let x = w.frame.right() - self.px(10.0) - sz - n * (sz + self.px(6.0));
+        Rect::new(x, w.frame.y + self.px(10.0), sz, sz)
+    }
+
+    fn title_button_at(&self, w: &Window, x: f32, y: f32) -> Option<u8> {
+        if !w.decorated || w.popup.is_some() {
+            return None;
+        }
+        (0..3).find(|&n| self.title_button(w, n).contains(x as i32, y as i32)).map(|n| n as u8)
+    }
+
+    /// Ungefähre aktuelle Zeit (letzte Eingabe) für Anfragen aus Apps
+    pub fn now_hint(&self) -> u64 {
+        self.last_input
+    }
+
+    /// In die Leiste verkleinern
+    pub fn minimize(&mut self, id: u32, now: u64) {
+        let target = {
+            let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
+            let app = w.app_id.clone();
+            self.bar_items()
+                .into_iter()
+                .find(|it| matches!(it.kind, BarKind::App(a) if self.apps[a].matches(&app)))
+                .map(|it| (it.rect.x + it.rect.w / 2, it.rect.y + it.rect.h / 2))
+                .unwrap_or_else(|| { let b = self.bar_rect(); (b.x + b.w / 2, b.y + b.h / 2) })
+        };
+        let d = self.anim_ms(360);
+        self.damage_window(id);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.minimized || w.closing {
+                return;
+            }
+            w.minimized = true;
+            w.min_target = target;
+            w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: d, curve: anim::EXIT };
+        }
+        self.actions.push(Action::DismissPopups);
+        let f = self.focused();
+        self.actions.push(Action::Focus(f));
+        self.bar_changed();
+    }
+
+    /// Verkleinertes Fenster zurückholen (oder einfach nach vorn)
+    pub fn restore(&mut self, id: u32, now: u64) {
+        let d = self.anim_ms(420);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.minimized {
+                w.minimized = false;
+                w.open = Anim { from: w.open.value(now), to: 1.0, start_ms: now, dur_ms: d, curve: anim::SPRING };
+            }
+        }
+        self.focus(id);
+        self.damage_window(id);
     }
 
     fn draw_window(&mut self, cv: &mut Canvas, idx: usize, now: u64) {
@@ -1129,14 +1195,22 @@ impl Desktop {
             (w.frame, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.decorated, w.popup.is_some())
         };
         let active = focused == Some(id);
-        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) {
+        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].minimized {
             return;
         }
-        let scale = 0.86 + 0.14 * open;
-        let opacity = open.clamp(0.0, 1.0);
+        let (minimized, target) = (self.windows[idx].minimized, self.windows[idx].min_target);
+        // Verkleinern: zum Symbol in der Leiste fliegen und dabei schrumpfen
+        let scale = if minimized { 0.08 + 0.92 * open } else { 0.86 + 0.14 * open };
+        let opacity = if minimized { (open * 1.4).clamp(0.0, 1.0) } else { open.clamp(0.0, 1.0) };
         let fw = (frame.w as f32 * scale) as i32;
         let fh = (frame.h as f32 * scale) as i32;
-        let r = Rect::new(frame.x + (frame.w - fw) / 2, frame.y + (frame.h - fh) / 2, fw, fh);
+        let (mut cx, mut cy) = (frame.x + frame.w / 2, frame.y + frame.h / 2);
+        if minimized {
+            let t = 1.0 - open;
+            cx += ((target.0 - cx) as f32 * t) as i32;
+            cy += ((target.1 - cy) as f32 * t) as i32;
+        }
+        let r = Rect::new(cx - fw / 2, cy - fh / 2, fw, fh);
         let radius = self.settings.num("windows.radius", 14.0) * s * scale;
         let before = if opacity < 0.999 { Some(cv.snapshot(r.inset(-self.px(48.0)))) } else { None };
 
@@ -1184,20 +1258,27 @@ impl Desktop {
         cv.fill_rect(Rect::new(r.x, r.y + th - 1, r.w, 1), self.pal.line);
         if let Some(f) = self.fonts.bold() {
             let size = 13.0 * s * scale;
-            let t = f.ellipsize(&title, size, r.w as f32 - 120.0 * s);
+            let t = f.ellipsize(&title, size, r.w as f32 - 220.0 * s);
             let tw = f.measure(&t, size);
             let base = r.y as f32 + th as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
             f.draw(cv, r.x as f32 + (r.w as f32 - tw) / 2.0, base, &t, size, if active { self.pal.text } else { self.pal.text_dim });
         }
         if scale > 0.99 {
             let w = &self.windows[idx];
-            let cb = self.close_button(w);
-            let hot = self.close_hover == Some(id);
-            let bgc = if hot { Color::rgb(0xFF, 0x45, 0x3A) } else { self.pal.hover };
-            cv.fill_circle(cb.x as f32 + cb.w as f32 / 2.0, cb.y as f32 + cb.h as f32 / 2.0, cb.w as f32 / 2.0, bgc);
-            let isz = self.px(14.0);
-            let ic = if hot { Color::WHITE } else { self.pal.text_dim };
-            self.icons.draw(cv, Icon::Close, cb.x + (cb.w - isz) / 2, cb.y + (cb.h - isz) / 2, isz, ic);
+            let maxed = w.tile == Tile::Max;
+            let btns = [(0u8, self.title_button(w, 0), Icon::Close), (1, self.title_button(w, 1), if maxed { Icon::Restore } else { Icon::Maximize }), (2, self.title_button(w, 2), Icon::Minimize)];
+            for (n, cb, icon) in btns {
+                let hot = self.close_hover == Some((id, n));
+                let bgc = match (hot, n) {
+                    (true, 0) => Color::rgb(0xFF, 0x45, 0x3A),
+                    (true, _) => self.pal.accent,
+                    _ => self.pal.hover,
+                };
+                cv.fill_circle(cb.x as f32 + cb.w as f32 / 2.0, cb.y as f32 + cb.h as f32 / 2.0, cb.w as f32 / 2.0, bgc);
+                let isz = self.px(14.0);
+                let ic = if hot { Color::WHITE } else { self.pal.text_dim };
+                self.icons.draw(cv, icon, cb.x + (cb.w - isz) / 2, cb.y + (cb.h - isz) / 2, isz, ic);
+            }
         }
 
         // Inhalt (mit abgerundeten unteren Ecken)
@@ -1241,7 +1322,9 @@ impl Desktop {
             }
             for pass in [false, true] {
                 for i in 0..self.windows.len() {
-                    if self.windows[i].ws == self.ws && self.windows[i].popup.is_some() == pass {
+                    let w = &self.windows[i];
+                    // verkleinerte Fenster nur, solange die Animation läuft
+                    if w.ws == self.ws && w.popup.is_some() == pass && (!w.minimized || w.open.running(now)) {
                         self.draw_window(cv, i, now);
                     }
                 }
@@ -1417,10 +1500,10 @@ impl Desktop {
         // Schließen-Knopf
         let ch = self.window_at(x, y).and_then(|i| {
             let w = &self.windows[i];
-            self.close_button(w).contains(x as i32, y as i32).then_some(w.id)
+            self.title_button_at(w, x, y).map(|n| (w.id, n))
         });
         if ch != self.close_hover {
-            for id in [self.close_hover, ch].into_iter().flatten() {
+            for (id, _) in [self.close_hover, ch].into_iter().flatten() {
                 self.damage_window(id);
             }
             self.close_hover = ch;
@@ -1536,8 +1619,14 @@ impl Desktop {
                     let app = self.apps[a].clone();
                     let found = self.windows.iter().rev().find(|w| app.matches(&w.app_id) && !w.closing && w.ws == self.ws).or_else(|| self.windows.iter().rev().find(|w| app.matches(&w.app_id) && !w.closing)).map(|w| (w.id, w.ws));
                     if let Some((w, ws)) = found {
-                        self.switch_ws(ws);
-                        self.focus(w);
+                        // Wie im Dock: aktives Fenster verkleinern, sonst hervorholen
+                        let minimized = self.windows.iter().any(|x| x.id == w && x.minimized);
+                        if !minimized && ws == self.ws && self.focused() == Some(w) {
+                            self.minimize(w, now);
+                        } else {
+                            self.switch_ws(ws);
+                            self.restore(w, now);
+                        }
                     } else {
                         self.actions.push(Action::Launch(app.exec));
                     }
@@ -1567,9 +1656,21 @@ impl Desktop {
             let id = self.windows[i].id;
             self.focus(id);
             let w = self.windows.iter().find(|w| w.id == id).unwrap();
-            if self.close_button(w).contains(x as i32, y as i32) {
-                self.actions.push(Action::Close(id));
-                return;
+            match self.title_button_at(w, x, y) {
+                Some(0) => {
+                    self.actions.push(Action::Close(id));
+                    return;
+                }
+                Some(1) => {
+                    let t = if w.tile == Tile::Max { Tile::Free } else { Tile::Max };
+                    self.set_tile(id, t);
+                    return;
+                }
+                Some(2) => {
+                    self.minimize(id, now);
+                    return;
+                }
+                _ => {}
             }
             let body = self.body_rect(w);
             if self.mods.logo && code == 0x111 {
@@ -1714,8 +1815,13 @@ impl Desktop {
                     return true;
                 }
                 Key::Down => {
+                    // Super+↓: angedockt → frei, frei → in die Leiste
                     if let Some(id) = self.focused() {
-                        self.set_tile(id, Tile::Free);
+                        if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Free) {
+                            self.minimize(id, now);
+                        } else {
+                            self.set_tile(id, Tile::Free);
+                        }
                     }
                     return true;
                 }
@@ -1734,7 +1840,8 @@ impl Desktop {
         }
         if pressed && self.mods.alt && key == Key::Tab {
             // Alt+Tab: unterstes Fenster nach oben holen
-            if let Some(id) = self.windows.iter().find(|w| w.ws == self.ws && !w.closing).map(|w| w.id) {
+            if let Some(id) = self.windows.iter().find(|w| w.ws == self.ws && !w.closing && w.popup.is_none()).map(|w| w.id) {
+                self.restore(id, now);
                 self.focus(id);
             }
             return true;

@@ -996,7 +996,12 @@ impl Server {
                     desk.set_tile(w, Tile::Free);
                 }
             }
-            _ => {} // set_parent, Fenstermenü, Größengrenzen, minimieren
+            13 => {
+                if let Some(w) = window {
+                    desk.minimize(w, desk.now_hint());
+                }
+            }
+            _ => {} // set_parent, Fenstermenü, Größengrenzen
         }
     }
 
