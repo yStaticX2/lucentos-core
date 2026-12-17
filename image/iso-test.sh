@@ -43,8 +43,8 @@ start() { # $1 = Protokoll, dann QEMU-Laufwerksangaben
     -machine q35,accel="$ACCEL" -m 1536 -smp 2 \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file="$DIR/vars.fd" \
-    "$@" \
     -vga std -device qemu-xhci -device usb-tablet -device usb-kbd \
+    "$@" \
     -nic user,model=virtio-net-pci -display none \
     -serial file:"$log" -monitor unix:"$MON",server,nowait &
   QPID=$!
