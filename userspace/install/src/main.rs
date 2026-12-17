@@ -12,6 +12,7 @@
 mod efi;
 mod fat;
 mod gpt;
+mod update;
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -22,10 +23,10 @@ use std::time::{Duration, Instant};
 
 const MIB: u64 = 1 << 20;
 /// Standardpfad, den jede UEFI-Firmware ohne Starteintrag lädt
-const BOOT_NAME: &str = if cfg!(target_arch = "aarch64") { "BOOTAA64.EFI" } else { "BOOTX64.EFI" };
+pub(crate) const BOOT_NAME: &str = if cfg!(target_arch = "aarch64") { "BOOTAA64.EFI" } else { "BOOTX64.EFI" };
 const ESP_MIB: u64 = 512;
 const TEMPLATE: &str = "/usr/share/lucent/data.ext4.zst";
-const WORK: &str = "/run/lucent/install";
+pub(crate) const WORK: &str = "/run/lucent/install";
 const BLKRRPART: usize = 0x125F;
 const BLKSSZGET: usize = 0x1268;
 const BLKGETSIZE64: usize = 0x8008_1272;
@@ -33,7 +34,7 @@ const EXT4_IOC_RESIZE_FS: usize = 0x4008_6610;
 const SHADOW: [&str; 2] = ["/data/system/shadow", "/run/lucent/shadow"];
 
 /// Zusätzlich ins Kernel-Log (und im Testabbild auf die serielle Konsole)
-fn klog(msg: &str) {
+pub(crate) fn klog(msg: &str) {
     if lsys::geteuid() != 0 {
         return;
     }
@@ -47,20 +48,20 @@ fn klog(msg: &str) {
     }
 }
 
-fn die(msg: &str) -> ! {
+pub(crate) fn die(msg: &str) -> ! {
     eprintln!("lucent-install: {msg}");
     println!("fehler={msg}");
     klog(&format!("Fehler: {msg}"));
     std::process::exit(1);
 }
 
-fn step(msg: &str) {
+pub(crate) fn step(msg: &str) {
     println!("schritt={msg}");
     let _ = std::io::stdout().flush();
     klog(msg);
 }
 
-fn read_trim(p: impl AsRef<Path>) -> String {
+pub(crate) fn read_trim(p: impl AsRef<Path>) -> String {
     std::fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
@@ -74,7 +75,7 @@ struct Disk {
 }
 
 /// Partitionen einer Platte: (Gerätename, Nummer, Partitionsname)
-fn partitions(disk: &str) -> Vec<(String, u32, String)> {
+pub(crate) fn partitions(disk: &str) -> Vec<(String, u32, String)> {
     let mut v = Vec::new();
     let Ok(rd) = std::fs::read_dir(format!("/sys/block/{disk}")) else { return v };
     for e in rd.flatten() {
@@ -96,7 +97,7 @@ fn mounted_sources() -> Vec<String> {
     read_trim("/proc/self/mounts").lines().filter_map(|l| l.split(' ').next().map(String::from)).collect()
 }
 
-fn is_mounted(target: &str) -> bool {
+pub(crate) fn is_mounted(target: &str) -> bool {
     read_trim("/proc/self/mounts").lines().any(|l| l.split(' ').nth(1) == Some(target))
 }
 
@@ -124,7 +125,7 @@ fn disks() -> Vec<Disk> {
 }
 
 /// Die EFI-Partition, von der gestartet wurde: auf derselben Platte wie die eingehängte Datenpartition
-fn is_boot_esp(part: &str) -> bool {
+pub(crate) fn is_boot_esp(part: &str) -> bool {
     let mounted = mounted_sources();
     let Ok(real) = std::fs::canonicalize(format!("/sys/class/block/{part}")) else { return false };
     let Some(disk) = real.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()) else { return false };
@@ -159,14 +160,14 @@ fn authorize() {
     }
 }
 
-fn mount(src: &str, target: &str, fstype: &str, flags: usize) {
+pub(crate) fn mount(src: &str, target: &str, fstype: &str, flags: usize) {
     let _ = std::fs::create_dir_all(target);
     if let Err(e) = lsys::mount(src, target, fstype, flags, "") {
         die(&format!("{src} lässt sich nicht einhängen: {e}"));
     }
 }
 
-fn umount(target: &str) {
+pub(crate) fn umount(target: &str) {
     lsys::sync();
     if lsys::umount(target, 0).is_err() {
         let _ = lsys::umount(target, 2); // MNT_DETACH
@@ -438,8 +439,25 @@ fn main() {
             let _ = std::fs::create_dir_all(WORK);
             install(disk, keep, kernel);
         }
+        Some(cmd @ ("aktualisieren" | "bestaetigen" | "zurueck")) => {
+            if lsys::getuid() != 0 {
+                if cmd == "bestaetigen" {
+                    die("nur für lucent-init");
+                }
+                authorize();
+            }
+            if lsys::geteuid() != 0 || lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
+                die("braucht Root-Rechte (Datei muss setuid root sein)");
+            }
+            let _ = std::fs::create_dir_all(WORK);
+            match cmd {
+                "aktualisieren" => update::apply(args.get(1).map(String::as_str)),
+                "bestaetigen" => update::confirm(),
+                _ => update::rollback(),
+            }
+        }
         _ => {
-            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten]");
+            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten] | aktualisieren [DATEI|URL] | zurueck");
             std::process::exit(2);
         }
     }

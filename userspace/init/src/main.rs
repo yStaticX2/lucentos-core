@@ -58,11 +58,20 @@ fn main() {
     let mut sup = Supervisor::load(SERVICES_FILE);
     sup.start_all();
 
+    // Läuft gerade ein Update zum ersten Mal? Dann nach einer Weile bestätigen, sofern der
+    // Desktop läuft. Startet das neue System nicht bis hierher, bleibt das alte der Standard.
+    let booted = Instant::now();
+    let mut update_pending = std::fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|a| a == "lucent.update=1");
+    if update_pending {
+        log("Update wird erprobt");
+    }
+
     let halt = loop {
         let timeout = sup
             .next_deadline()
             .map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32)
             .unwrap_or(-1);
+        let timeout = if update_pending { if timeout < 0 { 5000 } else { timeout.min(5000) } } else { timeout };
 
         let mut fds = [
             lsys::PollFd::new(sigfd),
@@ -89,9 +98,25 @@ fn main() {
             }
         }
         sup.tick(Instant::now());
+        if update_pending && booted.elapsed() >= UPDATE_TRIAL {
+            if process_running("lucent-shell") {
+                log("Update läuft stabil – wird übernommen");
+                let _ = std::process::Command::new("/bin/lucent-install").arg("bestaetigen").stdin(std::process::Stdio::null()).spawn();
+            } else {
+                log("Update: Desktop läuft nicht – altes System bleibt Standard");
+            }
+            update_pending = false;
+        }
     };
 
     shutdown(&mut sup, halt);
+}
+
+/// So lange muss ein neues System laufen, bevor es Standard wird
+const UPDATE_TRIAL: std::time::Duration = std::time::Duration::from_secs(40);
+
+fn process_running(name: &str) -> bool {
+    std::fs::read_dir("/proc").map(|rd| rd.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).map(|c| c.trim() == name).unwrap_or(false))).unwrap_or(false)
 }
 
 fn make_signal_fd() -> i32 {

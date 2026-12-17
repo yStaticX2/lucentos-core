@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
             ccache dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools \
             qemu-system-x86 ovmf socat netpbm \
-            foot gtk-4-examples libxkbcommon-tools wireless-regdb
+            foot gtk-4-examples libxkbcommon-tools wireless-regdb xxd
           rustup target add x86_64-unknown-linux-musl
           # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
@@ -49,12 +49,30 @@ jobs:
         working-directory: userspace
         run: cargo test --release --workspace
 
+      # Updates werden mit ECDSA P-256 signiert. Ohne Geheimnis UPDATE_SIGNING_KEY (z. B. in
+      # Pull Requests) entsteht ein Wegwerf-Schlüssel – reicht für den Test, nicht für Updates.
+      - name: Update-Schlüssel
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          K="$RUNNER_TEMP/update.pem"
+          if [ -n "$KEY" ]; then printf '%s\n' "$KEY" > "$K"; echo "UPDATE_KEY_REAL=1" >> "$GITHUB_ENV"
+          else openssl ecparam -name prime256v1 -genkey -noout -out "$K"; echo "UPDATE_KEY_REAL=0" >> "$GITHUB_ENV"; fi
+          echo "UPDATE_KEY_FILE=$K" >> "$GITHUB_ENV"
+          echo "LUCENT_UPDATE_PUBKEY=$(openssl ec -in "$K" -pubout -outform DER 2>/dev/null | tail -c 65 | xxd -p | tr -d '\n')" >> "$GITHUB_ENV"
+
       - name: Image bauen
         env:
           CCACHE_DIR: ${{ github.workspace }}/work/ccache
           CCACHE_MAXSIZE: 1500M
           CCACHE_COMPRESS: "true"
         run: LUCENT_DEBUG=1 bash image/build.sh
+
+      - name: Update signieren
+        run: |
+          cp out/BOOTX64.EFI out/lucentos-update.efi
+          openssl dgst -sha256 -sign "$UPDATE_KEY_FILE" -out out/lucentos-update.efi.sig out/lucentos-update.efi
+          ls -l out/lucentos-update.efi*
 
       - name: Kernel-Übersetzungen sichern
         if: always()
@@ -136,6 +154,7 @@ jobs:
           (cd out && sha256sum lucentos-core.img lucentos-core.img.xz > SHA256SUMS)
           gh release view test > /dev/null 2>&1 || gh release create test --prerelease --title "Testversion" --notes "Automatisch aus main gebaut"
           gh release upload test out/lucentos-core.img.xz out/SHA256SUMS --clobber
+          if [ "$UPDATE_KEY_REAL" = 1 ]; then gh release upload test out/lucentos-update.efi out/lucentos-update.efi.sig --clobber; fi
           gh release edit test --notes "Automatisch aus main gebaut: ${{ github.sha }} (Lauf ${{ github.run_id }})"
 
       - name: Bildschirmfotos in eigenen Zweig

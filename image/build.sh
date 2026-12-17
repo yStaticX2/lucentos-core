@@ -75,6 +75,16 @@ truncate -s 64M "$WORK/vorlage.ext4"
 mkfs.ext4 -q -F -L lucent-data -b 4096 -T default -m 1 -O ^resize_inode,meta_bg "$WORK/vorlage.ext4"
 zstd -q -19 -f "$WORK/vorlage.ext4" -o "$RFS/usr/share/lucent/data.ext4.zst"
 ls -l "$RFS/usr/share/lucent/data.ext4.zst"
+# Update-Schlüssel (öffentlich, ECDSA P-256, Hex): nur so signierte Updates werden angenommen
+if [ -n "${LUCENT_UPDATE_PUBKEY:-}" ]; then
+  mkdir -p "$RFS/etc/lucent"
+  printf '%s\n' "$LUCENT_UPDATE_PUBKEY" > "$RFS/etc/lucent/update-key"
+fi
+# Fassung (Datum und Commit) für „Über LucentOS“
+VER="0.1 ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
+grep -v '^VERSION=' "$RFS/etc/os-release" > "$WORK/os-release" || true
+echo "VERSION=\"$VER\"" >> "$WORK/os-release"
+cp "$WORK/os-release" "$RFS/etc/os-release"
 # Wurzelzertifikate für HTTPS (Mozilla-Liste, wie sie Debian/Ubuntu ausliefert)
 mkdir -p "$RFS/etc/ssl"
 cp /etc/ssl/certs/ca-certificates.crt "$RFS/etc/ssl/certs.pem"
@@ -212,7 +222,8 @@ ls -lh "$OUT/$EFINAME"
 # ---------------------------------------------------------------- 4. Image
 log "Datenträger-Image erstellen"
 IMG="$OUT/$IMGNAME"
-EFI_SIZE_MB=$(( $(stat -c %s "$OUT/$EFINAME") / 1048576 + 16 ))
+# Platz für vier Kernel (Start, Standard, Update, vorherige Fassung)
+EFI_SIZE_MB=$(( $(stat -c %s "$OUT/$EFINAME") * 4 / 1048576 + 16 ))
 ESP="$WORK/esp.img"
 rm -f "$ESP" "$IMG"
 truncate -s "${EFI_SIZE_MB}M" "$ESP"

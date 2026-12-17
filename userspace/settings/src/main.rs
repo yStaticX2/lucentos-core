@@ -145,6 +145,10 @@ enum Action {
     DiskPick(String),
     DiskCancel,
     DiskInstall(String),
+    /// Update: von USB-Stick (None) oder Adresse; zurück zur alten Fassung; neu starten
+    Update(Option<String>),
+    Rollback,
+    Reboot,
     Setup,
     Search,
     Install(String),
@@ -175,6 +179,15 @@ fn installed_apps() -> Vec<(String, String)> {
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v
+}
+
+/// Befehl an lucent-init (z. B. „reboot“)
+fn init_command(cmd: &str) {
+    if let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) {
+        let _ = lsys::setsockopt_int(fd, lsys::SOL_SOCKET, lsys::SO_PASSCRED, 1);
+        let _ = lsys::sendto_unix(fd, cmd.as_bytes(), "/run/lucent/init.sock");
+        lsys::close(fd);
+    }
 }
 
 /// Befehl an lucent-net (Steuer-Socket, Absender wird vom Kernel beglaubigt)
@@ -446,7 +459,7 @@ struct App {
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
-    fields: [String; 7],
+    fields: [String; 8],
     disks: Vec<DiskInfo>,
     install_target: Option<String>,
     /// Netz, für das gerade das Passwort eingegeben wird
@@ -795,6 +808,7 @@ impl App {
                     }
                     self.dirty = true;
                 }
+                Some(Action::Reboot) => init_command("reboot"),
                 Some(Action::DiskCancel) => {
                     self.install_target = None;
                     wipe(&mut self.fields[6]);
@@ -843,7 +857,8 @@ impl App {
         let Some(i) = self.focus_field else { return };
         let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
             (Page::Network, _) => vec![5],
-            (Page::About, true) => vec![6],
+            (Page::About, true) => vec![7, 6],
+            (Page::About, false) => vec![7],
             (Page::Apps, true) => vec![3, 4],
             (Page::Apps, false) => vec![3],
             (_, true) => vec![0, 1, 2],
@@ -1030,6 +1045,11 @@ impl App {
         use Ctl::*;
         let mut rows = Vec::new();
         if let Some(j) = &self.job {
+            if matches!(j.action, Action::Update(_) | Action::Rollback) {
+                let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
+                rows.push(row2("Update läuft", step, Text("bitte warten …".into())));
+                return vec![Group { title: "Updates", rows }];
+            }
             if matches!(j.action, Action::DiskInstall(_)) {
                 let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
                 rows.push(row2("Installation läuft", step, Text("bitte warten …".into())));
@@ -1040,6 +1060,28 @@ impl App {
             if !m.is_empty() {
                 rows.push(row(if ok { "Fertig" } else { "Fehler" }, Text(m)));
             }
+        }
+        let mut groups = Vec::new();
+        {
+            let mut u = Vec::new();
+            let usb = self.add_action(Action::Update(None));
+            u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
+            u.push(row("Von Adresse", Input(7, "https://…/lucentos-update.efi")));
+            let url = self.fields[7].trim().to_string();
+            if !url.is_empty() {
+                let i = self.add_action(Action::Update(Some(url)));
+                u.push(row("", Act("Herunterladen und installieren".into(), i)));
+            }
+            if self.has_pw == Some(true) && self.install_target.is_none() {
+                u.push(row("Passwort", Field(6)));
+            }
+            let back = self.add_action(Action::Rollback);
+            u.push(row2("Vorherige Fassung", "Falls nach einem Update etwas nicht stimmt", Act("Zurück".into(), back)));
+            if self.status.as_ref().is_some_and(|(m, ok)| *ok && m.contains("Neustart")) {
+                let r = self.add_action(Action::Reboot);
+                u.push(row("", Act("Jetzt neu starten".into(), r)));
+            }
+            groups.push(Group { title: "Updates", rows: u });
         }
         if let Some(t) = self.install_target.clone() {
             let d = self.disks.iter().find(|d| d.name == t);
@@ -1052,7 +1094,8 @@ impl App {
             let no = self.add_action(Action::DiskCancel);
             rows.push(row("", Act("Löschen und installieren".into(), go)));
             rows.push(row("", Act("Abbrechen".into(), no)));
-            return vec![Group { title: "Auf Festplatte installieren", rows }];
+            groups.push(Group { title: "Auf Festplatte installieren", rows });
+            return groups;
         }
         let disks: Vec<(String, String, String, bool)> = self
             .disks
@@ -1070,7 +1113,8 @@ impl App {
         if rows.is_empty() {
             rows.push(row("Keine Festplatte gefunden", Text(String::new())));
         }
-        vec![Group { title: "Auf Festplatte installieren", rows }]
+        groups.push(Group { title: "Auf Festplatte installieren", rows });
+        groups
     }
 
     fn add_action(&mut self, a: Action) -> usize {
@@ -1090,7 +1134,7 @@ impl App {
         if let Some(j) = &self.job {
             let what = match &j.action {
                 Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
-                Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) => String::new(),
+                Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::Reboot => String::new(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
@@ -1136,7 +1180,7 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let mut c = Command::new(if matches!(a, Action::DiskInstall(_)) { install_bin() } else { box_bin() });
+        let mut c = Command::new(if matches!(a, Action::DiskInstall(_) | Action::Update(_) | Action::Rollback) { install_bin() } else { box_bin() });
         let mut needs_pw = false;
         let mut pw_field = 4;
         match &a {
@@ -1152,7 +1196,28 @@ impl App {
                 }
                 self.install_target = None;
             }
-            Action::DiskPick(_) | Action::DiskCancel => return,
+            Action::DiskPick(_) | Action::DiskCancel | Action::Reboot => return,
+            Action::Update(_) | Action::Rollback => {
+                match &a {
+                    Action::Update(Some(u)) => {
+                        c.args(["aktualisieren", u]);
+                    }
+                    Action::Update(None) => {
+                        c.arg("aktualisieren");
+                    }
+                    _ => {
+                        c.arg("zurueck");
+                    }
+                }
+                needs_pw = self.has_pw == Some(true);
+                pw_field = 6;
+                if needs_pw && self.fields[6].is_empty() {
+                    self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
+                    self.focus_field = Some(6);
+                    self.dirty = true;
+                    return;
+                }
+            }
             Action::Setup => {
                 c.arg("einrichten");
             }
@@ -1289,7 +1354,9 @@ impl App {
                 self.disks = list_disks();
                 ("Installiert. Ausschalten, den USB-Stick abziehen und neu starten.".into(), true)
             }
-            (Action::DiskPick(_) | Action::DiskCancel, _) => (String::new(), ok),
+            (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot, _) => (String::new(), ok),
+            (Action::Update(_), true) => ("Update geprüft und bereit – beim nächsten Neustart wird es gestartet. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true),
+            (Action::Rollback, true) => ("Nach dem Neustart läuft die vorherige Fassung".into(), true),
             (_, false) => (err, false),
         });
         if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {

@@ -8,6 +8,8 @@
 set -euo pipefail
 IMG="$1"
 DIR="$2"
+# Signiertes Update (lucentos-update.efi + .sig) aus dem Bau
+UPDATE_DIR="${3:-$(dirname "$IMG")}"
 mkdir -p "$DIR"
 LIVE="$DIR/live.img"
 ZIEL="$DIR/ziel.img"
@@ -31,6 +33,20 @@ MON="$DIR/monitor.sock"
 mon() { printf '%s\n' "$1" | socat - UNIX-CONNECT:"$MON" > /dev/null; }
 shot() { mon "screendump $DIR/$1.ppm"; sleep 1; pnmtopng "$DIR/$1.ppm" > "$DIR/$1.png" && rm -f "$DIR/$1.ppm"; }
 tippe() { for k in "$@"; do mon "sendkey $k"; sleep 0.25; done; }
+# Text tippen (deutsche Belegung: y/z vertauscht, „-“ auf slash, „/“ = Umschalt+7, „:“ = Umschalt+Punkt)
+text() {
+  local t="$1" i c k
+  for (( i=0; i<${#t}; i++ )); do
+    c="${t:i:1}"
+    case "$c" in
+      y) k=z ;; z) k=y ;; [a-x]) k="$c" ;; [0-9]) k="$c" ;;
+      .) k=dot ;; :) k=shift-dot ;; /) k=shift-7 ;; -) k=slash ;; ' ') k=spc ;; _) k=shift-slash ;;
+      *) echo "text: Zeichen $c fehlt"; exit 1 ;;
+    esac
+    mon "sendkey $k"; sleep 0.15
+  done
+  mon "sendkey ret"
+}
 
 start() { # $1 = Protokoll, dann Platten
   local log="$1"; shift
@@ -89,17 +105,43 @@ BLOCKS=$(dumpe2fs -h "$DIR/daten.ext4" 2>/dev/null | awk '/^Block count/ {print 
 debugfs -R "ls -l /system" "$DIR/daten.ext4" 2>/dev/null | head
 rm -f "$DIR/daten.ext4"
 
-echo "== 2. Nur die neue Platte"
+echo "== 2. Nur die neue Platte, dann Update (falsche Signatur, richtige Signatur, Neustart)"
+# Update-Dateien über HTTP bereitstellen (QEMU erreicht den Rechner als 10.0.2.2)
+WEB="$DIR/web"; mkdir -p "$WEB"
+cp "$UPDATE_DIR/lucentos-update.efi" "$UPDATE_DIR/lucentos-update.efi.sig" "$WEB/"
+head -c 2000000 /dev/urandom > "$WEB/kaputt.efi"; cp "$WEB/lucentos-update.efi.sig" "$WEB/kaputt.efi.sig"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WEB" > "$DIR/http.log" 2>&1 &
+HPID=$!
 start "$DIR/serial-2.log" "$ZIEL"
 shot 2-installiert-start
-stop
 grep -q "lucent-init: LucentOS Core startet" "$DIR/serial-2.log" || { cat "$DIR/serial-2.log"; fail "installiertes System startet nicht"; }
 grep -q "Datenpartition laut Starteintrag gewählt" "$DIR/serial-2.log" || fail "nicht über den eigenen Starteintrag gestartet"
 grep -q "Datenpartition /dev/vda2 eingehängt (Start Nr. 1)" "$DIR/serial-2.log" || fail "Datenpartition fehlt"
+mon "sendkey meta_l"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
+text "lucent-install aktualisieren http://10.0.2.2:8000/kaputt.efi"
+sleep 15
+text "lucent-install aktualisieren http://10.0.2.2:8000/lucentos-update.efi"
+for _ in $(seq 1 90); do sleep 1; grep -q "lucent-install: \(Update bereit\|Fehler: [^S]\)" "$DIR/serial-2.log" && break; done
+shot 2-update-bereit
+grep "lucent-install" "$DIR/serial-2.log" || true
+grep -q "lucent-install: Fehler: Signatur passt nicht" "$DIR/serial-2.log" || fail "falsch signiertes Update wurde nicht abgelehnt"
+grep -q "lucent-install: Update bereit" "$DIR/serial-2.log" || fail "Update nicht eingerichtet"
+tippe r e b o o t ret
+# Neustart ins Update, nach 40 s bestätigt lucent-init
+for _ in $(seq 1 $(( WAIT * 2 + 120 ))); do sleep 1; grep -q "lucent-install: Update übernommen\|lucent-install: Fehler" "$DIR/serial-2.log" && break; done
+shot 2-nach-update
+stop
+kill "$HPID" 2>/dev/null || true
+grep -q "lucent-init: Update wird erprobt" "$DIR/serial-2.log" || fail "Update wurde nicht gestartet (BootNext)"
+grep -q "lucent-install: Update übernommen" "$DIR/serial-2.log" || { grep lucent- "$DIR/serial-2.log"; fail "Update nicht übernommen"; }
+mdir -i "$ZIEL@@1M" ::/EFI/LucentOS
+mdir -i "$ZIEL@@1M" ::/EFI/LucentOS/lucent-alt.efi > /dev/null || fail "vorherige Fassung fehlt"
+mdir -i "$ZIEL@@1M" ::/EFI/LucentOS/lucent-neu.efi > /dev/null 2>&1 && fail "lucent-neu.efi liegt noch da"
 
 echo "== 3. Beide Platten: das installierte System nimmt seine eigene Datenpartition"
 start "$DIR/serial-3.log" "$LIVE" "$ZIEL"
 stop
+grep -q "Update wird erprobt" "$DIR/serial-3.log" && fail "nach dem Übernehmen startet wieder das Update"
 grep -q "Datenpartition /dev/vdb2 eingehängt" "$DIR/serial-3.log" || { grep lucent-init "$DIR/serial-3.log"; fail "falsche Datenpartition gewählt"; }
 echo "Installer-Test: ok"
 rm -f "$LIVE" "$ZIEL"

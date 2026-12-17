@@ -84,14 +84,17 @@ fn description(opt: &[u8]) -> String {
     String::from_utf16_lossy(&u)
 }
 
-/// Eintrag anlegen (oder einen alten „LucentOS“-Eintrag ersetzen) und an die erste Stelle setzen.
-pub fn install_entry(opt: &[u8], desc: &str) -> Result<u16, String> {
+/// Nummer eines Eintrags mit dieser Beschreibung
+fn find_entry(desc: &str) -> (Option<u16>, Vec<u16>) {
     let mut used = Vec::new();
     let mut ours = None;
     if let Ok(rd) = std::fs::read_dir(VARS) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             let Some(num) = n.strip_prefix("Boot").and_then(|r| r.strip_suffix(&format!("-{GLOBAL}"))) else { continue };
+            if num.len() != 4 {
+                continue;
+            }
             let Ok(num) = u16::from_str_radix(num, 16) else { continue };
             used.push(num);
             if read(&format!("Boot{num:04X}")).is_some_and(|d| description(&d) == desc) {
@@ -99,13 +102,47 @@ pub fn install_entry(opt: &[u8], desc: &str) -> Result<u16, String> {
             }
         }
     }
+    (ours, used)
+}
+
+/// Eintrag anlegen oder einen gleichnamigen ersetzen, ohne die Reihenfolge zu ändern
+pub fn set_entry(opt: &[u8], desc: &str) -> Result<u16, String> {
+    let (ours, used) = find_entry(desc);
     let num = ours.or_else(|| (0..0xffffu16).find(|n| !used.contains(n))).ok_or("kein freier Starteintrag")?;
     write(&format!("Boot{num:04X}"), opt)?;
+    Ok(num)
+}
+
+/// Eintrag anlegen (oder einen alten gleichnamigen ersetzen) und an die erste Stelle setzen.
+pub fn install_entry(opt: &[u8], desc: &str) -> Result<u16, String> {
+    let num = set_entry(opt, desc)?;
     let mut order: Vec<u16> = read("BootOrder").unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).filter(|&n| n != num).collect();
     order.insert(0, num);
     let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
     write("BootOrder", &bytes)?;
     Ok(num)
+}
+
+/// Nur beim nächsten Start diesen Eintrag nehmen (danach gilt wieder BootOrder)
+pub fn boot_next(num: u16) -> Result<(), String> {
+    write("BootNext", &num.to_le_bytes())
+}
+
+/// Eintrag mit dieser Beschreibung löschen
+pub fn remove_entry(desc: &str) {
+    if let (Some(num), _) = find_entry(desc) {
+        let p = path(&format!("Boot{num:04X}"));
+        unlock(&p);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Ist efivarfs eingehängt? Sonst einhängen.
+pub fn ensure_mounted() {
+    let mounted = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default().lines().any(|l| l.split(' ').nth(1) == Some(VARS));
+    if !mounted && std::path::Path::new(VARS).exists() {
+        let _ = lsys::mount("efivarfs", VARS, "efivarfs", 0, "");
+    }
 }
 
 #[cfg(test)]

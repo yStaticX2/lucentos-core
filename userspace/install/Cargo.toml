@@ -7,4 +7,5 @@ description = "Installiert LucentOS Core auf eine Festplatte (GPT, FAT32, UEFI-S
 [dependencies]
 lucent-crypto = { path = "../crypto" }
 lucent-pack = { path = "../pack" }
+lucent-fetch = { path = "../fetch" }
 lsys = { path = "../sys" }
