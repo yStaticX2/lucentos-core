@@ -2,7 +2,7 @@
 """Nachbau der GitHub-API für den Update-Test (privates Repo):
 
   Port 8000  /repos/x/y/releases/tags/test   Freigabe-JSON, nur mit richtigem Token
-             /api/assets/N                     → 302 auf Port 8001 (wie GitHub → S3)
+             /repos/x/y/releases/assets/N      → 302 auf Port 8001 (wie GitHub → S3)
   Port 8001  /dateien/NAME                     Datei; lehnt ab, wenn der Token mitkommt
 
   fake-github.py VERZEICHNIS TOKEN
@@ -37,11 +37,11 @@ class Api(http.server.BaseHTTPRequestHandler):
             return self.send(404, b'{"message":"Not Found"}')
         if self.path == "/repos/x/y/releases/tags/test":
             host = self.headers.get("Host", "10.0.2.2:8000")
-            assets = [{"url": f"http://{host}/api/assets/{i}", "id": i, "node_id": "x", "name": n,
+            assets = [{"url": f"http://{host}/repos/x/y/releases/assets/{i}", "id": i, "node_id": "x", "name": n,
                        "uploader": {"url": "http://example/users/u"}} for i, n in enumerate(NAMES)]
             body = json.dumps({"url": f"http://{host}/repos/x/y/releases/1", "tag_name": "test", "assets": assets}).encode()
             return self.send(200, body, [("Content-Type", "application/json")])
-        if self.path.startswith("/api/assets/"):
+        if self.path.startswith("/repos/x/y/releases/assets/"):
             if self.headers.get("Accept") != "application/octet-stream":
                 return self.send(415)
             name = NAMES[int(self.path.rsplit("/", 1)[1])]
