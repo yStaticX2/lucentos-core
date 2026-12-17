@@ -67,6 +67,13 @@
   übernimmt Einstellungen, Passwort, WLAN, Dateien und Apps und setzt einen eigenen
   UEFI-Starteintrag (efivarfs) mit `lucent.data=<GUID>`; lucent-init nimmt dann genau diese
   Datenpartition, auch wenn der USB-Stick noch steckt. In CI per QEMU geprüft
+- Online-Updates wie bei Arch (ANLEITUNG-UPDATES.md): Versionsdatei `lucentos-update.txt`
+  (BUILD_ID) in der Vorabversion „test“ des privaten Repos, Lesezugang per GitHub-Token
+  (Einstellungen oder USB-Stick, nur root lesbar), Prüfung durch lucent-init 3 min nach dem
+  Start und alle 6 h, Hinweis „Update verfügbar“ im Desktop, „Aktualisieren“ macht System +
+  Apps (`lucent-box aktualisieren` = pacman -Syu). Token geht nie an den Dateiserver nach der
+  Weiterleitung. In CI gegen nachgebaute GitHub-API geprüft. Update-Schlüssel: GitHub-Geheimnis
+  UPDATE_SIGNING_KEY (Kopie beim Nutzer in ~/.lucentos/update-key.pem)
 - ISO (UEFI, hybrid, 52 MB) neben dem Image: CD/DVD, VMs, Rufus/Ventoy/dd; Live-System im RAM,
   Installer findet den Kernel im ISO9660. In CI geprüft (CD, Installation, als USB-Stick)
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
@@ -76,9 +83,7 @@
 1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
    Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
 2. WLAN: versteckte Netze, WPA3 mit H2E (für 6 GHz), WPA2 mit PMF-Pflicht; Test auf echter Hardware
-3. Updates direkt aus der Vorabversion „test“ anbieten (Adresse in den Einstellungen
-   vorbelegen, Versionsvergleich). Update-Schlüssel ist seit 17.12.2026 als GitHub-Geheimnis
-   UPDATE_SIGNING_KEY hinterlegt (Kopie beim Nutzer in ~/.lucentos/update-key.pem)
+3. Schutz gegen Zurückstufen: Versionsdatei mitsignieren (bisher nur der Kernel signiert)
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
    - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,
      pacman-key einrichten, yay aus dem AUR bauen
