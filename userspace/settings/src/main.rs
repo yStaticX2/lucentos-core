@@ -147,6 +147,14 @@ enum Action {
     DiskInstall(String),
     /// Update: von USB-Stick (None) oder Adresse; zurück zur alten Fassung; neu starten
     Update(Option<String>),
+    /// Online: nach Updates sehen; System + Apps aktualisieren; nur Apps
+    UpdateCheck,
+    UpdateAll,
+    AppsUpdate,
+    /// Lesezugang (GitHub-Token) aus Feld 8 speichern, von USB-Stick lesen, Feld zeigen
+    TokenSave,
+    TokenStick,
+    TokenEdit,
     Rollback,
     Reboot,
     Setup,
@@ -459,9 +467,14 @@ struct App {
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
-    fields: [String; 8],
+    fields: [String; 9],
     disks: Vec<DiskInfo>,
     install_target: Option<String>,
+    /// Passwort für den zweiten Schritt von „Aktualisieren“ (Apps nach dem System)
+    chain_pw: Option<String>,
+    token_edit: bool,
+    /// Ein System-Update wartet auf den Neustart
+    sys_ready: bool,
     /// Netz, für das gerade das Passwort eingegeben wird
     wifi_target: Option<String>,
     actions: Vec<Action>,
@@ -500,6 +513,9 @@ impl App {
             wifi_target: None,
             disks: Vec::new(),
             install_target: None,
+            chain_pw: None,
+            token_edit: false,
+            sys_ready: false,
             job: None,
             results: Vec::new(),
             installed: Vec::new(),
@@ -809,6 +825,11 @@ impl App {
                     self.dirty = true;
                 }
                 Some(Action::Reboot) => init_command("reboot"),
+                Some(Action::TokenEdit) => {
+                    self.token_edit = true;
+                    self.focus_field = Some(8);
+                    self.dirty = true;
+                }
                 Some(Action::DiskCancel) => {
                     self.install_target = None;
                     wipe(&mut self.fields[6]);
@@ -857,8 +878,8 @@ impl App {
         let Some(i) = self.focus_field else { return };
         let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
             (Page::Network, _) => vec![5],
-            (Page::About, true) => vec![7, 6],
-            (Page::About, false) => vec![7],
+            (Page::About, true) => vec![8, 6],
+            (Page::About, false) => vec![8],
             (Page::Apps, true) => vec![3, 4],
             (Page::Apps, false) => vec![3],
             (_, true) => vec![0, 1, 2],
@@ -1045,9 +1066,15 @@ impl App {
         use Ctl::*;
         let mut rows = Vec::new();
         if let Some(j) = &self.job {
-            if matches!(j.action, Action::Update(_) | Action::Rollback) {
+            if matches!(j.action, Action::Update(_) | Action::Rollback | Action::UpdateAll | Action::AppsUpdate | Action::UpdateCheck | Action::TokenSave | Action::TokenStick) {
                 let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
-                rows.push(row2("Update läuft", step, Text("bitte warten …".into())));
+                let what = match j.action {
+                    Action::AppsUpdate => "Apps werden aktualisiert",
+                    Action::UpdateCheck => "Suche nach Updates",
+                    Action::TokenSave | Action::TokenStick => "Lesezugang wird gespeichert",
+                    _ => "Update läuft",
+                };
+                rows.push(row2(what, step, Text("bitte warten …".into())));
                 return vec![Group { title: "Updates", rows }];
             }
             if matches!(j.action, Action::DiskInstall(_)) {
@@ -1064,17 +1091,40 @@ impl App {
         let mut groups = Vec::new();
         {
             let mut u = Vec::new();
-            let usb = self.add_action(Action::Update(None));
-            u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
-            u.push(row("Von Adresse", Input(7, "https://…/lucentos-update.efi")));
-            let url = self.fields[7].trim().to_string();
-            if !url.is_empty() {
-                let i = self.add_action(Action::Update(Some(url)));
-                u.push(row("", Act("Herunterladen und installieren".into(), i)));
+            // Ergebnis der letzten Online-Prüfung (lucent-init prüft alle 6 Stunden)
+            let st = std::fs::read_to_string("/run/lucent/update").unwrap_or_default();
+            let get = |k: &str| st.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+            let check = self.add_action(Action::UpdateCheck);
+            let box_ready = std::path::Path::new(BOX_ROOT_DONE).exists();
+            match get("stand").as_str() {
+                "neu" => {
+                    let all = self.add_action(Action::UpdateAll);
+                    let sub = if box_ready { "System und Apps aktualisieren, danach neu starten" } else { "Herunterladen, prüfen, danach neu starten" };
+                    u.push(row2(format!("Update verfügbar: {}", get("version")), sub, Act("Aktualisieren".into(), all)));
+                }
+                "aktuell" => u.push(row2("LucentOS ist aktuell", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
+                "fehler" => u.push(row2("Prüfen fehlgeschlagen", get("fehler"), Act("Erneut prüfen".into(), check))),
+                _ => u.push(row2("Noch nicht geprüft", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
+            }
+            if box_ready {
+                let apps = self.add_action(Action::AppsUpdate);
+                u.push(row2("Apps aus dem Arch-Container", "Wie „pacman -Syu“", Act("Aktualisieren".into(), apps)));
             }
             if self.has_pw == Some(true) && self.install_target.is_none() {
                 u.push(row("Passwort", Field(6)));
             }
+            if get("zugang") == "nein" || self.token_edit {
+                u.push(row2("Lesezugang (GitHub-Token)", "Für Updates aus dem privaten Repo – nur Leserechte", Field(8)));
+                let save = self.add_action(Action::TokenSave);
+                let stick = self.add_action(Action::TokenStick);
+                u.push(row("", Act("Speichern".into(), save)));
+                u.push(row2("", format!("Oder „{}“ mit dem Token auf einen USB-Stick legen", "lucentos-zugang.txt"), Act("Vom USB-Stick lesen".into(), stick)));
+            } else if !st.is_empty() {
+                let edit = self.add_action(Action::TokenEdit);
+                u.push(row2("Lesezugang", "eingetragen", Act("Ändern".into(), edit)));
+            }
+            let usb = self.add_action(Action::Update(None));
+            u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
             let back = self.add_action(Action::Rollback);
             u.push(row2("Vorherige Fassung", "Falls nach einem Update etwas nicht stimmt", Act("Zurück".into(), back)));
             if self.status.as_ref().is_some_and(|(m, ok)| *ok && m.contains("Neustart")) {
@@ -1135,6 +1185,8 @@ impl App {
             let what = match &j.action {
                 Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
                 Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::Reboot => String::new(),
+                Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit => String::new(),
+                Action::AppsUpdate => "Apps werden aktualisiert".to_string(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
@@ -1180,9 +1232,12 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let mut c = Command::new(if matches!(a, Action::DiskInstall(_) | Action::Update(_) | Action::Rollback) { install_bin() } else { box_bin() });
+        let mut c = Command::new(if matches!(a, Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick) { install_bin() } else { box_bin() });
         let mut needs_pw = false;
         let mut pw_field = 4;
+        // Zweite Zeile auf stdin (Token), Passwort aus einer Kette statt aus dem Feld
+        let mut extra: Option<String> = None;
+        let mut pw_override: Option<String> = None;
         match &a {
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
@@ -1196,7 +1251,48 @@ impl App {
                 }
                 self.install_target = None;
             }
-            Action::DiskPick(_) | Action::DiskCancel | Action::Reboot => return,
+            Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit => return,
+            Action::UpdateCheck => {
+                c.arg("pruefen");
+            }
+            Action::UpdateAll | Action::AppsUpdate | Action::TokenSave | Action::TokenStick => {
+                match &a {
+                    Action::UpdateAll => {
+                        c.args(["aktualisieren", "online"]);
+                    }
+                    Action::AppsUpdate => {
+                        c.arg("aktualisieren");
+                    }
+                    Action::TokenSave => {
+                        c.arg("zugang");
+                        let t = self.fields[8].trim().to_string();
+                        if t.is_empty() {
+                            self.status = Some(("Bitte zuerst den Token eingeben".into(), false));
+                            self.focus_field = Some(8);
+                            self.dirty = true;
+                            return;
+                        }
+                        extra = Some(t);
+                    }
+                    _ => {
+                        c.args(["zugang", "--stick"]);
+                    }
+                }
+                needs_pw = self.has_pw == Some(true);
+                pw_field = 6;
+                if let Some(p) = self.chain_pw.take() {
+                    pw_override = Some(p);
+                } else if needs_pw && self.fields[6].is_empty() {
+                    self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
+                    self.focus_field = Some(6);
+                    self.dirty = true;
+                    return;
+                }
+                if matches!(a, Action::UpdateAll) && needs_pw && std::path::Path::new(BOX_ROOT_DONE).exists() {
+                    // für den zweiten Schritt (Apps) aufheben
+                    self.chain_pw = Some(self.fields[6].clone());
+                }
+            }
             Action::Update(_) | Action::Rollback => {
                 match &a {
                     Action::Update(Some(u)) => {
@@ -1240,7 +1336,7 @@ impl App {
                 }
             }
         }
-        c.stdin(if needs_pw { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.stdin(if needs_pw || extra.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match c.spawn() {
             Ok(ch) => ch,
             Err(e) => {
@@ -1249,15 +1345,27 @@ impl App {
                 return;
             }
         };
-        if needs_pw {
-            if let Some(mut si) = child.stdin.take() {
-                let mut line = self.fields[pw_field].clone();
+        if let Some(mut si) = child.stdin.take() {
+            let mut line = String::new();
+            if needs_pw {
+                line = pw_override.take().unwrap_or_else(|| self.fields[pw_field].clone());
                 line.push('\n');
-                let _ = si.write_all(line.as_bytes());
-                wipe(&mut line);
             }
+            if let Some(e) = extra.as_mut() {
+                line.push_str(e);
+                line.push('\n');
+                wipe(e);
+            }
+            let _ = si.write_all(line.as_bytes());
+            wipe(&mut line);
+        }
+        if let Some(p) = pw_override.as_mut() {
+            wipe(p);
         }
         wipe(&mut self.fields[6]);
+        if matches!(a, Action::TokenSave) {
+            wipe(&mut self.fields[8]);
+        }
         #[allow(unused_mut)]
         let mut fds = [-1, -1];
         #[cfg(unix)]
@@ -1354,13 +1462,44 @@ impl App {
                 self.disks = list_disks();
                 ("Installiert. Ausschalten, den USB-Stick abziehen und neu starten.".into(), true)
             }
-            (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot, _) => (String::new(), ok),
+            (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit, _) => (String::new(), ok),
             (Action::Update(_), true) => ("Update geprüft und bereit – beim nächsten Neustart wird es gestartet. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true),
             (Action::Rollback, true) => ("Nach dem Neustart läuft die vorherige Fassung".into(), true),
+            (Action::UpdateCheck, true) => (String::new(), true),
+            (Action::UpdateAll, true) => {
+                self.sys_ready = true;
+                ("Update geprüft und bereit – Neustart zum Übernehmen. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true)
+            }
+            (Action::UpdateAll, false) if err.contains("ist aktuell") => ("LucentOS ist aktuell".into(), true),
+            (Action::AppsUpdate, true) if self.sys_ready => ("System und Apps aktualisiert – Neustart zum Übernehmen".into(), true),
+            (Action::AppsUpdate, true) => ("Apps sind auf dem neuesten Stand".into(), true),
+            (Action::TokenSave | Action::TokenStick, true) => {
+                self.token_edit = false;
+                ("Lesezugang gespeichert".into(), true)
+            }
             (_, false) => (err, false),
         });
         if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
             wipe(&mut self.fields[4]);
+        }
+        // Wie „pacman -Syu“: nach dem System gleich die Apps; nach neuem Zugang gleich prüfen
+        let sys_done = matches!(j.action, Action::UpdateAll) && self.status.as_ref().is_some_and(|s| s.1);
+        if sys_done && std::path::Path::new(BOX_ROOT_DONE).exists() {
+            let before = self.status.clone();
+            self.start(Action::AppsUpdate);
+            if self.job.is_some() {
+                self.status = before;
+            }
+        } else if matches!(j.action, Action::TokenSave | Action::TokenStick) && ok {
+            self.start(Action::UpdateCheck);
+        }
+        if let Some(p) = self.chain_pw.as_mut() {
+            if self.job.is_none() {
+                wipe(p);
+            }
+        }
+        if self.job.is_none() {
+            self.chain_pw = None;
         }
         self.installed = installed_apps();
         self.dirty = true;

@@ -535,6 +535,7 @@ fn help() {
          Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
          \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
          \x20 lucent-box installieren PAKET…\n\
+         \x20 lucent-box aktualisieren        (alle Apps, wie pacman -Syu)\n\
          \x20 lucent-box entfernen PAKET…"
     );
 }
@@ -569,11 +570,13 @@ fn main() {
             }
             export_apps(root, apps);
         }
-        "suche" | "installieren" | "entfernen" => {
+        "suche" | "installieren" | "entfernen" | "aktualisieren" => {
             if !ready(root) {
                 die("noch nicht eingerichtet – zuerst: lucent-box einrichten");
             }
-            if cmd != "suche" {
+            if cmd == "aktualisieren" {
+                authorize();
+            } else if cmd != "suche" {
                 check_pkgs(&rest);
                 authorize();
             }
@@ -584,7 +587,10 @@ fn main() {
             }
             sync_password(&u);
             let mut c = Command::new("pacman");
-            if cmd == "installieren" {
+            if cmd == "aktualisieren" {
+                // Wie „pacman -Syu“: alle Apps im Container auf den neuesten Stand
+                c.args(["-Syu", "--noconfirm", "--noprogressbar", "--color", "never"]);
+            } else if cmd == "installieren" {
                 c.args(["-Syu", "--noconfirm", "--needed", "--noprogressbar", "--color", "never"]);
             } else {
                 c.args(["-Rns", "--noconfirm", "--noprogressbar", "--color", "never"]);

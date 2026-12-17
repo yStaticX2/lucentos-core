@@ -13,6 +13,7 @@ mod efi;
 mod fat;
 mod gpt;
 mod update;
+mod online;
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -462,6 +463,32 @@ fn main() {
             let _ = std::fs::create_dir_all(WORK);
             install(disk, keep, kernel);
         }
+        Some("pruefen") => {
+            if lsys::geteuid() != 0 || lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
+                die("braucht Root-Rechte (Datei muss setuid root sein)");
+            }
+            online::check(args.iter().any(|a| a == "--still"));
+        }
+        Some(cmd @ ("zugang" | "quelle")) => {
+            if lsys::getuid() != 0 {
+                authorize();
+            }
+            if lsys::geteuid() != 0 || lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
+                die("braucht Root-Rechte (Datei muss setuid root sein)");
+            }
+            if cmd == "zugang" && args.iter().any(|a| a == "--stick") {
+                let _ = std::fs::create_dir_all(WORK);
+                online::set_token(&online::token_from_stick());
+            } else if cmd == "zugang" {
+                // Token als nächste Zeile auf stdin (nicht als Argument: das sähe jeder in /proc)
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                online::set_token(&line);
+            } else {
+                online::set_source(args.get(1).map(String::as_str).unwrap_or(""));
+            }
+            println!("ok");
+        }
         Some(cmd @ ("aktualisieren" | "bestaetigen" | "zurueck")) => {
             if lsys::getuid() != 0 {
                 if cmd == "bestaetigen" {
@@ -480,7 +507,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten] | aktualisieren [DATEI|URL] | zurueck");
+            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten] | pruefen | aktualisieren [online|DATEI|URL] | zurueck | zugang (Token auf stdin) | quelle [URL]");
             std::process::exit(2);
         }
     }

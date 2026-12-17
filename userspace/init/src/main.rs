@@ -65,6 +65,8 @@ fn main() {
     if update_pending {
         log("Update wird erprobt");
     }
+    // Online nach Updates sehen: 3 Minuten nach dem Start, danach alle 6 Stunden
+    let mut next_check = booted + UPDATE_CHECK_FIRST;
 
     let halt = loop {
         let timeout = sup
@@ -72,6 +74,8 @@ fn main() {
             .map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32)
             .unwrap_or(-1);
         let timeout = if update_pending { if timeout < 0 { 5000 } else { timeout.min(5000) } } else { timeout };
+        let to_check = next_check.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32;
+        let timeout = if timeout < 0 { to_check } else { timeout.min(to_check) };
 
         let mut fds = [
             lsys::PollFd::new(sigfd),
@@ -98,6 +102,15 @@ fn main() {
             }
         }
         sup.tick(Instant::now());
+        if Instant::now() >= next_check {
+            next_check = Instant::now() + UPDATE_CHECK_EVERY;
+            let _ = std::process::Command::new("/bin/lucent-install")
+                .args(["pruefen", "--still"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
         if update_pending && booted.elapsed() >= UPDATE_TRIAL {
             if process_running("lucent-shell") {
                 log("Update läuft stabil – wird übernommen");
@@ -114,6 +127,8 @@ fn main() {
 
 /// So lange muss ein neues System laufen, bevor es Standard wird
 const UPDATE_TRIAL: std::time::Duration = std::time::Duration::from_secs(40);
+const UPDATE_CHECK_FIRST: std::time::Duration = std::time::Duration::from_secs(180);
+const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 fn process_running(name: &str) -> bool {
     std::fs::read_dir("/proc").map(|rd| rd.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).map(|c| c.trim() == name).unwrap_or(false))).unwrap_or(false)

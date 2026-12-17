@@ -88,6 +88,7 @@ fn data_guid() -> Option<String> {
 /// Update holen: Datei, http(s)-Adresse oder (ohne Angabe) von einem USB-Stick
 fn fetch(source: Option<&str>) -> (Vec<u8>, Vec<u8>) {
     match source {
+        Some("online") => crate::online::download(),
         Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
             step("Update herunterladen");
             let roots = lucent_crypto::x509::Roots::load(lucent_fetch::ROOTS);

@@ -159,6 +159,8 @@ pub struct Desktop {
     damage: Rect,
     pub actions: Vec<Action>,
     clock_text: String,
+    /// Build-Nummer, zu der schon „Update verfügbar“ gemeldet wurde
+    update_seen: String,
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
@@ -227,6 +229,7 @@ impl Desktop {
             damage: Rect::new(0, 0, w, h),
             actions: Vec::new(),
             clock_text: String::new(),
+            update_seen: String::new(),
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
@@ -285,6 +288,17 @@ impl Desktop {
             local.time_hm()
         };
         let net = net_info();
+        // Neues Update (lucent-init lässt regelmäßig prüfen): einmal je Fassung Bescheid geben
+        if let Ok(u) = std::fs::read_to_string("/run/lucent/update") {
+            let get = |k: &str| u.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+            let build = get("build");
+            if get("stand") == "neu" && build != self.update_seen {
+                self.update_seen = build;
+                if !self.settings.bool("notifications.dnd") {
+                    self.notes.push("update", "Update verfügbar", "Einstellungen → Über LucentOS → Aktualisieren");
+                }
+            }
+        }
         // Verbindung hergestellt oder verloren: kurz Bescheid geben (nicht beim Start).
         if !self.clock_text.is_empty() && net.up != self.net.up && !self.settings.bool("notifications.dnd") {
             if net.up {

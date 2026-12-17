@@ -174,11 +174,29 @@ impl Read for Body {
 
 /// GET mit bis zu 10 Weiterleitungen. Liefert die endgültige Adresse und den Körper.
 pub fn get(url: &str, roots: &Roots) -> Result<(Url, Body), String> {
+    get_with(url, roots, &[])
+}
+
+/// GET mit eigenen Kopfzeilen (z. B. Zugangsschlüssel). Sie gehen nur an den ersten Rechner:
+/// bei einer Weiterleitung auf einen anderen Rechner werden sie weggelassen.
+pub fn get_with(url: &str, roots: &Roots, headers: &[(&str, &str)]) -> Result<(Url, Body), String> {
     let mut u = Url::parse(url)?;
+    let first = (u.host.clone(), u.port, u.https);
     for _ in 0..10 {
         let mut c = connect(&u, roots)?;
         let host = if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
-        write!(c, "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: lucent-fetch/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n", u.path).map_err(|e| e.to_string())?;
+        let mut extra = String::new();
+        let mut accept = "*/*";
+        if (u.host.clone(), u.port, u.https) == first {
+            for (k, v) in headers {
+                if k.eq_ignore_ascii_case("accept") {
+                    accept = v;
+                } else {
+                    extra.push_str(&format!("{k}: {v}\r\n"));
+                }
+            }
+        }
+        write!(c, "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: lucent-fetch/0.1\r\nAccept: {accept}\r\n{extra}Connection: close\r\n\r\n", u.path).map_err(|e| e.to_string())?;
         let mut r = BufReader::with_capacity(64 * 1024, c);
         let mut line = String::new();
         r.read_line(&mut line).map_err(|e| format!("{}: {e}", u.host))?;
@@ -224,8 +242,12 @@ pub fn get(url: &str, roots: &Roots) -> Result<(Url, Body), String> {
 }
 
 /// Herunterladen in eine Datei (erst unter .part, dann umbenannt).
-pub fn download(url: &str, path: &str, roots: &Roots, mut progress: impl FnMut(u64, Option<u64>)) -> Result<u64, String> {
-    let (_, mut body) = get(url, roots)?;
+pub fn download(url: &str, path: &str, roots: &Roots, progress: impl FnMut(u64, Option<u64>)) -> Result<u64, String> {
+    download_with(url, path, roots, &[], progress)
+}
+
+pub fn download_with(url: &str, path: &str, roots: &Roots, headers: &[(&str, &str)], mut progress: impl FnMut(u64, Option<u64>)) -> Result<u64, String> {
+    let (_, mut body) = get_with(url, roots, headers)?;
     let part = format!("{path}.part");
     let mut f = std::fs::File::create(&part).map_err(|e| format!("{part}: {e}"))?;
     let mut buf = vec![0u8; 64 * 1024];

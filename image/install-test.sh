@@ -117,17 +117,41 @@ echo "== 2. Nur die neue Platte, dann Update (falsche Signatur, richtige Signatu
 WEB="$DIR/web"; mkdir -p "$WEB"
 cp "$UPDATE_DIR/lucentos-update.efi" "$UPDATE_DIR/lucentos-update.efi.sig" "$WEB/"
 head -c 2000000 /dev/urandom > "$WEB/kaputt.efi"; cp "$WEB/lucentos-update.efi.sig" "$WEB/kaputt.efi.sig"
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WEB" > "$DIR/http.log" 2>&1 &
+python3 -m http.server 8002 --bind 127.0.0.1 --directory "$WEB" > "$DIR/http.log" 2>&1 &
 HPID=$!
-start "$DIR/serial-2.log" "$ZIEL"
+# Online-Update wie aus dem privaten GitHub-Repo: Nachbau der API mit Token-Pflicht
+TOKEN="testtoken_abcdefghijklmnopqrstuvwxyz0123"
+printf 'build=299912312359\nversion=Test-Update\n' > "$WEB/lucentos-update.txt"
+python3 "$(dirname "$0")/fake-github.py" "$WEB" "$TOKEN" &
+GPID=$!
+# USB-Stick mit dem Lesezugang (GPT, eine FAT32-Partition)
+STICK="$DIR/stick.img"
+rm -f "$STICK" "$DIR/stick-part.img"
+truncate -s 40M "$STICK"
+printf 'label: gpt\nstart=2048, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sfdisk -q "$STICK"
+truncate -s 38M "$DIR/stick-part.img"
+mkfs.vfat -n STICK "$DIR/stick-part.img" > /dev/null
+printf '%s\n' "$TOKEN" > "$DIR/lucentos-zugang.txt"
+mcopy -i "$DIR/stick-part.img" "$DIR/lucentos-zugang.txt" ::/lucentos-zugang.txt
+dd if="$DIR/stick-part.img" of="$STICK" bs=1M seek=1 conv=notrunc status=none
+start "$DIR/serial-2.log" "$ZIEL" "$STICK"
 shot 2-installiert-start
 grep -q "lucent-init: LucentOS Core startet" "$DIR/serial-2.log" || { cat "$DIR/serial-2.log"; fail "installiertes System startet nicht"; }
 grep -q "Datenpartition laut Starteintrag gewählt" "$DIR/serial-2.log" || fail "nicht über den eigenen Starteintrag gestartet"
 grep -q "Datenpartition /dev/vda2 eingehängt (Start Nr. 1)" "$DIR/serial-2.log" || fail "Datenpartition fehlt"
 mon "sendkey meta_l"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
-text "lucent-install aktualisieren http://10.0.2.2:8000/kaputt.efi"
+text "lucent-install aktualisieren http://10.0.2.2:8002/kaputt.efi"
 sleep 15
-text "lucent-install aktualisieren http://10.0.2.2:8000/lucentos-update.efi"
+warte_auf() { for _ in $(seq 1 "$2"); do sleep 1; [ "$(grep -ac "$1" "$DIR/serial-2.log")" -ge "${3:-1}" ] && return 0; done; return 1; }
+text "lucent-install quelle http://10.0.2.2:8000/repos/x/y/releases/tags/test"
+sleep 3
+text "lucent-install pruefen"
+warte_auf "Update-Prüfung: stand=fehler" 30 || fail "ohne Lesezugang kein Fehler bei der Prüfung"
+text "lucent-install zugang --stick"
+warte_auf "Lesezugang gespeichert" 30 || fail "Lesezugang nicht vom USB-Stick übernommen"
+text "lucent-install pruefen"
+warte_auf "Update-Prüfung: stand=neu" 30 || fail "neues Update online nicht erkannt"
+text "lucent-install aktualisieren online"
 for _ in $(seq 1 90); do sleep 1; grep -q "lucent-install: \(Update bereit\|Fehler: [^S]\)" "$DIR/serial-2.log" && break; done
 shot 2-update-bereit
 grep "lucent-install" "$DIR/serial-2.log" || true
@@ -138,7 +162,10 @@ tippe r e b o o t ret
 for _ in $(seq 1 $(( WAIT * 2 + 120 ))); do sleep 1; grep -q "lucent-install: Update übernommen\|Desktop läuft nicht" "$DIR/serial-2.log" && break; done
 shot 2-nach-update
 stop
-kill "$HPID" 2>/dev/null || true
+kill "$HPID" "$GPID" 2>/dev/null || true
+echo "---- Nachbau GitHub ----"; cat "$WEB/fake-github.log"
+grep -q "^dateien /dateien/lucentos-update.efi?signiert=1 auth=nein" "$WEB/fake-github.log" || fail "Update nicht über die Weiterleitung geladen"
+grep -q "^dateien .*auth=ja" "$WEB/fake-github.log" && fail "Token wurde an den Dateiserver weitergegeben"
 [ "$(grep -ac "lucent-init: LucentOS Core startet" "$DIR/serial-2.log")" -ge 2 ] || fail "kein Neustart nach „reboot“"
 grep -q "lucent-init: Update wird erprobt" "$DIR/serial-2.log" || fail "Update wurde nicht gestartet (BootNext)"
 grep -q "lucent-install: Update übernommen" "$DIR/serial-2.log" || { grep lucent- "$DIR/serial-2.log"; fail "Update nicht übernommen"; }

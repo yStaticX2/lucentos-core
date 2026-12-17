@@ -81,9 +81,16 @@ if [ -n "${LUCENT_UPDATE_PUBKEY:-}" ]; then
   printf '%s\n' "$LUCENT_UPDATE_PUBKEY" > "$RFS/etc/lucent/update-key"
 fi
 # Fassung (Datum und Commit) für „Über LucentOS“
+# BUILD_ID (JJJJMMTThhmm, UTC) wächst mit jedem Bau – daran erkennt das System neue Updates.
+BUILD_ID="${LUCENT_BUILD_ID:-$(date -u +%Y%m%d%H%M)}"
 VER="0.1 ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
-grep -v '^VERSION=' "$RFS/etc/os-release" > "$WORK/os-release" || true
+grep -v '^VERSION=\|^BUILD_ID=' "$RFS/etc/os-release" > "$WORK/os-release" || true
 echo "VERSION=\"$VER\"" >> "$WORK/os-release"
+echo "BUILD_ID=$BUILD_ID" >> "$WORK/os-release"
+printf 'build=%s\nversion=%s\n' "$BUILD_ID" "$VER" > "$OUT/build-info"
+# Woher Online-Updates kommen (GitHub-Vorabversion; privat → Lesezugang nötig)
+mkdir -p "$RFS/etc/lucent"
+echo "${LUCENT_UPDATE_SOURCE:-https://api.github.com/repos/yStaticX2/lucentos-core/releases/tags/test}" > "$RFS/etc/lucent/update-source"
 cp "$WORK/os-release" "$RFS/etc/os-release"
 # Wurzelzertifikate für HTTPS (Mozilla-Liste, wie sie Debian/Ubuntu ausliefert)
 mkdir -p "$RFS/etc/ssl"

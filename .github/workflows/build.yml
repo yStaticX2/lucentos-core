@@ -72,6 +72,9 @@ jobs:
         run: |
           cp out/BOOTX64.EFI out/lucentos-update.efi
           openssl dgst -sha256 -sign "$UPDATE_KEY_FILE" -out out/lucentos-update.efi.sig out/lucentos-update.efi
+          # Versionsdatei: daran sieht das installierte System, ob es etwas Neues gibt
+          { cat out/build-info; echo "sha256=$(sha256sum out/lucentos-update.efi | cut -d' ' -f1)"; } > out/lucentos-update.txt
+          cat out/lucentos-update.txt
           ls -l out/lucentos-update.efi*
 
       - name: Kernel-Übersetzungen sichern
@@ -159,7 +162,7 @@ jobs:
           (cd out && sha256sum lucentos-core.img lucentos-core.img.xz lucentos-core.iso > SHA256SUMS)
           gh release view test > /dev/null 2>&1 || gh release create test --prerelease --title "Testversion" --notes "Automatisch aus main gebaut"
           gh release upload test out/lucentos-core.img.xz out/lucentos-core.iso out/SHA256SUMS --clobber
-          if [ "$UPDATE_KEY_REAL" = 1 ]; then gh release upload test out/lucentos-update.efi out/lucentos-update.efi.sig --clobber; fi
+          if [ "$UPDATE_KEY_REAL" = 1 ]; then gh release upload test out/lucentos-update.efi out/lucentos-update.efi.sig out/lucentos-update.txt --clobber; fi
           gh release edit test --notes "Automatisch aus main gebaut: ${{ github.sha }} (Lauf ${{ github.run_id }})"
 
       - name: Bildschirmfotos in eigenen Zweig
