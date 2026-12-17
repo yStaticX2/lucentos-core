@@ -464,19 +464,18 @@ impl Drm {
         }
     }
 
-    /// Bild des Hardware-Zeigers austauschen
-    pub fn set_cursor(&mut self, img: &[u32]) {
-        if let Some((_, map, _, _)) = self.cursor {
+    /// Bild und Hotspot des Hardware-Zeigers austauschen
+    pub fn set_cursor_hot(&mut self, img: &[u32], hx: i32, hy: i32) {
+        if let Some((h, map, ..)) = self.cursor {
             unsafe {
                 for (i, p) in img.iter().take(64 * 64).enumerate() {
                     *map.add(i) = *p;
                 }
             }
             // Gleicher Puffer: neu setzen, damit der Treiber das Bild übernimmt
-            if let Some((h, ..)) = self.cursor {
-                let mut c = Cursor2 { flags: CURSOR_BO, crtc_id: self.crtc, width: 64, height: 64, handle: h, hot_x: 1, hot_y: 1, ..Default::default() };
-                let _ = ioc(self.fd, CURSOR2, &mut c);
-            }
+            let mut c = Cursor2 { flags: CURSOR_BO, crtc_id: self.crtc, width: 64, height: 64, handle: h, hot_x: hx, hot_y: hy, ..Default::default() };
+            let _ = ioc(self.fd, CURSOR2, &mut c);
+            self.cursor = Some((h, map, hx, hy));
         }
     }
 

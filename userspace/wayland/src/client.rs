@@ -81,6 +81,10 @@ pub struct Window {
     clip_text: String,
     /// Seriennummer der letzten Taste/des letzten Klicks (für set_selection)
     serial: u32,
+    /// wp_cursor_shape_device_v1 und zuletzt gesetzte Form
+    shape_dev: u32,
+    shape: u32,
+    enter_serial: u32,
 }
 
 const TEXT_MIMES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"];
@@ -148,6 +152,9 @@ impl Window {
             source: 0,
             clip_text: String::new(),
             serial: 0,
+            shape_dev: 0,
+            shape: 0,
+            enter_serial: 0,
         };
 
         // Registry abfragen und mit einem Sync auf die vollständige Liste warten.
@@ -217,6 +224,10 @@ impl Window {
             win.conn.send(win.seat, seat::REQ_GET_POINTER, Args::new().u(win.pointer));
             win.keyboard = win.new_id();
             win.conn.send(win.seat, seat::REQ_GET_KEYBOARD, Args::new().u(win.keyboard));
+            if let Ok(sm) = bind(&mut win, "wp_cursor_shape_manager_v1", 1) {
+                win.shape_dev = win.new_id();
+                win.conn.send(sm, 1, Args::new().u(win.shape_dev).u(win.pointer));
+            }
             if let Ok(dm) = bind(&mut win, "wl_data_device_manager", 3) {
                 win.data_mgr = dm;
                 win.data_dev = win.new_id();
@@ -393,7 +404,11 @@ impl Window {
         if pointer_id != 0 && m.obj == pointer_id {
             match m.op {
                 pointer::EV_ENTER => {
-                    let _ = r.u();
+                    self.enter_serial = r.u();
+                    // Neue Oberfläche: Form gilt neu
+                    if self.shape_dev != 0 && self.shape > 1 {
+                        self.conn.send(self.shape_dev, 1, Args::new().u(self.enter_serial).u(self.shape));
+                    }
                     let _ = r.u();
                     let x = r.fixed() as f32 * self.scale;
                     let y = r.fixed() as f32 * self.scale;
@@ -491,6 +506,16 @@ impl Window {
         self.buf_w = w;
         self.buf_h = h;
         true
+    }
+
+    /// Zeigerform wünschen (Nummern wie wp_cursor_shape: 1 Pfeil, 4 Hand, 9 Text …)
+    pub fn set_cursor_shape(&mut self, shape: u32) {
+        if self.shape_dev == 0 || self.shape == shape {
+            return;
+        }
+        self.shape = shape;
+        self.conn.send(self.shape_dev, 1, Args::new().u(self.enter_serial).u(shape));
+        self.conn.flush();
     }
 
     /// Text in die Zwischenablage legen (für alle Programme)

@@ -31,6 +31,7 @@ const GLOBALS: &[(u32, &str, u32)] = &[
     (8, "zxdg_decoration_manager_v1", 1),
     (9, "wp_viewporter", 1),
     (10, "wp_fractional_scale_manager_v1", 1),
+    (11, "wp_cursor_shape_manager_v1", 1),
 ];
 
 const SERVER_ID_START: u32 = 0xff00_0000;
@@ -210,6 +211,8 @@ enum Obj {
     Viewport { surface: u32 },
     FracManager,
     Frac,
+    ShapeManager,
+    ShapeDevice,
 }
 
 fn kind(o: &Obj) -> &'static str {
@@ -245,6 +248,8 @@ fn kind(o: &Obj) -> &'static str {
         Obj::Viewport { .. } => "viewport",
         Obj::FracManager => "frac_manager",
         Obj::Frac => "frac",
+        Obj::ShapeManager => "shape_manager",
+        Obj::ShapeDevice => "shape_device",
     }
 }
 
@@ -277,6 +282,8 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("viewport", 0)
             | ("frac_manager", 0)
             | ("frac", 0)
+            | ("shape_manager", 0)
+            | ("shape_device", 0)
     )
 }
 
@@ -326,6 +333,8 @@ pub struct Server {
     popups: Vec<(u32, u32)>,
     next_client_id: u32,
     pointer_focus: Option<(u32, u32)>,
+    /// Gewünschte Zeigerform der App unter dem Zeiger (siehe cursor.rs)
+    pub pointer_shape: u32,
     /// Fenster mit Tastaturfokus (Toplevel)
     keyboard_focus: Option<u32>,
     /// Oberfläche, die gerade Tasten bekommt (bei offenem Menü das Popup)
@@ -362,6 +371,7 @@ impl Server {
             popups: Vec::new(),
             next_client_id: 1,
             pointer_focus: None,
+            pointer_shape: 1,
             keyboard_focus: None,
             kb_target: None,
             depressed: 0,
@@ -722,6 +732,30 @@ impl Server {
                 }
             }
 
+            // ---------------------------------------------------------- Zeigerform
+            ("shape_manager", 1) | ("shape_manager", 2) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::ShapeDevice, v: ver });
+            }
+            ("shape_device", 1) => {
+                let _serial = r.u();
+                let shape = r.u();
+                let cid = c.id;
+                if self.pointer_focus.map(|p| p.0) == Some(cid) && (1..=34).contains(&shape) {
+                    self.pointer_shape = shape;
+                }
+            }
+            // wl_pointer.set_cursor: ohne Bild = Zeiger ausblenden; eigene Zeigerbilder der
+            // Apps zeigen wir (noch) nicht, dann bleibt der Pfeil
+            ("pointer", 0) => {
+                let _serial = r.u();
+                let surface = r.u();
+                let cid = c.id;
+                if self.pointer_focus.map(|p| p.0) == Some(cid) {
+                    self.pointer_shape = if surface == 0 { 0 } else { 1 };
+                }
+            }
+
             // ---------------------------------------------------------- Eingabe
             ("seat", 0) => {
                 let id = r.u();
@@ -1044,6 +1078,7 @@ impl Server {
             8 => Obj::DecoManager,
             9 => Obj::Viewporter,
             10 => Obj::FracManager,
+            11 => Obj::ShapeManager,
             _ => return,
         };
         c.objs.insert(id, Ent { o, v });
@@ -1615,6 +1650,7 @@ impl Server {
         if want == self.pointer_focus {
             return;
         }
+        self.pointer_shape = 1;
         if let Some((oc, os)) = self.pointer_focus.take() {
             if let Some(ci) = self.ci(oc) {
                 let serial = self.next_serial();

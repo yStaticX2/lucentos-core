@@ -605,6 +605,7 @@ fn run() -> Result<(), String> {
             }
         }
 
+        win.set_cursor_shape(9);
         if app.term.dirty && win.can_draw() {
             app.term.dirty = false;
             win.draw(|px, w, h| app.draw(px, w, h));

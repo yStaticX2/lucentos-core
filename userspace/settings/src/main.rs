@@ -317,7 +317,10 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             },
             Group {
                 title: "Zeiger",
-                rows: vec![row("Zeigergröße", Seg("cursor.size", &[("1", "Normal"), ("1.4", "Groß"), ("1.8", "Sehr groß")]))],
+                rows: vec![
+                    row("Zeigergröße", Seg("cursor.size", &[("1", "Normal"), ("1.4", "Groß"), ("1.8", "Sehr groß")])),
+                    row("Zeigerfarbe", Seg("cursor.style", &[("hell", "Hell"), ("dunkel", "Dunkel"), ("akzent", "Akzent")])),
+                ],
             },
         ],
         Page::Network | Page::Display | Page::Sound => Vec::new(),
@@ -1960,6 +1963,8 @@ fn run() -> Result<(), String> {
                 app.paste(&t);
             }
         }
+        // Über Textfeldern den Textcursor zeigen
+        win.set_cursor_shape(if matches!(app.hover, Some(Hit::Field(_))) || app.msel.dragging() { 9 } else { 1 });
         if app.dirty && win.can_draw() {
             app.dirty = false;
             let _ = vw;

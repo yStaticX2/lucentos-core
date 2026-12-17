@@ -157,12 +157,13 @@ pub struct Desktop {
     pub h: i32,
     pub s: f32,
     pub settings: Settings,
-    pal: Palette,
+    pub pal: Palette,
     fonts: Fonts,
     icons: IconCache,
     wallpaper: Image,
     /// Weichgezeichnetes Hintergrundbild für Glas (mit den Werten, für die es gilt)
     wall_blur: Option<(Image, [u32; 3])>,
+    cursor_hot: (i32, i32),
     /// Vorberechnete Schattenmasken (Breite, Höhe, Radius, Unschärfe) → (Maske, Rand)
     shadows: Vec<([u32; 4], std::rc::Rc<(Vec<u8>, i32)>)>,
     zone: Zone,
@@ -222,6 +223,9 @@ pub struct Desktop {
     frame_now: u64,
 }
 
+/// Höhe der Titelzeile (logische Pixel)
+pub const TITLE_H: f32 = 34.0;
+
 fn now_unix() -> i64 {
     #[cfg(target_arch = "wasm32")]
     {
@@ -259,6 +263,7 @@ impl Desktop {
             icons: IconCache::new(),
             wallpaper: glass::aurora(w, h),
             wall_blur: None,
+            cursor_hot: (1, 1),
             shadows: Vec::new(),
             zone: Zone::load(),
             apps: apps::load(),
@@ -310,6 +315,14 @@ impl Desktop {
     pub fn use_software_cursor(&mut self, img: Vec<u32>) {
         self.sw_cursor = true;
         self.cursor_img = Some(Image { w: 64, h: 64, px: img });
+    }
+
+    /// Zeigerbild mit Hotspot (ohne Hardware-Zeiger)
+    pub fn use_software_cursor_hot(&mut self, img: Vec<u32>, hx: i32, hy: i32) {
+        self.use_software_cursor(img);
+        self.cursor_hot = (hx, hy);
+        let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
+        self.add_damage(Rect::new(x - 66, y - 66, 132, 132));
     }
 
     fn px(&self, v: f32) -> i32 {
@@ -924,7 +937,7 @@ impl Desktop {
     pub fn add_window(&mut self, title: &str, app_id: &str, w: i32, h: i32, decorated: bool, now: u64) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        let title_h = if decorated { self.px(44.0) } else { 0 };
+        let title_h = if decorated { self.px(TITLE_H) } else { 0 };
         let fw = w.min(self.w - self.px(40.0));
         let fh = (h + title_h).min(self.h - self.px(80.0));
         let n = self.windows.len() as i32;
@@ -999,7 +1012,7 @@ impl Desktop {
     }
 
     pub fn body_rect(&self, w: &Window) -> Rect {
-        let th = if w.decorated { self.px(44.0) } else { 0 };
+        let th = if w.decorated { self.px(TITLE_H) } else { 0 };
         Rect::new(w.frame.x, w.frame.y + th, w.frame.w, w.frame.h - th)
     }
 
@@ -1091,7 +1104,7 @@ impl Desktop {
     // ------------------------------------------------------------------ Größe, Andocken, Arbeitsflächen
 
     fn title_h(&self) -> i32 {
-        self.px(44.0)
+        self.px(TITLE_H)
     }
 
     /// Platz für Fenster: Bildschirm ohne Leiste, mit etwas Abstand
@@ -1213,6 +1226,44 @@ impl Desktop {
     }
 
     /// Fensterkante unter dem Zeiger (auch knapp außerhalb des Rahmens).
+    /// Zeigerform hier (Formnummern wie wp_cursor_shape; `client` = Wunsch der App darunter)
+    pub fn cursor_shape(&self, client: u32) -> u32 {
+        if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news.is_some() || self.mode_confirm.is_some() {
+            return 1;
+        }
+        let by_edges = |e: u8| match e {
+            5 | 10 => 29,
+            6 | 9 => 28,
+            1 | 2 => 26,
+            _ => 27,
+        };
+        match self.drag {
+            Some(Drag::Resize { edges, .. }) => return by_edges(edges),
+            Some(Drag::Move { .. }) => return 1,
+            _ => {}
+        }
+        let (x, y) = self.pointer;
+        if self.bar_rect().contains(x as i32, y as i32) {
+            return 1;
+        }
+        if let Some((_, e)) = self.edge_at(x, y) {
+            if e != 0 {
+                return by_edges(e);
+            }
+        }
+        match self.window_at(x, y) {
+            Some(i) => {
+                let w = &self.windows[i];
+                if w.content.is_some() && self.body_rect(w).contains(x as i32, y as i32) {
+                    client
+                } else {
+                    1
+                }
+            }
+            None => 1,
+        }
+    }
+
     fn edge_at(&self, x: f32, y: f32) -> Option<(u32, u8)> {
         let band = self.px(6.0);
         let (x, y) = (x as i32, y as i32);
@@ -1297,9 +1348,9 @@ impl Desktop {
     }
 
     fn title_button_in(&self, f: Rect, n: i32) -> Rect {
-        let sz = self.px(24.0);
-        let x = f.right() - self.px(10.0) - sz - n * (sz + self.px(6.0));
-        Rect::new(x, f.y + self.px(10.0), sz, sz)
+        let sz = self.px(20.0);
+        let x = f.right() - self.px(8.0) - sz - n * (sz + self.px(6.0));
+        Rect::new(x, f.y + (self.px(TITLE_H) - sz) / 2, sz, sz)
     }
 
     fn title_button_at(&self, w: &Window, x: f32, y: f32) -> Option<u8> {
@@ -1462,7 +1513,7 @@ impl Desktop {
         }
         let bg = if active { self.pal.window } else { self.pal.window_inactive };
         // Undurchsichtiger Inhalt in voller Größe: Glas nur für die Titelzeile
-        let th0 = (self.px(44.0) as f32 * scale) as i32;
+        let th0 = (self.px(TITLE_H) as f32 * scale) as i32;
         let full_opaque = {
             let w = &self.windows[idx];
             let body = self.body_rect(w);
@@ -1487,7 +1538,7 @@ impl Desktop {
         cv.set_clip(old_clip);
 
         // Titelzeile
-        let th = (self.px(44.0) as f32 * scale) as i32;
+        let th = (self.px(TITLE_H) as f32 * scale) as i32;
         cv.fill_rect(Rect::new(r.x, r.y + th - 1, r.w, 1), self.pal.line);
         if let Some(f) = self.fonts.bold() {
             let size = 13.0 * s * scale;
@@ -1508,7 +1559,7 @@ impl Desktop {
                     _ => self.pal.hover,
                 };
                 cv.fill_circle(cb.x as f32 + cb.w as f32 / 2.0, cb.y as f32 + cb.h as f32 / 2.0, cb.w as f32 / 2.0, bgc);
-                let isz = self.px(14.0);
+                let isz = self.px(12.0);
                 let ic = if hot { Color::WHITE } else { self.pal.text_dim };
                 self.icons.draw(cv, icon, cb.x + (cb.w - isz) / 2, cb.y + (cb.h - isz) / 2, isz, ic);
             }
@@ -1599,7 +1650,7 @@ impl Desktop {
         }
         if self.sw_cursor {
             if let Some(img) = &self.cursor_img {
-                cv.draw_image(img, self.pointer.0 as i32 - 1, self.pointer.1 as i32 - 1, 1.0);
+                cv.draw_image(img, self.pointer.0 as i32 - self.cursor_hot.0, self.pointer.1 as i32 - self.cursor_hot.1, 1.0);
             }
         }
         cv.reset_clip();
@@ -1669,8 +1720,8 @@ impl Desktop {
         self.pointer = (x.clamp(0.0, self.w as f32 - 1.0), y.clamp(0.0, self.h as f32 - 1.0));
         let (x, y) = self.pointer;
         if self.sw_cursor {
-            self.add_damage(Rect::new(old.0 as i32 - 2, old.1 as i32 - 2, 36, 36));
-            self.add_damage(Rect::new(x as i32 - 2, y as i32 - 2, 36, 36));
+            self.add_damage(Rect::new(old.0 as i32 - 66, old.1 as i32 - 66, 132, 132));
+            self.add_damage(Rect::new(x as i32 - 66, y as i32 - 66, 132, 132));
         }
         if self.lock.is_some() {
             return;
@@ -1682,7 +1733,7 @@ impl Desktop {
                 // Titelzeile bleibt immer greifbar: nicht unter der Leiste, nicht unter dem Rand
                 let wa = self.work_area();
                 let top_min = wa.y;
-                let top_max = (wa.bottom() - self.px(44.0)).max(top_min);
+                let top_max = (wa.bottom() - self.px(TITLE_H)).max(top_min);
                 let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
                 let (tile, frame, restore) = (w.tile, w.frame, w.restore);
                 // Angedocktes Fenster losziehen: frühere Größe, Zeiger bleibt an derselben Stelle der Titelzeile

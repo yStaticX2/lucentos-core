@@ -13,6 +13,7 @@
 
 mod apps;
 mod calc;
+mod cursor;
 mod desktop;
 mod drm;
 mod input;
@@ -38,6 +39,21 @@ fn main() {
             eprintln!("lucent-shell: {e}");
             std::process::exit(1);
         }
+        return;
+    }
+    // Alle Zeigerformen als Bild (zum Ansehen): --zeiger datei.png
+    if args.get(1).map(|s| s.as_str()) == Some("--zeiger") {
+        let mut img = Image::new(64 * 12, 64 * 3);
+        img.canvas().clear(lucent_ui::Color::rgb(0x50, 0x50, 0x58));
+        for (row, style) in ["hell", "dunkel", "akzent"].iter().enumerate() {
+            for (col, n) in [1u32, 9, 4, 13, 26, 27, 28, 29, 8, 15, 6, 0].iter().enumerate() {
+                let (px, hx, hy) = cursor::image(*n, style, 1.6, lucent_ui::Color::rgb(0x0A, 0x84, 0xFF));
+                let c = Image { w: 64, h: 64, px };
+                img.canvas().draw_image(&c, col as i32 * 64, row as i32 * 64, 1.0);
+                img.canvas().fill_rect(lucent_ui::Rect::new(col as i32 * 64 + hx, row as i32 * 64 + hy, 1, 1), lucent_ui::Color::rgb(255, 0, 0));
+            }
+        }
+        std::fs::write(&args[2], lucent_ui::png::encode(&img)).expect("PNG");
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("--bench") {
@@ -163,13 +179,6 @@ fn run() -> Result<(), String> {
         desk.ask_mode_confirm(&drm.current, now_ms());
     }
     let mut quit = false;
-    let mut cursor_scale = desk.settings.num("cursor.size", 1.0);
-    if (cursor_scale - 1.0).abs() > 0.01 {
-        drm.set_cursor(&drm::cursor_image(cursor_scale));
-    }
-    if !drm.has_hw_cursor() {
-        desk.use_software_cursor(drm::cursor_image(cursor_scale));
-    }
     let mut input = input::Input::new();
     apply_input_prefs(&desk, &mut input);
 
@@ -201,6 +210,8 @@ fn run() -> Result<(), String> {
     if !switched && init_request("haspass").as_deref() == Some("yes") {
         desk.lock(true, now_ms(), false);
     }
+    // Zeigerform: (Form, Stil, Größe) des gerade gezeigten Bildes
+    let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
@@ -208,6 +219,22 @@ fn run() -> Result<(), String> {
     loop {
         let now = now_ms();
         let animating = desk.animating(now);
+        // Zeigerform nachführen (Rand → Größenpfeile, Textfeld → Textcursor …)
+        {
+            let shape = desk.cursor_shape(server.pointer_shape);
+            let style = desk.settings.get("cursor.style").to_string();
+            let size = desk.settings.num("cursor.size", 1.0);
+            if (shape, &style, size) != (cursor_state.0, &cursor_state.1, cursor_state.2) {
+                let (img, hx, hy) = cursor::image(shape, &style, size, desk.pal.accent);
+                if drm.has_hw_cursor() {
+                    drm.set_cursor_hot(&img, hx, hy);
+                    drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
+                } else {
+                    desk.use_software_cursor_hot(img, hx, hy);
+                }
+                cursor_state = (shape, style, size);
+            }
+        }
 
         if desk.has_damage() && !drm.flip_pending && drm.screen_on {
             let dmg = desk.take_damage();
@@ -274,14 +301,6 @@ fn run() -> Result<(), String> {
                 server.set_scale(s, &mut desk);
                 apply_input_prefs(&desk, &mut input);
                 server.set_repeat(desk.settings.num("input.repeat_rate", 30.0) as i32, desk.settings.num("input.repeat_delay", 300.0) as i32);
-                let cs = desk.settings.num("cursor.size", 1.0);
-                if (cs - cursor_scale).abs() > 0.01 {
-                    cursor_scale = cs;
-                    drm.set_cursor(&drm::cursor_image(cs));
-                    if !drm.has_hw_cursor() {
-                        desk.use_software_cursor(drm::cursor_image(cs));
-                    }
-                }
             }
         }
         if fds[3].readable() {

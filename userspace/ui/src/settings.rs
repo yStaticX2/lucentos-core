@@ -18,6 +18,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("display.mode_prev", ""),
     ("display.confirm", "0"),
     ("cursor.size", "1"),
+    ("cursor.style", "hell"),
     ("glass.mode", "liquid"),
     ("glass.tint", "#5E5CE6"),
     ("glass.intensity", "60"),
