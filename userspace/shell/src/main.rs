@@ -327,6 +327,7 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
                 }
             }
             Action::KeyToClient(id, code, pressed) => server.key(id, code, pressed),
+            Action::ModKey(code, pressed) => server.mod_key(code, pressed),
             Action::PointerToClient(id, x, y) => {
                 over_window = true;
                 server.motion(id, x, y)

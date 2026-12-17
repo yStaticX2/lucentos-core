@@ -30,6 +30,9 @@ pub enum Action {
     Close(u32),
     /// Taste an das fokussierte Fenster weiterreichen
     KeyToClient(u32, u16, bool),
+    /// Umschalt/Strg/Alt/Super gedrückt oder losgelassen, ohne dass es an eine App geht
+    /// (Suche, Menü, Sperre offen): nur den Zustand der Modifikatoren nachführen
+    ModKey(u16, bool),
     /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
     PointerToClient(u32, f32, f32),
     ButtonToClient(u32, u16, bool),
@@ -1113,7 +1116,13 @@ impl Desktop {
                 let old = cv.clip();
                 cv.set_clip(old.intersect(&r));
                 if (scale - 1.0).abs() < 0.005 {
-                    cv.draw_image(img, r.x, r.y, 1.0);
+                    if popup {
+                        cv.draw_image(img, r.x, r.y, 1.0);
+                    } else {
+                        // Apps aus dem Arch-Container zeichnen oft eckig: alle vier Ecken abrunden
+                        let shape = RRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32, radius, true);
+                        blit_rounded(cv, img, r, &shape, radius, true);
+                    }
                 } else {
                     let dst = Rect::new(r.x, r.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
                     cv.draw_image_scaled(img, dst, 1.0);
@@ -1164,7 +1173,7 @@ impl Desktop {
             let w = &self.windows[idx];
             if let Some(img) = &w.content {
                 if (scale - 1.0).abs() < 0.005 {
-                    blit_rounded(cv, img, body, &shape, radius);
+                    blit_rounded(cv, img, body, &shape, radius, false);
                 } else {
                     let dst = Rect::new(body.x, body.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
                     let old = cv.clip();
@@ -1283,7 +1292,10 @@ impl Desktop {
         }
         match self.drag {
             Some(Drag::Move { id, mut ox, oy, sx, sy }) => {
-                let top_min = self.bar_rect().bottom() - self.px(40.0);
+                // Titelzeile bleibt immer greifbar: nicht unter der Leiste, nicht unter dem Rand
+                let wa = self.work_area();
+                let top_min = wa.y;
+                let top_max = (wa.bottom() - self.px(44.0)).max(top_min);
                 let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
                 let (tile, frame, restore) = (w.tile, w.frame, w.restore);
                 // Angedocktes Fenster losziehen: frühere Größe, Zeiger bleibt an derselben Stelle der Titelzeile
@@ -1296,12 +1308,12 @@ impl Desktop {
                         w.tile = Tile::Free;
                     }
                     self.drag = Some(Drag::Move { id, ox, oy, sx, sy });
-                    self.set_frame(id, Rect::new((x - ox) as i32, ((y - oy) as i32).max(top_min), restore.w, restore.h));
+                    self.set_frame(id, Rect::new((x - ox) as i32, ((y - oy) as i32).clamp(top_min, top_max), restore.w, restore.h));
                 } else {
                     self.damage_window(id);
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
                         w.frame.x = (x - ox) as i32;
-                        w.frame.y = ((y - oy) as i32).max(top_min);
+                        w.frame.y = ((y - oy) as i32).clamp(top_min, top_max);
                     }
                     self.damage_window(id);
                 }
@@ -1538,17 +1550,20 @@ impl Desktop {
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
         if self.lock.is_some() {
-            if !was_mod && pressed {
+            if was_mod {
+                self.actions.push(Action::ModKey(code, pressed));
+            } else if pressed {
                 self.lock_key(code, now);
             }
             return true;
         }
         if was_mod {
             // Umschalt, Strg usw. auch an die App (sie verfolgt die Modifikatoren selbst)
-            if matches!(self.overlay, Overlay::None) {
-                if let Some(id) = self.focused() {
-                    self.actions.push(Action::KeyToClient(id, code, pressed));
-                }
+            // Sonst bleibt z. B. Super nach Super+L oder Super+Leertaste für die App „gedrückt“
+            // und jede Taste wirkt als Kürzel statt als Eingabe.
+            match self.focused().filter(|_| matches!(self.overlay, Overlay::None)) {
+                Some(id) => self.actions.push(Action::KeyToClient(id, code, pressed)),
+                None => self.actions.push(Action::ModKey(code, pressed)),
             }
             if code == 125 || code == 126 {
                 if pressed {
@@ -1870,13 +1885,13 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
 }
 
 /// Fensterinhalt zeichnen; Pixel außerhalb der abgerundeten Form werden ausgeblendet.
-fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32) {
+fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32, top: bool) {
     let (x, y) = (body.x, body.y);
     let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip()).intersect(&body);
     let zone = (radius * 1.2).ceil() as i32 + 1;
     let bottom = body.bottom();
     for py in dst.y..dst.bottom() {
-        let corner_row = py >= bottom - zone;
+        let corner_row = py >= bottom - zone || (top && py < body.y + zone);
         let srow = ((py - y) * img.w) as usize;
         for px in dst.x..dst.right() {
             let mut s = img.px[srow + (px - x) as usize];

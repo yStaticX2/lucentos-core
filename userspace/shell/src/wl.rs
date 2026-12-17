@@ -1484,10 +1484,24 @@ impl Server {
         }
     }
 
-    pub fn key(&mut self, win: u32, code: u16, pressed: bool) {
-        if self.keyboard_focus != Some(win) {
-            self.set_keyboard_focus(Some(win));
+    /// Modifikator ohne Tastenereignis: Zustand nachführen und der App den neuen Stand melden.
+    pub fn mod_key(&mut self, code: u16, pressed: bool) {
+        let old = (self.depressed, self.locked);
+        self.track_mods(code, pressed);
+        if (self.depressed, self.locked) == old {
+            return;
         }
+        let Some((cid, _)) = self.kb_target else { return };
+        let Some(ci) = self.ci(cid) else { return };
+        let serial = self.next_serial();
+        let (dep, lock) = (self.depressed, self.locked);
+        let c = &mut self.clients[ci];
+        for (k, _) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+            c.conn.send(k, 4, Args::new().u(serial).u(dep).u(0).u(lock).u(0));
+        }
+    }
+
+    fn track_mods(&mut self, code: u16, pressed: bool) {
         let altgr = if self.layout == Layout::De { xkb::MOD5 } else { xkb::MOD1 };
         let bit = match code {
             42 | 54 => xkb::SHIFT,
@@ -1497,7 +1511,6 @@ impl Server {
             125 | 126 => xkb::MOD4,
             _ => 0,
         };
-        let old = (self.depressed, self.locked);
         if bit != 0 {
             if pressed {
                 self.depressed |= bit;
@@ -1508,6 +1521,14 @@ impl Server {
         if code == 58 && pressed {
             self.locked ^= xkb::LOCK;
         }
+    }
+
+    pub fn key(&mut self, win: u32, code: u16, pressed: bool) {
+        if self.keyboard_focus != Some(win) {
+            self.set_keyboard_focus(Some(win));
+        }
+        let old = (self.depressed, self.locked);
+        self.track_mods(code, pressed);
         let Some((cid, _)) = self.kb_target else { return };
         let Some(ci) = self.ci(cid) else { return };
         let (serial, t) = (self.next_serial(), self.time());
