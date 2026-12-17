@@ -3,6 +3,7 @@ name: LucentOS Core bauen
 on:
   push:
     branches: [main]
+    paths-ignore: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'STAND.md']
   pull_request:
   workflow_dispatch:
 

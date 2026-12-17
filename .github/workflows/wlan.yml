@@ -1,0 +1,21 @@
+name: WLAN testen
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'userspace/net/**', 'userspace/crypto/**', 'userspace/sys/**']
+  workflow_dispatch:
+
+jobs:
+  wlan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq hostapd iw wireless-regdb linux-modules-extra-$(uname -r) musl-tools > /dev/null || true
+          rustup target add x86_64-unknown-linux-musl
+      - name: WLAN-Test (mac80211_hwsim + hostapd)
+        run: sudo -E bash image/wlan-test.sh
