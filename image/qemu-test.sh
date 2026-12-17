@@ -51,6 +51,9 @@ warte() {
 }
 warte
 shot boot
+# Erster Start: Fenster „LucentOS wurde aktualisiert“ mit Enter schließen
+mon "sendkey ret"
+sleep 2
 
 # Super-Taste allein öffnet die Suche, dann „te“ tippen.
 mon "sendkey meta_l"
@@ -138,6 +141,10 @@ grep -q "lucent-shell: 1024x768 @" "$DIR/serial.log" || { echo "FEHLER: Desktop 
 FIRST=$(grep -a -m1 -o "lucent-shell: [0-9]*x[0-9]* @" "$DIR/serial.log")
 AFTER=$(grep -a -A100000 "lucent-shell: 1024x768 @" "$DIR/serial.log" | grep -a -o "lucent-shell: [0-9]*x[0-9]* @" | sed -n 2p)
 [ "$AFTER" = "$FIRST" ] || { echo "FEHLER: Modus nicht zurückgestellt ($FIRST → $AFTER)"; exit 1; }
+
+# Neuigkeiten: genau einmal (nach dem Bestätigen nicht mehr, auch nicht nach dem Neustart)
+N=$(grep -a -c "lucent-shell: Neuigkeiten für Build" "$DIR/serial.log" || true)
+[ "$N" = 1 ] || { echo "FEHLER: Neuigkeiten-Fenster $N-mal gezeigt (erwartet: 1)"; exit 1; }
 
 if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
   echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2

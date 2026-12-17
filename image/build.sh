@@ -92,6 +92,9 @@ printf 'build=%s\nversion=%s\n' "$BUILD_ID" "$VER" > "$OUT/build-info"
 mkdir -p "$RFS/etc/lucent"
 echo "${LUCENT_UPDATE_SOURCE:-https://api.github.com/repos/yStaticX2/lucentos-core/releases/tags/test}" > "$RFS/etc/lucent/update-source"
 cp "$WORK/os-release" "$RFS/etc/os-release"
+# Neuigkeiten für das Fenster nach einem Update: oberster Abschnitt aus NEUIGKEITEN.md
+mkdir -p "$RFS/usr/share/lucent"
+awk '/^## /{n++} n==1' "$ROOT/NEUIGKEITEN.md" > "$RFS/usr/share/lucent/neuigkeiten.txt"
 # Wurzelzertifikate für HTTPS (Mozilla-Liste, wie sie Debian/Ubuntu ausliefert)
 mkdir -p "$RFS/etc/ssl"
 cp /etc/ssl/certs/ca-certificates.crt "$RFS/etc/ssl/certs.pem"

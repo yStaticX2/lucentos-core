@@ -19,7 +19,7 @@ use lucent_ui::time::{DateTime, Zone};
 
 #[path = "quick.rs"]
 mod quick;
-pub use quick::QuickKind;
+pub use quick::{News, QuickKind};
 
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
 
@@ -42,6 +42,8 @@ pub enum Action {
     /// Neuen Bildschirmmodus behalten / zurückstellen
     ModeKeep,
     ModeRevert,
+    /// Neuigkeiten gelesen: Build merken
+    NewsSeen(String),
     /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
     PointerToClient(u32, f32, f32),
     ButtonToClient(u32, u16, bool),
@@ -188,6 +190,8 @@ pub struct Desktop {
     vol_card: Option<String>,
     /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
     mode_confirm: Option<(String, u64)>,
+    /// Fenster „LucentOS wurde aktualisiert“
+    news: Option<quick::News>,
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
@@ -271,6 +275,7 @@ impl Desktop {
             vol_drag: false,
             vol_card: None,
             mode_confirm: None,
+            news: None,
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
@@ -1407,6 +1412,7 @@ impl Desktop {
             self.draw_bar(cv);
             self.draw_overlay(cv, now);
             self.draw_mode_confirm(cv);
+            self.draw_news(cv);
         }
         if !covered {
             let geo = self.notes_geo();
@@ -1615,6 +1621,13 @@ impl Desktop {
             if pressed {
                 let p = self.pointer;
                 self.mode_confirm_input(Some(p), None);
+            }
+            return;
+        }
+        if self.news.is_some() {
+            if pressed && code == 0x110 {
+                let p = self.pointer;
+                self.news_input(Some(p), None);
             }
             return;
         }
@@ -1857,6 +1870,12 @@ impl Desktop {
         if self.mode_confirm.is_some() {
             if pressed {
                 self.mode_confirm_input(None, Some(key));
+            }
+            return true;
+        }
+        if self.news.is_some() {
+            if pressed {
+                self.news_input(None, Some(key));
             }
             return true;
         }

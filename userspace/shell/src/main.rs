@@ -72,6 +72,12 @@ fn preview(args: &[String]) {
         "menu" => d.preview_menu(),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
         "ton" => d.preview_quick(desktop::QuickKind::Volume),
+        "neu" => {
+            let text = "## 17.12.2026\n- Neuer Dateimanager „Dateien“: kopieren, verschieben, umbenennen, Papierkorb und Archive entpacken (zip, tar, tar.gz, tar.zst)\n- Schnellmenüs für WLAN und Lautstärke in der Leiste\n- Fenster lassen sich minimieren und maximieren\n- Neue Einstellungsseiten: Bildschirm, Ton, Maus & Tastatur\n- Weichere Animationen beim Wechseln der Arbeitsflächen\n- Terminal: schlichter Prompt, wahlweise fish\n";
+            if let Some(n) = desktop::News::parse("202612172100", "0.1 (2026-12-17, abc1234)", text) {
+                d.show_news(n);
+            }
+        }
         "lock" => d.preview_lock(),
         "notify" => d.preview_notes(),
         "windows" => {
@@ -131,6 +137,11 @@ fn run() -> Result<(), String> {
     write_display_info(&drm);
 
     let mut desk = Desktop::new(drm.width, drm.height, desktop::FONT_DIR);
+    // Nach einem Update einmal zeigen, was neu ist
+    if let Some(n) = pending_news() {
+        eprintln!("lucent-shell: Neuigkeiten für Build {} gezeigt", n.build);
+        desk.show_news(n);
+    }
     // Neuer Bildschirmmodus: 15 Sekunden zum Bestätigen, sonst zurück
     if desk.settings.get("display.confirm") == "1" {
         desk.ask_mode_confirm(&drm.current, now_ms());
@@ -331,6 +342,13 @@ fn run() -> Result<(), String> {
                 let answer = init_request(&format!("auth\n{pw}")).unwrap_or_default();
                 lock::clear(&mut pw);
                 desk.unlock_result(&answer, now_ms());
+            }
+            Action::NewsSeen(build) => {
+                let p = news_seen_path();
+                if let Some(d) = std::path::Path::new(&p).parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(&p, format!("{build}\n"));
             }
             Action::ModeKeep => {
                 desk.settings.set("display.confirm", "0");
@@ -572,4 +590,23 @@ fn init_command(cmd: &str) {
         let _ = lsys::sendto_unix(fd, cmd.as_bytes(), "/run/lucent/init.sock");
         lsys::close(fd);
     }
+}
+
+fn news_seen_path() -> String {
+    let base = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into())));
+    format!("{base}/lucent/neuigkeiten-gesehen")
+}
+
+/// Neuigkeiten, wenn dieser Build noch nicht bestätigt wurde
+fn pending_news() -> Option<desktop::News> {
+    let os = std::fs::read_to_string("/etc/os-release").ok()?;
+    let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_matches('"').to_string());
+    let build = field("BUILD_ID=")?;
+    let version = field("VERSION=").unwrap_or_default();
+    let seen = std::fs::read_to_string(news_seen_path()).unwrap_or_default();
+    if seen.trim() == build {
+        return None;
+    }
+    let text = std::fs::read_to_string("/usr/share/lucent/neuigkeiten.txt").ok()?;
+    desktop::News::parse(&build, &version, &text)
 }

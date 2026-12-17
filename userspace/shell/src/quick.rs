@@ -458,3 +458,167 @@ impl Desktop {
         }
     }
 }
+
+// ---------------------------------------------------------------------- Neuigkeiten nach Updates
+
+/// Inhalt des Fensters „Neu in LucentOS“
+#[derive(Clone)]
+pub struct News {
+    pub build: String,
+    pub version: String,
+    pub title: String,
+    pub items: Vec<String>,
+}
+
+impl News {
+    /// Aus /usr/share/lucent/neuigkeiten.txt (erste Zeile Überschrift, dann „- Punkt“-Zeilen)
+    pub fn parse(build: &str, version: &str, text: &str) -> Option<News> {
+        let mut title = String::new();
+        let mut items: Vec<String> = Vec::new();
+        for l in text.lines() {
+            let t = l.trim();
+            if let Some(h) = t.strip_prefix("## ") {
+                if !title.is_empty() {
+                    break;
+                }
+                title = h.trim().to_string();
+            } else if let Some(p) = t.strip_prefix("- ") {
+                items.push(p.trim().to_string());
+            } else if !t.is_empty() && !t.starts_with('#') {
+                // Fortsetzungszeile eines Punkts
+                if let Some(last) = items.last_mut() {
+                    last.push(' ');
+                    last.push_str(t);
+                }
+            }
+        }
+        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items })
+    }
+}
+
+impl Desktop {
+    pub fn show_news(&mut self, n: News) {
+        self.news = Some(n);
+        self.damage_all();
+    }
+
+    /// Zeilenumbruch nach Breite
+    fn wrap(&self, text: &str, px: f32, max_w: f32) -> Vec<String> {
+        let Some(f) = self.fonts.ui() else { return vec![text.into()] };
+        let mut out = Vec::new();
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if !line.is_empty() && f.measure(&cand, px) > max_w {
+                out.push(std::mem::take(&mut line));
+                line = word.to_string();
+            } else {
+                line = cand;
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+        out
+    }
+
+    /// Zeilen des Fensters (bei Skalierung s) und Höhe
+    fn news_layout(&self) -> (Vec<(String, bool)>, i32) {
+        let Some(n) = &self.news else { return (Vec::new(), 0) };
+        let s = self.s;
+        let w = self.news_w();
+        let mut lines = Vec::new();
+        let max = 9;
+        for (i, it) in n.items.iter().enumerate() {
+            if i == max {
+                lines.push((format!("… und {} weitere Verbesserungen", n.items.len() - max), true));
+                break;
+            }
+            for (j, l) in self.wrap(it, 13.5 * s, (w - self.px(72.0)) as f32).into_iter().enumerate() {
+                lines.push((l, j == 0));
+            }
+        }
+        let h = self.px(128.0) + lines.len() as i32 * self.px(21.0) + self.px(70.0);
+        (lines, h.min(self.h - self.px(40.0)))
+    }
+
+    fn news_w(&self) -> i32 {
+        self.px(500.0).min(self.w - self.px(40.0))
+    }
+
+    fn news_geo(&self) -> (Rect, Rect) {
+        let (_, h) = self.news_layout();
+        let w = self.news_w();
+        let r = Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h);
+        let (bw, bh) = (self.px(140.0), self.px(38.0));
+        let ok = Rect::new(r.right() - self.px(20.0) - bw, r.bottom() - self.px(20.0) - bh, bw, bh);
+        (r, ok)
+    }
+
+    /// Klick/Taste bei offenem Fenster. true = verbraucht.
+    pub(super) fn news_input(&mut self, click: Option<(f32, f32)>, key: Option<Key>) -> bool {
+        if self.news.is_none() {
+            return false;
+        }
+        let (r, ok) = self.news_geo();
+        let close = match (click, key) {
+            (Some((x, y)), _) => ok.contains(x as i32, y as i32) || !r.contains(x as i32, y as i32),
+            (_, Some(Key::Enter | Key::Escape | Key::Char(' '))) => true,
+            _ => false,
+        };
+        if close {
+            if let Some(n) = self.news.take() {
+                self.actions.push(Action::NewsSeen(n.build));
+            }
+            self.damage_all();
+        }
+        true
+    }
+
+    pub(super) fn draw_news(&mut self, cv: &mut Canvas) {
+        let Some(n) = self.news.clone() else { return };
+        let (r, ok) = self.news_geo();
+        let (lines, _) = self.news_layout();
+        let s = self.s;
+        // Hintergrund leicht abdunkeln
+        cv.fill_rect(Rect::new(0, 0, self.w, self.h), Color::rgba(0, 0, 0, 0.28));
+        cv.shadow(r, 20.0 * s, 40.0 * s, 14.0 * s, self.pal.shadow);
+        glass::panel(cv, r, 20.0 * s, &self.pal, true);
+        let Some(f) = self.fonts.ui() else { return };
+        let b = self.fonts.bold().unwrap_or(f);
+        let x = (r.x + self.px(28.0)) as f32;
+        // Symbol: Kreis in Akzentfarbe mit Pfeil nach oben
+        let ic = self.px(40.0);
+        cv.fill_rrect(Rect::new(r.x + self.px(28.0), r.y + self.px(26.0), ic, ic), 12.0 * s, &Paint::Solid(self.pal.accent), true);
+        let isz = self.px(22.0);
+        self.icons.draw(cv, Icon::Up, r.x + self.px(28.0) + (ic - isz) / 2, r.y + self.px(26.0) + (ic - isz) / 2, isz, Color::WHITE);
+        let tx = x + self.px(54.0) as f32;
+        b.draw(cv, tx, (r.y + self.px(44.0)) as f32, "LucentOS wurde aktualisiert", 18.0 * s, self.pal.text);
+        // „0.1 (2026-12-17, abc1234)“ → „Version 0.1 · Stand 17.12.2026“
+        let ver = n.version.split(" (").next().unwrap_or(&n.version);
+        let sub = if n.title.is_empty() { format!("Version {ver} · Build {}", n.build) } else { format!("Version {ver} · Stand {}", n.title) };
+        let sub = f.ellipsize(&sub, 13.0 * s, (r.right() - self.px(28.0)) as f32 - tx);
+        f.draw(cv, tx, (r.y + self.px(64.0)) as f32, &sub, 13.0 * s, self.pal.text_dim);
+        b.draw(cv, x, (r.y + self.px(108.0)) as f32, "Was ist neu?", 14.0 * s, self.pal.text);
+        let mut y = r.y + self.px(134.0);
+        let limit = ok.y - self.px(14.0);
+        for (l, first) in lines {
+            if y > limit {
+                break;
+            }
+            if first {
+                cv.fill_circle(x + self.px(6.0) as f32, y as f32 - 4.5 * s, 3.0 * s, self.pal.accent);
+            }
+            f.draw(cv, x + self.px(20.0) as f32, y as f32, &l, 13.5 * s, self.pal.text);
+            y += self.px(21.0);
+        }
+        let hover = ok.contains(self.pointer.0 as i32, self.pointer.1 as i32);
+        let bg = if hover { self.pal.accent.mix(Color::WHITE, 0.12) } else { self.pal.accent };
+        cv.fill_rrect(ok, 10.0 * s, &Paint::Solid(bg), true);
+        let size = 14.0 * s;
+        let label = "Alles klar";
+        let tw = f.measure(label, size);
+        let base = ok.y as f32 + ok.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+        f.draw(cv, ok.x as f32 + (ok.w as f32 - tw) / 2.0, base, label, size, Color::WHITE);
+    }
+}
