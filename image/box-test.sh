@@ -106,9 +106,9 @@ HOME="$XDG_RUNTIME_DIR" LUCENT_BOX="$(command -v lucent-box)" LUCENT_FONTS="$ROO
 LS=$!
 sleep 8
 cmd shot box-apps-suche
-cmd move 921 422
+cmd move 922 470
 sleep 0.5
-cmd click 921 422
+cmd click 922 470
 for i in $(seq 1 60); do grep -qs "package = gnome-calculator" "$APPS"/*.app && break; sleep 2; done
 sleep 2
 cmd shot box-apps-installiert
