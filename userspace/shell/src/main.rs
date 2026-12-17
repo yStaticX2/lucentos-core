@@ -168,7 +168,10 @@ fn run() -> Result<(), String> {
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
-    if init_request("haspass").as_deref() == Some("yes") {
+    // Ausnahme: Neustart nur für einen neuen Bildschirmmodus in dieser Sitzung (Marke in /run,
+    // nach einem echten Neustart also nie) – sonst ließe sich „Behalten“ nicht rechtzeitig klicken.
+    let switched = std::fs::remove_file(mode_marker()).is_ok();
+    if !switched && init_request("haspass").as_deref() == Some("yes") {
         desk.lock(true, now_ms(), false);
     }
     let mut frame = Image::new(drm.width, drm.height);
@@ -234,6 +237,9 @@ fn run() -> Result<(), String> {
                 let target = if m.is_empty() || m == "auto" { drm.preferred.clone() } else { m };
                 if target != drm.current && drm.modes.contains(&target) {
                     eprintln!("lucent-shell: Bildschirmmodus {} → {target}, Neustart", drm.current);
+                    if desk.lock.is_none() {
+                        let _ = std::fs::write(mode_marker(), b"1");
+                    }
                     return Ok(());
                 }
                 server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
@@ -532,6 +538,12 @@ fn net_command(cmd: &str) {
         let _ = lsys::sendto_unix(fd, cmd.as_bytes(), "/run/lucent/net.sock");
         lsys::close(fd);
     }
+}
+
+/// Marke „Desktop startet nur für einen Moduswechsel neu“ (tmpfs, verschwindet beim Neustart)
+fn mode_marker() -> String {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    format!("{dir}/lucent-mode-switch")
 }
 
 /// Modi des Bildschirms für die Einstellungen ($XDG_RUNTIME_DIR/lucent-display)

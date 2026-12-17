@@ -105,6 +105,18 @@ tippe $PW ret
 sleep 3
 shot entsperrt
 
+# Bildschirmmodus wechseln, nicht bestätigen: nach 15 s kommt der alte Modus zurück (gesperrt)
+# „-“ liegt bei deutscher Belegung auf der US-Taste „slash“
+tippe l u c e n t slash s e t t i n g s spc m o d u s spc 1 0 2 4 x 7 6 8 ret
+sleep 8
+shot modus-rueckfrage
+sleep 30
+shot modus-zurueck
+tippe $PW ret
+sleep 3
+mon "sendkey meta_l-ret"
+sleep 6
+
 # Neustart: Passwort und Daten müssen erhalten bleiben, der Start beginnt gesperrt.
 tippe r e b o o t ret
 sleep 5
@@ -120,6 +132,13 @@ echo "---- serielle Konsole ----"
 cat "$DIR/serial.log"
 
 # Ohne Startmeldung von lucent-init gilt der Test als fehlgeschlagen.
+# Moduswechsel: neuer Modus, dann (ohne „Behalten“) zurück zum vorherigen
+grep -q "lucent-shell: Bildschirmmodus .* → 1024x768" "$DIR/serial.log" || { echo "FEHLER: Moduswechsel nicht ausgelöst"; exit 1; }
+grep -q "lucent-shell: 1024x768 @" "$DIR/serial.log" || { echo "FEHLER: Desktop nicht im neuen Modus gestartet"; exit 1; }
+FIRST=$(grep -a -m1 -o "lucent-shell: [0-9]*x[0-9]* @" "$DIR/serial.log")
+AFTER=$(grep -a -A100000 "lucent-shell: 1024x768 @" "$DIR/serial.log" | grep -a -o "lucent-shell: [0-9]*x[0-9]* @" | sed -n 2p)
+[ "$AFTER" = "$FIRST" ] || { echo "FEHLER: Modus nicht zurückgestellt ($FIRST → $AFTER)"; exit 1; }
+
 if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
   echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2
   exit 1

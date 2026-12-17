@@ -1662,6 +1662,25 @@ impl App {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // `lucent-settings modus 1920x1080@60`: wie „Wählen“ auf der Seite Bildschirm
+    if args.len() == 3 && args[1] == "modus" {
+        let mut s = lucent_ui::settings::Settings::load();
+        let (cur, modes) = display_info();
+        // „1024x768“ ohne Bildrate: der erste passende Modus
+        let want = modes.iter().find(|m| **m == args[2] || m.starts_with(&format!("{}@", args[2]))).cloned();
+        let Some(want) = want else {
+            eprintln!("lucent-settings: Modus {} gibt es nicht. Möglich: {}", args[2], modes.join(" "));
+            std::process::exit(1);
+        };
+        s.set("display.mode_prev", &cur);
+        s.set("display.confirm", "1");
+        s.set("display.mode", &want);
+        if let Err(e) = s.save() {
+            eprintln!("lucent-settings: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() > 2 && args[1] == "--preview" {
         let page = match args.get(3).map(|s| s.as_str()) {
             Some("bar") => Page::Bar,
