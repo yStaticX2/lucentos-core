@@ -96,6 +96,9 @@ pub struct Window {
     /// In die Leiste verkleinert; Ziel der Animation (Mitte des Leisten-Symbols)
     pub minimized: bool,
     min_target: (i32, i32),
+    /// Gleitender Übergang beim Andocken/Maximieren: von hier zum neuen Rahmen
+    geo_from: Rect,
+    geo: Anim,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,6 +196,15 @@ pub struct Desktop {
     /// 0 aktiv, 1 abgedunkelt, 2 Bildschirm aus
     idle: u8,
     dim: Anim,
+    /// Arbeitsfläche wechseln: Fenster gleiten seitlich (vorherige Fläche, Fortschritt)
+    ws_from: u8,
+    ws_anim: Anim,
+    /// Seitlicher Versatz beim Zeichnen (Übergang zwischen Arbeitsflächen)
+    draw_dx: i32,
+    /// Leiste: Symbol unter dem Zeiger hebt sich (Index, Fortschritt)
+    bar_lift: (Option<usize>, Anim),
+    /// Zeit des aktuellen Bildes (für Animationen in der Leiste)
+    frame_now: u64,
 }
 
 fn now_unix() -> i64 {
@@ -266,6 +278,11 @@ impl Desktop {
             last_input: 0,
             idle: 0,
             dim: Anim::fixed(0.0),
+            ws_from: 0,
+            ws_anim: Anim::fixed(1.0),
+            draw_dx: 0,
+            bar_lift: (None, Anim::fixed(0.0)),
+            frame_now: 0,
         };
         d.refresh_status();
         d
@@ -446,7 +463,9 @@ impl Desktop {
                     cv.fill_rect(Rect::new(r.x + r.w / 2, cy - lh / 2, 1.max(self.px(1.0)), lh), self.pal.fg.with_alpha(0.16));
                 }
                 BarKind::App(a) => {
-                    let sz = self.px(20.0);
+                    // Symbol unter dem Zeiger wird etwas größer (federnd)
+                    let lift = if self.bar_lift.0 == Some(i) { self.bar_lift.1.value(self.frame_now) } else { 0.0 };
+                    let sz = self.px(20.0 + 4.0 * lift);
                     apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
@@ -458,6 +477,10 @@ impl Desktop {
                         let cx = self.ws_dot_x(r, i) as f32;
                         let used = self.windows.iter().any(|w| w.ws == i && !w.closing);
                         if i == self.ws {
+                            // Die Markierung gleitet von der vorherigen Arbeitsfläche herüber
+                            let t = self.ws_anim.value(self.frame_now).clamp(0.0, 1.05);
+                            let from = self.ws_dot_x(r, self.ws_from) as f32;
+                            let cx = from + (cx - from) * t;
                             let pw = 14.0 * s;
                             let pr = Rect::new((cx - pw / 2.0) as i32, cy - self.px(3.0), pw as i32, self.px(6.0));
                             cv.fill_rrect(pr, pr.h as f32 / 2.0, &Paint::Solid(self.pal.accent), false);
@@ -811,6 +834,8 @@ impl Desktop {
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
             minimized: false,
             min_target: (0, 0),
+            geo_from: Rect::default(),
+            geo: Anim::fixed(1.0),
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
@@ -838,6 +863,8 @@ impl Desktop {
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(140), curve: anim::FLUID },
             minimized: false,
             min_target: (0, 0),
+            geo_from: Rect::default(),
+            geo: Anim::fixed(1.0),
             closing: false,
             ws,
             tile: Tile::Free,
@@ -1009,7 +1036,30 @@ impl Desktop {
         let restore = w.restore;
         w.tile = t;
         let r = self.tile_rect(t).unwrap_or(restore);
+        // weich hinübergleiten (nicht beim Ziehen mit der Maus)
+        if self.drag.is_none() {
+            let now = self.last_input;
+            let d = self.anim_ms(300);
+            let vf = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or_default();
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                w.geo_from = vf;
+                w.geo = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: d, curve: anim::SOFT };
+            }
+            let from = self.windows.iter().find(|w| w.id == id).map(|w| w.geo_from).unwrap_or_default();
+            self.add_damage(from.inset(-self.px(48.0)));
+        }
         self.set_frame(id, r);
+    }
+
+    /// Rahmen, wie er gerade zu sehen ist (während einer Größenanimation dazwischen)
+    fn visual_frame_of(&self, w: &Window, now: u64) -> Rect {
+        if !w.geo.running(now) {
+            return w.frame;
+        }
+        let t = w.geo.value(now);
+        let (a, b) = (w.geo_from, w.frame);
+        let l = |p: i32, q: i32| p + ((q - p) as f32 * t).round() as i32;
+        Rect::new(l(a.x, b.x), l(a.y, b.y), l(a.w, b.w).max(1), l(a.h, b.h).max(1))
     }
 
     fn toggle_tile(&mut self, t: Tile) {
@@ -1024,9 +1074,11 @@ impl Desktop {
         if n >= WORKSPACES || n == self.ws {
             return;
         }
+        self.ws_from = self.ws;
         self.ws = n;
+        let now = self.last_input;
+        self.ws_anim = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(340), curve: anim::FLUID };
         self.drag = None;
-        self.snap = None;
         self.snap = None;
         self.damage_all();
         let f = self.focused();
@@ -1130,9 +1182,13 @@ impl Desktop {
 
     /// Knöpfe rechts in der Titelzeile: 0 schließen, 1 maximieren, 2 minimieren
     fn title_button(&self, w: &Window, n: i32) -> Rect {
+        self.title_button_in(w.frame, n)
+    }
+
+    fn title_button_in(&self, f: Rect, n: i32) -> Rect {
         let sz = self.px(24.0);
-        let x = w.frame.right() - self.px(10.0) - sz - n * (sz + self.px(6.0));
-        Rect::new(x, w.frame.y + self.px(10.0), sz, sz)
+        let x = f.right() - self.px(10.0) - sz - n * (sz + self.px(6.0));
+        Rect::new(x, f.y + self.px(10.0), sz, sz)
     }
 
     fn title_button_at(&self, w: &Window, x: f32, y: f32) -> Option<u8> {
@@ -1192,7 +1248,9 @@ impl Desktop {
         let focused = self.focused();
         let (frame, title, id, open, content_some, decorated, popup) = {
             let w = &self.windows[idx];
-            (w.frame, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.decorated, w.popup.is_some())
+            let mut f = self.visual_frame_of(w, now);
+            f.x += self.draw_dx;
+            (f, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.decorated, w.popup.is_some())
         };
         let active = focused == Some(id);
         if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].minimized {
@@ -1266,7 +1324,7 @@ impl Desktop {
         if scale > 0.99 {
             let w = &self.windows[idx];
             let maxed = w.tile == Tile::Max;
-            let btns = [(0u8, self.title_button(w, 0), Icon::Close), (1, self.title_button(w, 1), if maxed { Icon::Restore } else { Icon::Maximize }), (2, self.title_button(w, 2), Icon::Minimize)];
+            let btns = [(0u8, self.title_button_in(r, 0), Icon::Close), (1, self.title_button_in(r, 1), if maxed { Icon::Restore } else { Icon::Maximize }), (2, self.title_button_in(r, 2), Icon::Minimize)];
             for (n, cb, icon) in btns {
                 let hot = self.close_hover == Some((id, n));
                 let bgc = match (hot, n) {
@@ -1311,6 +1369,7 @@ impl Desktop {
 
     /// Alles im Bereich `damage` neu zeichnen.
     pub fn render(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
+        self.frame_now = now;
         cv.set_clip(damage);
         let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false);
         if !covered {
@@ -1320,15 +1379,29 @@ impl Desktop {
                 cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
                 cv.stroke_rrect(r, rad, 1.5, &Paint::Solid(self.pal.accent.with_alpha(0.7)), true);
             }
-            for pass in [false, true] {
-                for i in 0..self.windows.len() {
-                    let w = &self.windows[i];
-                    // verkleinerte Fenster nur, solange die Animation läuft
-                    if w.ws == self.ws && w.popup.is_some() == pass && (!w.minimized || w.open.running(now)) {
-                        self.draw_window(cv, i, now);
+            // Beim Wechsel der Arbeitsfläche gleitet die alte hinaus und die neue herein
+            let sliding = self.ws_anim.running(now);
+            let t = self.ws_anim.value(now);
+            let dir = if self.ws > self.ws_from { 1 } else { -1 };
+            let gap = self.w + self.px(40.0);
+            let layers: Vec<(u8, i32)> = if sliding {
+                vec![(self.ws_from, (-(dir * gap) as f32 * t) as i32), (self.ws, ((dir * gap) as f32 * (1.0 - t)) as i32)]
+            } else {
+                vec![(self.ws, 0)]
+            };
+            for (ws, dx) in layers {
+                self.draw_dx = dx;
+                for pass in [false, true] {
+                    for i in 0..self.windows.len() {
+                        let w = &self.windows[i];
+                        // verkleinerte Fenster nur, solange die Animation läuft
+                        if w.ws == ws && w.popup.is_some() == pass && (!w.minimized || w.open.running(now)) {
+                            self.draw_window(cv, i, now);
+                        }
                     }
                 }
             }
+            self.draw_dx = 0;
             // Fertig geschlossene Fenster entfernen
             self.windows.retain(|w| !(w.closing && !w.open.running(now)));
             self.draw_bar(cv);
@@ -1385,6 +1458,19 @@ impl Desktop {
         }
         if !matches!(self.overlay, Overlay::None) && (self.ov_anim.running(now) || self.ov_closing) {
             self.overlay_damage();
+            any = true;
+        }
+        if self.ws_anim.running(now) {
+            self.damage_all();
+            any = true;
+        }
+        if self.bar_lift.1.running(now) {
+            self.bar_changed();
+            any = true;
+        }
+        let geo: Vec<Rect> = self.windows.iter().filter(|w| w.geo.running(now)).map(|w| w.geo_from.union(&w.frame)).collect();
+        for r in geo {
+            self.add_damage(r.inset(-self.px(48.0)));
             any = true;
         }
         let ids: Vec<u32> = self.windows.iter().filter(|w| w.open.running(now) || w.closing).map(|w| w.id).collect();
@@ -1478,6 +1564,8 @@ impl Desktop {
         let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && it.kind != BarKind::Sep);
         if hover != self.bar_hover {
             self.bar_hover = hover;
+            let now = self.last_input;
+            self.bar_lift = (hover, Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(260), curve: anim::SPRING });
             self.bar_changed();
         }
         if self.vol_drag {
