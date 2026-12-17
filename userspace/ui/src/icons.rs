@@ -47,6 +47,10 @@ pub enum Icon {
     Apps,
     Check,
     Ethernet,
+    /// Funkeln (Assistent)
+    Sparkle,
+    /// Pfeil nach oben in einem Kreis (Senden)
+    Send,
 }
 
 enum Layer {
@@ -114,6 +118,8 @@ fn layers(icon: Icon) -> Vec<Layer> {
         Icon::Apps => vec![Fill("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", None)],
         Icon::Check => vec![Stroke("M5 12.5l4.5 4.5L19 7.5", 2.2)],
         Icon::Ethernet => vec![Stroke("M9.5 3.5h5v4.5h-5zM3.5 16h5v4.5h-5zM15.5 16h5v4.5h-5zM12 8v4M6 16v-4h12v4", 1.8)],
+        Icon::Sparkle => vec![Fill("M10 3l1.6 4.9L16.5 9.5l-4.9 1.6L10 16l-1.6-4.9L3.5 9.5l4.9-1.6zM17.5 13l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z", None)],
+        Icon::Send => vec![Stroke("M12 18.5V6M6.5 11.5L12 6l5.5 5.5", 2.2)],
     }
 }
 
@@ -167,6 +173,7 @@ pub enum AppIcon {
     Monitor,
     Store,
     Browser,
+    Assist,
     Generic,
 }
 
@@ -177,6 +184,7 @@ impl AppIcon {
             "settings" | "lucent-settings" | "network" | "system" => AppIcon::Settings,
             "files" | "lucent-files" => AppIcon::Files,
             "monitor" | "lucent-monitor" => AppIcon::Monitor,
+            "assist" | "lucent-assist" => AppIcon::Assist,
             "store" | "lucent-store" => AppIcon::Store,
             "browser" | "firefox" | "chromium" | "google-chrome" | "brave-browser" | "librewolf" | "org.mozilla.firefox" => AppIcon::Browser,
             "org.gnome.Nautilus" | "system-file-manager" | "thunar" | "org.kde.dolphin" => AppIcon::Files,
@@ -193,6 +201,7 @@ impl AppIcon {
             AppIcon::Monitor => Paint::Solid(Color::rgb(0x30, 0xB0, 0xC7)),
             AppIcon::Store => Paint::VGradient(vec![(0.0, Color::rgb(0x0A, 0x84, 0xFF)), (1.0, Color::rgb(0x5E, 0x5C, 0xE6))]),
             AppIcon::Browser => Paint::Solid(Color::rgb(0x11, 0x11, 0x14)),
+            AppIcon::Assist => Paint::VGradient(vec![(0.0, Color::rgb(0xBF, 0x5A, 0xF2)), (1.0, Color::rgb(0x5E, 0x5C, 0xE6))]),
             AppIcon::Generic => Paint::VGradient(vec![(0.0, Color::rgb(0x63, 0x63, 0x6A)), (1.0, Color::rgb(0x3A, 0x3A, 0x3F))]),
         }
     }
@@ -238,6 +247,7 @@ impl AppIcon {
                 let m = Path::parse("M9.5 9.5V8a2.5 2.5 0 0 1 5 0v1.5").stroke_mask(s, s, sc, 0.0, 0.0, 1.6);
                 cv.draw_mask(&m, size, size, x, y, white);
             }
+            AppIcon::Assist => fill(cv, "M10.5 5l1.4 4.1 4.1 1.4-4.1 1.4-1.4 4.1-1.4-4.1L5 10.5l4.1-1.4zM16 13.5l.75 2.25L19 16.5l-2.25.75L16 19.5l-.75-2.25L13 16.5l2.25-.75z", white),
             AppIcon::Browser => {
                 for r in [6.5, 3.4] {
                     let m = Path::circle(12.0, 12.0, r).stroke_mask(s, s, sc, 0.0, 0.0, 1.6);

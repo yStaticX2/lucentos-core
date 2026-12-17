@@ -123,6 +123,13 @@ sleep 2
 cmd shot skala-150-dateien
 kill -0 $LF 2>/dev/null || { echo "FEHLER: lucent-files ist beendet"; cat "$OUT/files.log"; ok=1; }
 kill $LF 2>/dev/null
+# Assistent: ohne Schlüssel erscheint die Einrichtung, die App muss laufen bleiben
+HOME="$XDG_RUNTIME_DIR" LUCENT_FONTS="$ROOT/work/fonts" "$(dirname "$SHELL_BIN")/lucent-assist" > "$OUT/assist.log" 2>&1 &
+LA=$!
+sleep 2
+cmd shot skala-150-assistent
+kill -0 $LA 2>/dev/null || { echo "FEHLER: lucent-assist ist beendet"; cat "$OUT/assist.log"; ok=1; }
+kill $LA 2>/dev/null
 foot > "$OUT/foot-hidpi.log" 2>&1 &
 FOOT=$!
 sleep 3

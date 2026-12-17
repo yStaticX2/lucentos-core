@@ -107,6 +107,9 @@ jobs:
             HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
           done
           HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-look-150.png look work/fonts 1.5
+          cargo build --release -p lucent-assist --manifest-path userspace/Cargo.toml
+          userspace/target/release/lucent-assist --preview out/preview/assistent.png work/fonts
+          userspace/target/release/lucent-assist --preview out/preview/assistent-schluessel.png work/fonts schluessel
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test

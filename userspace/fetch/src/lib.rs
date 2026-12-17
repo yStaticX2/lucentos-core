@@ -241,6 +241,80 @@ pub fn get_with(url: &str, roots: &Roots, headers: &[(&str, &str)]) -> Result<(U
     Err("zu viele Weiterleitungen".into())
 }
 
+/// POST ohne Weiterleitungen (für Programmschnittstellen). Bei einem Fehlerstatus kommt
+/// `Err((status, Antworttext))` zurück, damit der Aufrufer die Meldung des Servers zeigen kann.
+pub fn post(url: &str, roots: &Roots, headers: &[(&str, &str)], body: &[u8]) -> Result<Body, (u16, String)> {
+    let u = Url::parse(url).map_err(|e| (0, e))?;
+    let mut c = connect(&u, roots).map_err(|e| (0, e))?;
+    let mut head = format!("POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: lucent-fetch/0.1\r\nContent-Length: {}\r\nConnection: close\r\n", u.path, u.host, body.len());
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    c.write_all(head.as_bytes()).and_then(|_| c.write_all(body)).and_then(|_| c.flush()).map_err(|e| (0, e.to_string()))?;
+    let mut r = BufReader::with_capacity(16 * 1024, c);
+    let mut line = String::new();
+    r.read_line(&mut line).map_err(|e| (0, format!("{}: {e}", u.host)))?;
+    let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or((0, format!("{}: keine HTTP-Antwort", u.host)))?;
+    let (mut len, mut chunked) = (None, false);
+    loop {
+        line.clear();
+        if r.read_line(&mut line).map_err(|e| (0, e.to_string()))? == 0 {
+            return Err((0, "Antwort endet in den Kopfzeilen".into()));
+        }
+        let l = line.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            let v = v.trim();
+            match k.to_ascii_lowercase().as_str() {
+                "content-length" => len = v.parse::<u64>().ok(),
+                "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                _ => {}
+            }
+        }
+    }
+    let mode = if chunked {
+        Mode::Chunked(0, false)
+    } else if let Some(n) = len {
+        Mode::Len(n)
+    } else {
+        Mode::Eof
+    };
+    let mut b = Body { r, mode, len: if chunked { None } else { len } };
+    if !(200..300).contains(&status) {
+        let mut text = String::new();
+        let _ = b.by_ref().take(64 * 1024).read_to_string(&mut text);
+        return Err((status, text));
+    }
+    Ok(b)
+}
+
+/// Eine Zeile aus dem Körper lesen (für Server-Sent Events). None am Ende.
+impl Body {
+    pub fn read_line(&mut self, out: &mut String) -> io::Result<bool> {
+        out.clear();
+        let mut bytes = Vec::new();
+        let mut one = [0u8; 1];
+        loop {
+            match self.read(&mut one)? {
+                0 => {
+                    *out = String::from_utf8_lossy(&bytes).into_owned();
+                    return Ok(!bytes.is_empty());
+                }
+                _ if one[0] == b'\n' => break,
+                _ => bytes.push(one[0]),
+            }
+        }
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        *out = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(true)
+    }
+}
+
 /// Herunterladen in eine Datei (erst unter .part, dann umbenannt).
 pub fn download(url: &str, path: &str, roots: &Roots, progress: impl FnMut(u64, Option<u64>)) -> Result<u64, String> {
     download_with(url, path, roots, &[], progress)

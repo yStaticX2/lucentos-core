@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 17.12.2026
+- Neu: Claude als Assistent im System – App „Claude“ (Super+C) oder einfach in der Suche (Super+Leertaste) eine Frage tippen und „Claude fragen“ wählen. Claude kann Einstellungen ändern (z. B. helles Design), Apps und Ordner öffnen und Systeminfos nachsehen. Beim ersten Start fragt die App nach deinem API-Schlüssel von console.anthropic.com
 - Schlankere Titelleiste der Fenster (34 statt 44 Pixel) mit kleineren Knöpfen
 - Neue Mauszeiger: Textcursor in Textfeldern und im Terminal, Größenpfeile an Fensterrändern, Hand, Verschieben und mehr – Apps aus dem Arch-Container können ihre Zeigerform jetzt selbst wählen (auch ausblenden, z. B. in Spielen)
 - Zeigerfarbe wählbar: Hell, Dunkel oder Akzentfarbe (Einstellungen → Maus & Tastatur)

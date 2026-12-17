@@ -129,6 +129,7 @@ pub fn builtin() -> Vec<App> {
         a("terminal", "Terminal", "/bin/lucent-term", "shell konsole kommandozeile", true),
         a("settings", "Einstellungen", "/bin/lucent-settings", "system glas design darstellung", true),
         a("files", "Dateien", "/bin/lucent-files", "ordner dokumente explorer", true),
+        a("assist", "Claude", "/bin/lucent-assist", "assistent ki ai chat fragen hilfe", true),
         a("monitor", "System-Monitor", "/bin/lucent-monitor", "prozesse cpu speicher taskmanager", false),
     ]
 }

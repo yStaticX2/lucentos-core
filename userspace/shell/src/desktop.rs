@@ -760,7 +760,12 @@ impl Desktop {
                 hits.push(Hit { title: t.into(), sub: "System", icon: HitIcon::Sym(ic), action: Some(act) });
             }
         }
-        hits.truncate(8);
+        hits.truncate(7);
+        // Alles andere: Claude fragen
+        if q.chars().count() >= 3 && calc::eval(q).is_none() {
+            let title = format!("Claude fragen: „{q}“");
+            hits.push(Hit { title, sub: "Assistent", icon: HitIcon::App("assist".into(), None), action: Some(Action::Launch(format!("/bin/lucent-assist {q}"))) });
+        }
     }
 
     /// Inhalt der Suche ohne Glas (wird für die Animation skaliert gezeichnet).
@@ -2123,6 +2128,10 @@ impl Desktop {
                 }
                 Key::Char(',') => {
                     self.actions.push(Action::Launch("/bin/lucent-settings".into()));
+                    return true;
+                }
+                Key::Char('c') | Key::Char('C') => {
+                    self.actions.push(Action::Launch("/bin/lucent-assist".into()));
                     return true;
                 }
                 Key::Char('q') | Key::Char('Q') => {
