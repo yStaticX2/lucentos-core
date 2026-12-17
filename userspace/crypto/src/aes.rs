@@ -340,3 +340,58 @@ mod tests {
         assert!(!g.open(&nonce, b"y", &mut bad));
     }
 }
+
+/// AES-128-CMAC (RFC 4493), z. B. für den MIC bei WPA3 (SAE)
+pub fn cmac(key: &[u8; 16], msg: &[u8]) -> [u8; 16] {
+    let aes = Aes::new(key);
+    let dbl = |b: [u8; 16]| -> [u8; 16] {
+        let mut o = [0u8; 16];
+        for i in 0..16 {
+            o[i] = (b[i] << 1) | if i < 15 { b[i + 1] >> 7 } else { 0 };
+        }
+        if b[0] & 0x80 != 0 {
+            o[15] ^= 0x87;
+        }
+        o
+    };
+    let mut l = [0u8; 16];
+    aes.encrypt_block(&mut l);
+    let k1 = dbl(l);
+    let k2 = dbl(k1);
+    let n = msg.len().div_ceil(16).max(1);
+    let complete = !msg.is_empty() && msg.len() % 16 == 0;
+    let mut x = [0u8; 16];
+    for i in 0..n {
+        let mut blk = [0u8; 16];
+        let part = &msg[(i * 16).min(msg.len())..((i + 1) * 16).min(msg.len())];
+        blk[..part.len()].copy_from_slice(part);
+        if i == n - 1 {
+            if complete {
+                for j in 0..16 {
+                    blk[j] ^= k1[j];
+                }
+            } else {
+                blk[part.len()] = 0x80;
+                for j in 0..16 {
+                    blk[j] ^= k2[j];
+                }
+            }
+        }
+        for j in 0..16 {
+            x[j] ^= blk[j];
+        }
+        aes.encrypt_block(&mut x);
+    }
+    x
+}
+
+#[cfg(test)]
+mod cmac_tests {
+    #[test]
+    fn rfc4493() {
+        let key: [u8; 16] = crate::unhex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
+        assert_eq!(super::cmac(&key, &[]).to_vec(), crate::unhex("bb1d6929e95937287fa37d129b756746"));
+        let m = crate::unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411");
+        assert_eq!(super::cmac(&key, &m).to_vec(), crate::unhex("dfa66747de9ae63030ca32611497c827"));
+    }
+}

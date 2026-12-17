@@ -27,6 +27,9 @@ pub const CMD_GET_SCAN: u8 = 32;
 pub const CMD_TRIGGER_SCAN: u8 = 33;
 pub const CMD_NEW_SCAN_RESULTS: u8 = 34;
 pub const CMD_SCAN_ABORTED: u8 = 35;
+pub const CMD_AUTHENTICATE: u8 = 37;
+pub const CMD_ASSOCIATE: u8 = 38;
+pub const CMD_DEAUTHENTICATE: u8 = 39;
 pub const CMD_CONNECT: u8 = 46;
 pub const CMD_DISCONNECT: u8 = 48;
 
@@ -58,6 +61,9 @@ pub const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
 pub const ATTR_WPA_VERSIONS: u16 = 75;
 pub const ATTR_AKM_SUITES: u16 = 76;
 pub const ATTR_TIMED_OUT: u16 = 65;
+pub const ATTR_FRAME: u16 = 51;
+pub const ATTR_USE_MFP: u16 = 66;
+pub const ATTR_AUTH_DATA: u16 = 156;
 
 // BSS (verschachtelt in ATTR_BSS)
 pub const BSS_BSSID: u16 = 1;

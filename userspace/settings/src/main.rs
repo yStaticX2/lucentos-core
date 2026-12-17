@@ -976,15 +976,15 @@ impl App {
             let what = match sec {
                 "wpa2" => "WPA2",
                 "offen" => "offen",
-                "wpa3" => "WPA3 (noch nicht unterstützt)",
+                "wpa3" => "WPA3",
                 "veraltet" => "WEP/WPA1 (unsicher, nicht unterstützt)",
                 _ => "nicht unterstützt",
             };
             let sub = format!("{bars}  {what}{}", if is_saved { " · gespeichert" } else { "" });
             let ctl = if ssid == cur && wstate != "disconnected" {
                 Text(if wstate == "connected" { "verbunden".into() } else { "…".into() })
-            } else if sec == "wpa2" || sec == "offen" {
-                let needs_pw = sec == "wpa2" && !is_saved;
+            } else if sec == "wpa2" || sec == "wpa3" || sec == "offen" {
+                let needs_pw = sec != "offen" && !is_saved;
                 Act("Verbinden".into(), self.add_action(Action::WifiConnect(ssid.to_string(), needs_pw)))
             } else {
                 Text(String::new())

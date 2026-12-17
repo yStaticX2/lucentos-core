@@ -140,6 +140,120 @@ impl Curve {
         r
     }
 
+    // ------------------------------------------------ Punktrechnung für SAE (WPA3)
+    // Werte als Big-Endian-Bytes in voller Länge (32 bei P-256). Nicht in konstanter Zeit.
+
+    fn fe(&self, b: &[u8]) -> Vec<u64> {
+        self.p.to(&bn::from_be(b, self.p.len()))
+    }
+
+    fn affine(&self, a: &Pt) -> Option<(Vec<u8>, Vec<u8>)> {
+        if bn::is_zero(&a.z) {
+            return None;
+        }
+        let f = &self.p;
+        let zi = f.inv(&a.z);
+        let zi2 = f.sqr(&zi);
+        let x = f.mul(&a.x, &zi2);
+        let y = f.mul(&a.y, &f.mul(&zi2, &zi));
+        Some((bn::to_be(&f.from(&x), self.bytes), bn::to_be(&f.from(&y), self.bytes)))
+    }
+
+    fn pt(&self, x: &[u8], y: &[u8]) -> Option<Pt> {
+        let (xr, yr) = (bn::from_be(x, self.p.len()), bn::from_be(y, self.p.len()));
+        if bn::cmp(&xr, &self.p.m).is_ge() || bn::cmp(&yr, &self.p.m).is_ge() {
+            return None;
+        }
+        let (x, y) = (self.p.to(&xr), self.p.to(&yr));
+        self.on_curve(&x, &y).then(|| Pt { x, y, z: self.p.one.clone() })
+    }
+
+    fn mul_pt(&self, k: &[u64], a: &Pt) -> Pt {
+        let mut r = self.inf();
+        for i in (0..bn::bits(k)).rev() {
+            r = self.dbl(&r);
+            if (k[i / 64] >> (i % 64)) & 1 == 1 {
+                r = self.add(&r, a);
+            }
+        }
+        r
+    }
+
+    /// Liegt (x, y) auf der Kurve?
+    pub fn is_point(&self, x: &[u8], y: &[u8]) -> bool {
+        self.pt(x, y).is_some()
+    }
+
+    /// k·P (None für den unendlich fernen Punkt oder ungültige Punkte)
+    pub fn scalar_mul(&self, k: &[u8], x: &[u8], y: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let p = self.pt(x, y)?;
+        self.affine(&self.mul_pt(&bn::from_be(k, self.n.len()), &p))
+    }
+
+    /// P + Q
+    pub fn point_add(&self, a: (&[u8], &[u8]), b: (&[u8], &[u8])) -> Option<(Vec<u8>, Vec<u8>)> {
+        let (p, q) = (self.pt(a.0, a.1)?, self.pt(b.0, b.1)?);
+        self.affine(&self.add(&p, &q))
+    }
+
+    /// y zu x mit y² = x³ − 3x + b, falls es eins gibt (p ≡ 3 mod 4: y = r^((p+1)/4))
+    pub fn lift_x(&self, x: &[u8]) -> Option<Vec<u8>> {
+        let xr = bn::from_be(x, self.p.len());
+        if bn::cmp(&xr, &self.p.m).is_ge() {
+            return None;
+        }
+        let f = &self.p;
+        let xm = self.fe(x);
+        let rhs = f.add(&f.sub(&f.mul(&f.sqr(&xm), &xm), &f.add(&f.add(&xm, &xm), &xm)), &self.b);
+        // (p + 1) / 4
+        let mut e = self.p.m.clone();
+        let mut carry = 1u128;
+        for w in e.iter_mut() {
+            let v = *w as u128 + carry;
+            *w = v as u64;
+            carry = v >> 64;
+        }
+        for _ in 0..2 {
+            let mut c = 0u64;
+            for w in e.iter_mut().rev() {
+                let nc = *w & 1;
+                *w = (*w >> 1) | (c << 63);
+                c = nc;
+            }
+        }
+        let y = f.pow(&rhs, &e);
+        (f.sqr(&y) == rhs).then(|| bn::to_be(&f.from(&y), self.bytes))
+    }
+
+    /// p − y (Spiegelung an der x-Achse)
+    pub fn neg_y(&self, y: &[u8]) -> Vec<u8> {
+        let f = &self.p;
+        let z = vec![0u64; f.len()];
+        bn::to_be(&f.from(&f.sub(&z, &self.fe(y))), self.bytes)
+    }
+
+    /// Primzahl p und Gruppenordnung n (Big-Endian)
+    pub fn prime(&self) -> Vec<u8> {
+        bn::to_be(&self.p.m, self.bytes)
+    }
+    pub fn order(&self) -> Vec<u8> {
+        bn::to_be(&self.n.m, self.bytes)
+    }
+
+    /// (a + b) mod n
+    pub fn scalar_add(&self, a: &[u8], b: &[u8]) -> Vec<u8> {
+        let l = self.n.len();
+        bn::to_be(&self.n.add(&bn::from_be(a, l), &bn::from_be(b, l)), self.bytes)
+    }
+
+    /// (a · b) mod n
+    pub fn scalar_mul_mod(&self, a: &[u8], b: &[u8]) -> Vec<u8> {
+        let n = &self.n;
+        let l = n.len();
+        let r = n.mul(&n.to(&bn::from_be(a, l)), &n.to(&bn::from_be(b, l)));
+        bn::to_be(&n.from(&r), self.bytes)
+    }
+
     /// Öffentlicher Schlüssel im unkomprimierten Format 04‖x‖y
     fn point(&self, key: &[u8]) -> Option<Pt> {
         let n = self.bytes;

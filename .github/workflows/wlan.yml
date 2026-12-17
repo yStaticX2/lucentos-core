@@ -3,7 +3,7 @@ name: WLAN testen
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'userspace/net/**', 'userspace/crypto/**', 'userspace/sys/**']
+    paths: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'userspace/settings/**', 'userspace/net/**', 'userspace/crypto/**', 'userspace/sys/**']
   workflow_dispatch:
 
 permissions:

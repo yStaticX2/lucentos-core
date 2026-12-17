@@ -1,7 +1,8 @@
-//! WLAN-Verwaltung: suchen, verbinden (offen oder WPA2-Personal), Schlüssel setzen,
+//! WLAN-Verwaltung: suchen, verbinden (offen, WPA2- oder WPA3-Personal), Schlüssel setzen,
 //! gespeicherte Netze automatisch wählen. Die Adresse holt danach der DHCP-Client.
 
 use super::nl::{self, Genl, Msg};
+use super::sae::Sae;
 use super::wpa::{self, Handshake, Rsn, Step};
 use crate::iface::{self, Iface};
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ const KEY_TYPE_PAIRWISE: u32 = 1;
 pub enum Sec {
     Open,
     Wpa2(Rsn),
+    /// WPA3-Personal (SAE, mit PMF)
+    Sae(Rsn),
     /// Nicht unterstützt (Begründung für die Anzeige)
     Unsupported(&'static str),
 }
@@ -32,11 +35,15 @@ pub struct Saved {
     pub ssid: Vec<u8>,
     /// None = offenes Netz
     pub psk: Option<[u8; 32]>,
+    /// Passwort im Klartext – WPA3 (SAE) rechnet damit statt mit dem PSK
+    pub pass: Option<String>,
 }
 
 enum State {
     Idle,
     Connecting { bss: Bss, since: Instant },
+    /// WPA3: SAE-Austausch (Commit/Confirm) per Authentifizierungsrahmen
+    Auth { bss: Bss, sae: Box<Sae>, since: Instant },
     Handshake { bss: Bss, hs: Box<Handshake>, since: Instant },
     Connected { bss: Bss, hs: Option<Box<Handshake>> },
 }
@@ -122,16 +129,25 @@ impl Wifi {
         self.saved = t
             .lines()
             .filter_map(|l| {
-                let (s, p) = l.split_once(' ')?;
-                let ssid = unhex(s)?;
-                let psk = if p.trim() == "-" { None } else { Some(unhex(p.trim())?.try_into().ok()?) };
-                Some(Saved { ssid, psk })
+                let mut it = l.split_whitespace();
+                let ssid = unhex(it.next()?)?;
+                let p = it.next()?;
+                let psk = if p == "-" { None } else { Some(unhex(p)?.try_into().ok()?) };
+                let pass = it.next().and_then(unhex).and_then(|b| String::from_utf8(b).ok());
+                Some(Saved { ssid, psk, pass })
             })
             .collect();
     }
 
     fn store(&self) {
-        let t: String = self.saved.iter().map(|s| format!("{} {}\n", hex(&s.ssid), s.psk.map(|p| hex(&p)).unwrap_or_else(|| "-".into()))).collect();
+        let t: String = self
+            .saved
+            .iter()
+            .map(|s| {
+                let pass = s.pass.as_ref().map(|p| format!(" {}", hex(p.as_bytes()))).unwrap_or_default();
+                format!("{} {}{pass}\n", hex(&s.ssid), s.psk.map(|p| hex(&p)).unwrap_or_else(|| "-".into()))
+            })
+            .collect();
         let tmp = format!("{}.neu", self.conf);
         if let Some(dir) = std::path::Path::new(&self.conf).parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -165,7 +181,7 @@ impl Wifi {
 
     pub fn current_ssid(&self) -> Option<Vec<u8>> {
         match &self.state {
-            State::Connecting { bss, .. } | State::Handshake { bss, .. } | State::Connected { bss, .. } => Some(bss.ssid.clone()),
+            State::Connecting { bss, .. } | State::Auth { bss, .. } | State::Handshake { bss, .. } | State::Connected { bss, .. } => Some(bss.ssid.clone()),
             State::Idle => None,
         }
     }
@@ -174,7 +190,7 @@ impl Wifi {
         let mut s = String::new();
         let (state, bss) = match &self.state {
             State::Idle => ("disconnected", None),
-            State::Connecting { bss, .. } | State::Handshake { bss, .. } => ("connecting", Some(bss)),
+            State::Connecting { bss, .. } | State::Auth { bss, .. } | State::Handshake { bss, .. } => ("connecting", Some(bss)),
             State::Connected { bss, .. } => ("connected", Some(bss)),
         };
         s.push_str(&format!("state={state}\niface={}\n", self.ifc.name));
@@ -200,6 +216,7 @@ impl Wifi {
             let sec = match &b.sec {
                 Sec::Open => "offen",
                 Sec::Wpa2(_) => "wpa2",
+                Sec::Sae(_) => "wpa3",
                 Sec::Unsupported(r) => r,
             };
             let saved = self.saved.iter().any(|x| x.ssid == b.ssid) as u8;
@@ -211,7 +228,7 @@ impl Wifi {
     /// Nächster Zeitpunkt, zu dem `tick` etwas zu tun hat
     pub fn deadline(&self) -> Option<Instant> {
         let t = match &self.state {
-            State::Connecting { since, .. } | State::Handshake { since, .. } => Some(*since + Duration::from_secs(15)),
+            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => Some(*since + Duration::from_secs(15)),
             _ => None,
         };
         [t, self.next_scan].into_iter().flatten().min()
@@ -270,7 +287,8 @@ impl Wifi {
             }
             let sec = match rsn {
                 Some(r) if r.supported() => Sec::Wpa2(r),
-                Some(r) if r.is_sae_only() => Sec::Unsupported("wpa3"),
+                Some(r) if r.sae_supported() => Sec::Sae(r),
+                Some(r) if r.is_sae_only() => Sec::Unsupported("nicht unterstützt"),
                 Some(_) => Sec::Unsupported("nicht unterstützt"),
                 None if wpa1 || cap & 0x10 != 0 => Sec::Unsupported("veraltet"),
                 None => Sec::Open,
@@ -294,7 +312,14 @@ impl Wifi {
             return Err("Das Passwort muss 8 bis 63 Zeichen lang sein".into());
         };
         self.blocked.retain(|b| b.0 != ssid);
-        self.pending = Some(Saved { ssid: ssid.to_vec(), psk });
+        let pass = if pass.is_empty() {
+            self.saved.iter().find(|s| s.ssid == ssid).and_then(|s| s.pass.clone())
+        } else if pass.len() == 64 && pass.chars().all(|c| c.is_ascii_hexdigit()) {
+            None
+        } else {
+            Some(pass.to_string())
+        };
+        self.pending = Some(Saved { ssid: ssid.to_vec(), psk, pass });
         self.error = None;
         if !matches!(self.state, State::Idle) {
             self.disconnect();
@@ -321,12 +346,12 @@ impl Wifi {
             if self.blocked.iter().any(|x| x.0 == b.ssid) && self.pending.as_ref().is_none_or(|p| p.ssid != b.ssid) {
                 continue;
             }
-            let ok = matches!((&b.sec, want.psk), (Sec::Open, None) | (Sec::Wpa2(_), Some(_)));
+            let ok = matches!((&b.sec, want.psk), (Sec::Open, None) | (Sec::Wpa2(_), Some(_))) || matches!(&b.sec, Sec::Sae(_)) && want.pass.is_some();
             if ok {
                 cands.push((b, want));
             } else if self.pending.as_ref().is_some_and(|p| p.ssid == b.ssid) {
                 self.error = Some(match &b.sec {
-                    Sec::Unsupported("wpa3") => "WPA3 wird noch nicht unterstützt".into(),
+                    Sec::Sae(_) => "Für dieses WPA3-Netz bitte das Passwort eingeben".into(),
                     Sec::Unsupported(_) => "Diese Verschlüsselung wird nicht unterstützt".into(),
                     Sec::Wpa2(_) => "Für dieses Netz ist ein Passwort nötig".into(),
                     Sec::Open => "Dieses Netz ist offen – ohne Passwort verbinden".into(),
@@ -337,12 +362,16 @@ impl Wifi {
         // Gewünschtes Netz zuerst, sonst das stärkste
         cands.sort_by_key(|(b, w)| (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), -b.signal));
         if let Some((b, w)) = cands.first().map(|(b, w)| ((*b).clone(), w.clone())) {
-            self.connect(b, w.psk);
+            self.connect(b, w);
         }
     }
 
-    fn connect(&mut self, bss: Bss, psk: Option<[u8; 32]>) {
+    fn connect(&mut self, bss: Bss, want: Saved) {
         log(&format!("{}: verbinde mit „{}“ ({} MHz, {} dBm)", self.ifc.name, ssid_text(&bss.ssid), bss.freq, bss.signal));
+        if let (Sec::Sae(_), Some(pass)) = (&bss.sec, want.pass.as_ref()) {
+            return self.sae_start(bss, pass.clone());
+        }
+        let psk = want.psk;
         let mut m = Msg::genl(self.nl.family, nl::CMD_CONNECT, nl::NLM_F_REQUEST);
         m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
         m.put(nl::ATTR_SSID, &bss.ssid);
@@ -363,14 +392,8 @@ impl Wifi {
             let mut snonce = [0u8; 32];
             lucent_crypto::random(&mut snonce);
             hs = Some(Box::new(Handshake::new(pmk, bss.bssid, self.ifc.mac, ie, snonce)));
-            if self.eapol.is_none() {
-                match iface::eapol_socket(self.ifc.index) {
-                    Ok(fd) => self.eapol = Some(fd),
-                    Err(e) => {
-                        self.error = Some(format!("EAPOL-Socket: {e}"));
-                        return;
-                    }
-                }
+            if !self.open_eapol() {
+                return;
             }
         }
         let since = Instant::now();
@@ -395,12 +418,164 @@ impl Wifi {
         }
     }
 
+    // ------------------------------------------------------------- WPA3 (SAE)
+
+    fn open_eapol(&mut self) -> bool {
+        if self.eapol.is_none() {
+            match iface::eapol_socket(self.ifc.index) {
+                Ok(fd) => self.eapol = Some(fd),
+                Err(e) => {
+                    self.error = Some(format!("EAPOL-Socket: {e}"));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Authentifizierungsrahmen (SAE) über den Kernel senden: Sequenz, Status 0, Inhalt
+    fn sae_send(&mut self, bss: &Bss, seq: u16, body: &[u8]) -> Result<(), String> {
+        let mut m = Msg::genl(self.nl.family, nl::CMD_AUTHENTICATE, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.put(nl::ATTR_MAC, &bss.bssid);
+        m.put(nl::ATTR_SSID, &bss.ssid);
+        m.u32(nl::ATTR_WIPHY_FREQ, bss.freq);
+        m.u32(nl::ATTR_AUTH_TYPE, 4); // SAE
+        let mut d = seq.to_le_bytes().to_vec();
+        d.extend_from_slice(&[0, 0]);
+        d.extend_from_slice(body);
+        m.put(nl::ATTR_AUTH_DATA, &d);
+        self.nl.request(&m).map(|_| ())
+    }
+
+    fn sae_start(&mut self, bss: Bss, pass: String) {
+        let Some(sae) = Sae::new(pass.as_bytes(), self.ifc.mac, bss.bssid) else {
+            self.error = Some("WPA3: Passwort-Element nicht gefunden".into());
+            return self.fail(&bss.ssid);
+        };
+        match self.sae_send(&bss, 1, &sae.commit()) {
+            Ok(()) => self.state = State::Auth { bss, sae: Box::new(sae), since: Instant::now() },
+            Err(e) if e.contains("in progress") || e.contains("busy") => {
+                log(&format!("{}: Anmelden: {e} – neuer Versuch", self.ifc.name));
+                self.to_idle();
+                self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+            }
+            Err(e) => {
+                log(&format!("{}: SAE-Commit: {e}", self.ifc.name));
+                self.error = Some(format!("Anmelden fehlgeschlagen ({e})"));
+                self.fail(&bss.ssid);
+            }
+        }
+    }
+
+    /// Authentifizierungsrahmen vom Zugangspunkt
+    fn sae_frame(&mut self, f: &[u8]) {
+        let State::Auth { bss, sae, .. } = &mut self.state else { return };
+        if f.len() < 30 || f[10..16] != bss.bssid || u16::from_le_bytes([f[24], f[25]]) != 3 {
+            return;
+        }
+        let (seq, status, body) = (u16::from_le_bytes([f[26], f[27]]), u16::from_le_bytes([f[28], f[29]]), &f[30..]);
+        let bss = bss.clone();
+        let mut send = None;
+        let mut done = false;
+        let mut err = None;
+        match (seq, status) {
+            (1, 0) => match sae.take_commit(body) {
+                Ok(()) => send = Some((2, sae.confirm())),
+                Err(e) => err = Some(format!("WPA3: {e}")),
+            },
+            (1, 76) => {
+                if sae.set_token(body) {
+                    send = Some((1, sae.commit()));
+                }
+            }
+            (2, 0) => {
+                if sae.check_confirm(body) {
+                    done = true;
+                } else {
+                    err = Some("Passwort falsch".into());
+                }
+            }
+            (_, 77) => err = Some("WPA3: Gruppe vom Zugangspunkt nicht unterstützt".into()),
+            (_, st) => err = Some(format!("WPA3-Anmeldung abgelehnt (Status {st})")),
+        }
+        let pmk = sae.pmk;
+        if let Some((seq, b)) = send {
+            if let Err(e) = self.sae_send(&bss, seq, &b) {
+                err = Some(format!("Anmelden fehlgeschlagen ({e})"));
+            }
+        }
+        if let Some(e) = err {
+            log(&format!("{}: {e}", self.ifc.name));
+            self.error = Some(e);
+            self.disconnect();
+            return self.fail(&bss.ssid);
+        }
+        if done {
+            log(&format!("{}: SAE fertig, verbinde", self.ifc.name));
+            self.associate(bss, pmk);
+        }
+    }
+
+    /// Nach SAE: Zuordnung mit RSN-Element (AKM SAE, PMF), dann 4-Wege-Handshake
+    fn associate(&mut self, bss: Bss, pmk: [u8; 32]) {
+        let Sec::Sae(rsn) = &bss.sec else { return };
+        let caps = wpa::CAP_MFPC | (rsn.caps & wpa::CAP_MFPR);
+        let ie = Rsn::ours_with(wpa::CIPHER_CCMP, wpa::AKM_SAE, caps);
+        if !self.open_eapol() {
+            return self.fail(&bss.ssid);
+        }
+        let mut m = Msg::genl(self.nl.family, nl::CMD_ASSOCIATE, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.put(nl::ATTR_MAC, &bss.bssid);
+        m.put(nl::ATTR_SSID, &bss.ssid);
+        m.u32(nl::ATTR_WIPHY_FREQ, bss.freq);
+        m.put(nl::ATTR_IE, &ie);
+        m.u32(nl::ATTR_USE_MFP, 1);
+        m.flag(nl::ATTR_PRIVACY);
+        m.u32(nl::ATTR_WPA_VERSIONS, 2);
+        m.put(nl::ATTR_CIPHER_SUITES_PAIRWISE, &wpa::CIPHER_CCMP.to_ne_bytes());
+        m.u32(nl::ATTR_CIPHER_SUITE_GROUP, wpa::CIPHER_CCMP);
+        m.put(nl::ATTR_AKM_SUITES, &wpa::AKM_SAE.to_ne_bytes());
+        m.flag(nl::ATTR_CONTROL_PORT);
+        // Der Kernel schließt die Authentifizierung eben erst ab: kurz wiederholen
+        let mut res = Err(String::new());
+        for _ in 0..5 {
+            res = self.nl.request(&m).map(|_| ());
+            if res.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        match res {
+            Ok(()) => {
+                let mut snonce = [0u8; 32];
+                lucent_crypto::random(&mut snonce);
+                let hs = Box::new(Handshake::new_sae(pmk, bss.bssid, self.ifc.mac, ie, snonce));
+                self.state = State::Handshake { bss, hs, since: Instant::now() };
+            }
+            Err(e) => {
+                log(&format!("{}: Zuordnen: {e}", self.ifc.name));
+                self.error = Some(format!("Verbinden fehlgeschlagen ({e})"));
+                self.disconnect();
+                self.fail(&bss.ssid);
+            }
+        }
+    }
+
     pub fn disconnect(&mut self) {
         if matches!(self.state, State::Idle) {
             return;
         }
-        let mut m = Msg::genl(self.nl.family, nl::CMD_DISCONNECT, nl::NLM_F_REQUEST);
+        let sae_bss = match &self.state {
+            State::Auth { bss, .. } | State::Handshake { bss, .. } | State::Connected { bss, .. } if matches!(bss.sec, Sec::Sae(_)) => Some(bss.bssid),
+            _ => None,
+        };
+        let mut m = Msg::genl(self.nl.family, if sae_bss.is_some() { nl::CMD_DEAUTHENTICATE } else { nl::CMD_DISCONNECT }, nl::NLM_F_REQUEST);
         m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        if let Some(mac) = sae_bss {
+            m.put(nl::ATTR_MAC, &mac);
+        }
         m.u16(nl::ATTR_REASON_CODE, 3);
         let ok = self.nl.request(&m).is_ok();
         self.to_idle();
@@ -426,7 +601,7 @@ impl Wifi {
                     continue;
                 }
                 match ev.cmd {
-                    nl::CMD_DISCONNECT => return,
+                    nl::CMD_DISCONNECT | nl::CMD_DEAUTHENTICATE => return,
                     nl::CMD_NEW_SCAN_RESULTS => {
                         self.scanning = false;
                         self.fetch_scan();
@@ -467,7 +642,10 @@ impl Wifi {
             State::Connecting { bss, .. } => (bss, None),
             State::Handshake { bss, hs, .. } | State::Connected { bss, hs: Some(hs) } => (bss, Some(hs)),
             State::Connected { bss, hs: None } => (bss, None),
-            State::Idle => return,
+            s @ (State::Idle | State::Auth { .. }) => {
+                self.state = s;
+                return;
+            }
         };
         log(&format!("{}: verbunden mit „{}“", self.ifc.name, ssid_text(&bss.ssid)));
         self.error = None;
@@ -496,6 +674,15 @@ impl Wifi {
         }
         m.u32(nl::ATTR_KEY_TYPE, if pairwise.is_some() { KEY_TYPE_PAIRWISE } else { KEY_TYPE_GROUP });
         self.nl.request(&m).map(|_| ())
+    }
+
+    /// PMF: Schlüssel zum Prüfen geschützter Verwaltungsrahmen (z. B. Abmeldungen)
+    fn set_igtk(&mut self, igtk: wpa::Igtk) {
+        if let Some((key, idx, ipn)) = igtk {
+            if let Err(e) = self.new_key(None, idx, wpa::CIPHER_BIP_CMAC, &key, Some(&ipn)) {
+                log(&format!("{}: IGTK: {e}", self.ifc.name));
+            }
+        }
     }
 
     fn authorize(&mut self, mac: [u8; 6]) -> Result<(), String> {
@@ -529,7 +716,7 @@ impl Wifi {
                 Step::Send(f) => {
                     let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
                 }
-                Step::SendAndInstall(f, tk, gtk, idx, rsc) => {
+                Step::SendAndInstall(f, tk, gtk, idx, rsc, igtk) => {
                     let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
                     // Nachricht 4 muss unverschlüsselt hinaus, bevor der Schlüssel gilt
                     std::thread::sleep(Duration::from_millis(20));
@@ -537,6 +724,7 @@ impl Wifi {
                         .new_key(Some(aa), 0, wpa::CIPHER_CCMP, &tk, None)
                         .and_then(|_| self.new_key(None, idx, gc, &gtk, Some(&rsc)))
                         .and_then(|_| self.authorize(aa));
+                    self.set_igtk(igtk);
                     match r {
                         Ok(()) => self.connected(),
                         Err(e) => {
@@ -547,9 +735,10 @@ impl Wifi {
                         }
                     }
                 }
-                Step::SendAndGroup(f, gtk, idx, rsc) => {
+                Step::SendAndGroup(f, gtk, idx, rsc, igtk) => {
                     let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
                     let _ = self.new_key(None, idx, gc, &gtk, Some(&rsc));
+                    self.set_igtk(igtk);
                 }
                 Step::BadMic => {
                     self.error = Some("Passwort falsch".into());
@@ -581,6 +770,29 @@ impl Wifi {
                     self.scanning = false;
                     self.next_scan = Some(Instant::now() + Duration::from_secs(5));
                 }
+                nl::CMD_AUTHENTICATE => {
+                    if nl::get(&a, nl::ATTR_TIMED_OUT).is_some() {
+                        if let State::Auth { bss, .. } = &self.state {
+                            let ssid = bss.ssid.clone();
+                            log(&format!("{}: SAE: keine Antwort", self.ifc.name));
+                            self.error = Some("Passwort falsch oder Zugangspunkt antwortet nicht".into());
+                            self.fail(&ssid);
+                        }
+                    } else if let Some(f) = nl::get(&a, nl::ATTR_FRAME) {
+                        let f = f.to_vec();
+                        self.sae_frame(&f);
+                    }
+                }
+                nl::CMD_ASSOCIATE => {
+                    let st = nl::get(&a, nl::ATTR_FRAME).filter(|f| f.len() >= 30).map(|f| u16::from_le_bytes([f[26], f[27]]));
+                    let timed_out = nl::get(&a, nl::ATTR_TIMED_OUT).is_some();
+                    if (timed_out || st.is_some_and(|s| s != 0)) && matches!(self.state, State::Handshake { .. }) {
+                        let ssid = self.current_ssid().unwrap_or_default();
+                        log(&format!("{}: Zuordnung abgelehnt ({st:?})", self.ifc.name));
+                        self.error = Some("Verbindung abgelehnt".into());
+                        self.fail(&ssid);
+                    }
+                }
                 nl::CMD_CONNECT => {
                     let status = nl::get_u16(&a, nl::ATTR_STATUS_CODE).unwrap_or(1);
                     let timed_out = nl::get(&a, nl::ATTR_TIMED_OUT).is_some();
@@ -605,7 +817,7 @@ impl Wifi {
                             self.error = Some("Passwort falsch".into());
                             self.fail(&ssid);
                         }
-                        State::Connected { .. } | State::Connecting { .. } => {
+                        State::Connected { .. } | State::Connecting { .. } | State::Auth { .. } => {
                             log(&format!("{}: getrennt (Grund {reason})", self.ifc.name));
                             self.to_idle();
                             self.next_scan = Some(Instant::now() + Duration::from_secs(2));
@@ -625,12 +837,12 @@ impl Wifi {
         let now = Instant::now();
         let mut changed = false;
         let timeout = match &self.state {
-            State::Connecting { since, .. } | State::Handshake { since, .. } => now >= *since + Duration::from_secs(15),
+            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => now >= *since + Duration::from_secs(15),
             _ => false,
         };
         if timeout {
             let ssid = self.current_ssid().unwrap_or_default();
-            let hs = matches!(self.state, State::Handshake { .. });
+            let hs = matches!(self.state, State::Handshake { .. } | State::Auth { .. });
             self.error = Some(if hs { "Passwort falsch oder Zugangspunkt antwortet nicht".into() } else { "Zeitüberschreitung beim Verbinden".into() });
             self.disconnect();
             self.fail(&ssid);
