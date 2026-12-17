@@ -6,6 +6,9 @@ on:
     paths: ['.github/workflows/wlan.yml', 'image/wlan-test.sh', 'userspace/net/**', 'userspace/crypto/**', 'userspace/sys/**']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   wlan:
     runs-on: ubuntu-24.04
@@ -19,6 +22,22 @@ jobs:
           sudo apt-get install -y -qq linux-modules-extra-$(uname -r) > /dev/null 2>&1 || true
           rustup target add x86_64-unknown-linux-musl
       - name: Bauen
-        run: cargo build --release --target x86_64-unknown-linux-musl -p lucent-net --manifest-path userspace/Cargo.toml
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl -p lucent-net --manifest-path userspace/Cargo.toml
+          cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
+          mkdir -p work/fonts && cd work/fonts
+          curl -fsSL -o inter.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip && unzip -qo inter.zip -d dl
+          find dl -name 'Inter-Regular.ttf' | head -1 | xargs -I{} cp {} .
+          find dl -name 'Inter-SemiBold.ttf' | head -1 | xargs -I{} cp {} .
       - name: WLAN-Test (mac80211_hwsim + hostapd)
         run: sudo bash image/wlan-test.sh
+      - name: Bild in den Zweig „bildschirmfotos“
+        if: always()
+        run: |
+          [ -f out/wlan/einstellungen-wlan.png ] || exit 0
+          git config user.name "LucentOS CI"
+          git config user.email "ci@users.noreply.github.com"
+          git fetch -q origin bildschirmfotos
+          git worktree add -q /tmp/bf FETCH_HEAD
+          mkdir -p /tmp/bf/wlan && cp out/wlan/*.png /tmp/bf/wlan/
+          cd /tmp/bf && git add wlan && git commit -qm "WLAN-Bild" && git push -q origin HEAD:bildschirmfotos || true

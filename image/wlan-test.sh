@@ -94,6 +94,12 @@ starte
 warte 'grep -q "^state=up" $T/run/net 2>/dev/null' 30 && echo "automatisch verbunden: ok" || fehler "nach Neustart nicht automatisch verbunden"
 in_ns ping -c 2 -W 2 192.168.77.1 > /dev/null || fehler "Ping nach Neustart"
 
+# Einstellungen (Seite Netzwerk) mit dem echten Zustand zeichnen
+if [ -x "$ROOT/userspace/target/release/lucent-settings" ] && [ -d "$ROOT/work/fonts" ]; then
+  LUCENT_RUN=$T/run HOME=$T "$ROOT/userspace/target/release/lucent-settings" --preview $OUT/einstellungen-wlan.png network "$ROOT/work/fonts" \
+    && echo "Bild: einstellungen-wlan.png"
+fi
+
 echo "== Offenes Netz"
 in_ns "$NET" wlan verbinden LucentOffen
 warte 'grep -q "^ssid=LucentOffen" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 20 && echo "offenes Netz: ok" || fehler "offenes Netz nicht verbunden"

@@ -100,6 +100,13 @@ struct Pkg {
 
 #[derive(Clone)]
 enum Action {
+    WifiScan,
+    /// SSID, Passwort nötig
+    WifiConnect(String, bool),
+    WifiSubmit,
+    WifiCancel,
+    WifiDisconnect,
+    WifiForget(String),
     Setup,
     Search,
     Install(String),
@@ -130,6 +137,19 @@ fn installed_apps() -> Vec<(String, String)> {
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v
+}
+
+/// Befehl an lucent-net (Steuer-Socket, Absender wird vom Kernel beglaubigt)
+/// Laufzeitdateien von lucent-net (für Tests: LUCENT_RUN)
+fn run_file(name: &str) -> String {
+    format!("{}/{name}", std::env::var("LUCENT_RUN").unwrap_or_else(|_| "/run/lucent".into()))
+}
+
+fn net_command(cmd: &str) {
+    if let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) {
+        let _ = lsys::sendto_unix(fd, cmd.as_bytes(), &run_file("net.sock"));
+        lsys::close(fd);
+    }
 }
 
 fn parse_search(out: &[u8]) -> Vec<Pkg> {
@@ -219,30 +239,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 ],
             },
         ],
-        Page::Network => {
-            let t = std::fs::read_to_string("/run/lucent/net").unwrap_or_default();
-            let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
-            let or_dash = |s: String| if s.is_empty() { "–".to_string() } else { s };
-            let state = match get("state").as_str() {
-                "up" => "Verbunden",
-                "connecting" => "Verbinde …",
-                _ if t.is_empty() => "Netzwerkdienst läuft nicht",
-                _ => "Kein Kabel",
-            };
-            vec![
-                Group {
-                    title: "Kabelgebunden",
-                    rows: vec![
-                        row("Status", Text(state.into())),
-                        row("Schnittstelle", Text(or_dash(get("iface")))),
-                        row("Adresse", Text(or_dash(get("ip")))),
-                        row("Router", Text(or_dash(get("router")))),
-                        row("DNS", Text(or_dash(get("dns")))),
-                    ],
-                },
-                Group { title: "WLAN", rows: vec![row("Status", Text("folgt in einer späteren Version".into()))] },
-            ]
-        }
+        Page::Network => Vec::new(),
         Page::Account => {
             let status = match has_pw {
                 Some(true) => "Passwort ist gesetzt",
@@ -411,7 +408,9 @@ struct App {
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
-    fields: [String; 5],
+    fields: [String; 6],
+    /// Netz, für das gerade das Passwort eingegeben wird
+    wifi_target: Option<String>,
     actions: Vec<Action>,
     job: Option<Job>,
     results: Vec<Pkg>,
@@ -445,6 +444,7 @@ impl App {
             has_pw: None,
             fields: Default::default(),
             actions: Vec::new(),
+            wifi_target: None,
             job: None,
             results: Vec::new(),
             installed: Vec::new(),
@@ -513,7 +513,11 @@ impl App {
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
         self.actions.clear();
-        let groups = if self.page == Page::Apps { self.apps_groups() } else { page(self.page, self.has_pw) };
+        let groups = match self.page {
+            Page::Apps => self.apps_groups(),
+            Page::Network => self.network_groups(),
+            p => page(p, self.has_pw),
+        };
         for g in groups {
             self.text(&mut cv, x0 + 4.0, y + 24.0, g.title, 13.0, pal.text_dim, true);
             y += 32.0;
@@ -702,6 +706,9 @@ impl App {
                     }
                     self.msg = None;
                     self.focus_field = None;
+                    if p == Page::Network {
+                        net_command("scan");
+                    }
                     if p == Page::Apps {
                         self.refresh_account();
                         self.installed = installed_apps();
@@ -727,11 +734,11 @@ impl App {
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
-            Hit::Act(i) => {
-                if let Some(a) = self.actions.get(i).cloned() {
-                    self.start(a);
-                }
-            }
+            Hit::Act(i) => match self.actions.get(i).cloned() {
+                Some(a @ (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
+                Some(a) => self.start(a),
+                None => {}
+            },
         }
     }
 
@@ -770,6 +777,7 @@ impl App {
         }
         let Some(i) = self.focus_field else { return };
         let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
+            (Page::Network, _) => vec![5],
             (Page::Apps, true) => vec![3, 4],
             (Page::Apps, false) => vec![3],
             (_, true) => vec![0, 1, 2],
@@ -788,6 +796,8 @@ impl App {
                 let p = order.iter().position(|&x| x == i).unwrap_or(0);
                 self.focus_field = Some(order[(p + order.len() - 1) % order.len()]);
             }
+            Key::Enter if self.page == Page::Network => self.wifi_action(Action::WifiSubmit),
+            Key::Escape if self.page == Page::Network => self.wifi_action(Action::WifiCancel),
             Key::Enter if self.page == Page::Apps => {
                 if i == 3 {
                     self.start(Action::Search);
@@ -808,6 +818,147 @@ impl App {
         self.dirty = true;
     }
 
+    /// Seite „Netzwerk“: Kabel und WLAN (Zustand von lucent-net)
+    fn network_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let net = std::fs::read_to_string(run_file("net")).unwrap_or_default();
+        let wifi = std::fs::read_to_string(run_file("wifi")).ok();
+        let get = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+        let or_dash = |s: String| if s.is_empty() { "–".to_string() } else { s };
+        let mut groups = Vec::new();
+
+        // Verbindung (Adresse, Router, DNS) – egal ob Kabel oder WLAN
+        let state = match (get(&net, "state").as_str(), get(&net, "kind").as_str()) {
+            ("up", "wifi") => format!("WLAN „{}“", get(&net, "ssid")),
+            ("up", _) => "Kabel verbunden".to_string(),
+            ("connecting", _) => "Verbinde …".to_string(),
+            _ if net.is_empty() => "Netzwerkdienst läuft nicht".to_string(),
+            _ => "Nicht verbunden".to_string(),
+        };
+        let mut rows = vec![row("Status", Text(state))];
+        if get(&net, "state") == "up" {
+            rows.push(row("Adresse", Text(or_dash(get(&net, "ip")))));
+            rows.push(row("Router", Text(or_dash(get(&net, "router")))));
+            rows.push(row("DNS", Text(or_dash(get(&net, "dns")))));
+        }
+        groups.push(Group { title: "Verbindung", rows });
+
+        let Some(w) = wifi else {
+            groups.push(Group { title: "WLAN", rows: vec![row("WLAN", Text("Keine WLAN-Karte gefunden".into()))] });
+            return groups;
+        };
+        let cur = get(&w, "ssid");
+        let wstate = get(&w, "state");
+        let mut rows = Vec::new();
+        let status = match wstate.as_str() {
+            "connected" => format!("Verbunden mit „{cur}“"),
+            "connecting" => format!("Verbinde mit „{cur}“ …"),
+            _ => "Nicht verbunden".into(),
+        };
+        if wstate == "connected" {
+            let i = self.add_action(Action::WifiDisconnect);
+            rows.push(row2(status, format!("Signal {} dBm", get(&w, "signal")), Act("Trennen".into(), i)));
+        } else {
+            rows.push(row("Status", Text(status)));
+        }
+        let err = get(&w, "error");
+        if !err.is_empty() {
+            rows.push(row("Fehler", Text(err)));
+        }
+        let scanning = get(&w, "scanning") == "1";
+        let i = self.add_action(Action::WifiScan);
+        rows.push(row("Netze in der Nähe", if scanning { Text("suche …".into()) } else { Act("Neu suchen".into(), i) }));
+        groups.push(Group { title: "WLAN", rows });
+
+        if let Some(t) = self.wifi_target.clone() {
+            let i = self.add_action(Action::WifiSubmit);
+            let c = self.add_action(Action::WifiCancel);
+            groups.push(Group {
+                title: "Passwort",
+                rows: vec![row(format!("Passwort für „{t}“"), Field(5)), row2("", "", Act("Verbinden".into(), i)), row("", Act("Abbrechen".into(), c))],
+            });
+        }
+
+        let mut nets = Vec::new();
+        let mut saved = Vec::new();
+        for l in w.lines().filter_map(|l| l.strip_prefix("net=")) {
+            let mut p = l.splitn(4, '\t');
+            let (Some(sig), Some(sec), Some(sv), Some(ssid)) = (p.next(), p.next(), p.next(), p.next()) else { continue };
+            let sig: i32 = sig.parse().unwrap_or(-90);
+            let bars = match sig {
+                s if s >= -55 => "●●●●",
+                s if s >= -67 => "●●●○",
+                s if s >= -78 => "●●○○",
+                _ => "●○○○",
+            };
+            let is_saved = sv == "1";
+            let what = match sec {
+                "wpa2" => "WPA2",
+                "offen" => "offen",
+                "wpa3" => "WPA3 (noch nicht unterstützt)",
+                "veraltet" => "WEP/WPA1 (unsicher, nicht unterstützt)",
+                _ => "nicht unterstützt",
+            };
+            let sub = format!("{bars}  {what}{}", if is_saved { " · gespeichert" } else { "" });
+            let ctl = if ssid == cur && wstate != "disconnected" {
+                Text(if wstate == "connected" { "verbunden".into() } else { "…".into() })
+            } else if sec == "wpa2" || sec == "offen" {
+                let needs_pw = sec == "wpa2" && !is_saved;
+                Act("Verbinden".into(), self.add_action(Action::WifiConnect(ssid.to_string(), needs_pw)))
+            } else {
+                Text(String::new())
+            };
+            nets.push(row2(ssid.to_string(), sub, ctl));
+            if is_saved {
+                saved.push(row(ssid.to_string(), Act("Vergessen".into(), self.add_action(Action::WifiForget(ssid.to_string())))));
+            }
+            if nets.len() >= 20 {
+                break;
+            }
+        }
+        if nets.is_empty() {
+            nets.push(row(if scanning { "Suche läuft …" } else { "Keine Netze gefunden" }, Text(String::new())));
+        }
+        groups.push(Group { title: "Netze", rows: nets });
+        if !saved.is_empty() {
+            groups.push(Group { title: "Gespeicherte Netze", rows: saved });
+        }
+        groups
+    }
+
+    fn wifi_action(&mut self, a: Action) {
+        match a {
+            Action::WifiScan => net_command("scan"),
+            Action::WifiConnect(ssid, needs_pw) => {
+                if needs_pw {
+                    wipe(&mut self.fields[5]);
+                    self.wifi_target = Some(ssid);
+                    self.focus_field = Some(5);
+                } else {
+                    net_command(&format!("connect\n{ssid}\n"));
+                }
+            }
+            Action::WifiSubmit => {
+                if let Some(ssid) = self.wifi_target.take() {
+                    let mut cmd = format!("connect\n{ssid}\n{}", self.fields[5]);
+                    net_command(&cmd);
+                    wipe(&mut cmd);
+                    wipe(&mut self.fields[5]);
+                    self.focus_field = None;
+                }
+            }
+            Action::WifiCancel => {
+                self.wifi_target = None;
+                wipe(&mut self.fields[5]);
+                self.focus_field = None;
+            }
+            Action::WifiDisconnect => net_command("disconnect"),
+            Action::WifiForget(ssid) => net_command(&format!("forget\n{ssid}")),
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     fn add_action(&mut self, a: Action) -> usize {
         self.actions.push(a);
         self.actions.len() - 1
@@ -824,6 +975,7 @@ impl App {
         }
         if let Some(j) = &self.job {
             let what = match &j.action {
+                Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
@@ -882,6 +1034,7 @@ impl App {
                 }
                 c.arg("suche").args(terms);
             }
+            Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => return,
             Action::Install(p) | Action::Remove(p) => {
                 c.arg(if matches!(a, Action::Install(_)) { "installieren" } else { "entfernen" }).arg(p);
                 needs_pw = self.has_pw == Some(true);
@@ -976,6 +1129,7 @@ impl App {
         let ok = j.child.wait().map(|s| s.success()).unwrap_or(false);
         let err = if j.last.is_empty() { "fehlgeschlagen".to_string() } else { j.last.trim_start_matches("lucent-box: ").to_string() };
         self.status = Some(match (&j.action, ok) {
+            (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_), _) => (String::new(), ok),
             (Action::Search, true) => {
                 self.results = parse_search(&j.out);
                 if self.results.is_empty() {
@@ -1080,6 +1234,9 @@ fn run() -> Result<(), String> {
     let mut win = Window::open_with("Einstellungen", "settings", W, H, true)?;
     // `lucent-settings apps [suchbegriff]` öffnet direkt die Seite „Apps“
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("netzwerk") {
+        app.click(Hit::Nav(Page::Network));
+    }
     if args.get(1).map(String::as_str) == Some("apps") {
         app.click(Hit::Nav(Page::Apps));
         if let Some(t) = args.get(2) {
@@ -1105,7 +1262,7 @@ fn run() -> Result<(), String> {
         }
         if extra[0].readable() {
             let names = lsys::inotify_drain(notify);
-            if app.page == Page::Network && names.iter().any(|n| n == "net") {
+            if app.page == Page::Network && names.iter().any(|n| n == "net" || n == "wifi") {
                 app.dirty = true;
             }
             let s = Settings::load();

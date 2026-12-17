@@ -71,8 +71,9 @@ FW="$WORK/linux-firmware"
 if [ ! -d "$FW/amdgpu" ]; then
   git clone -q --depth 1 --filter=blob:none --sparse \
     https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git "$FW"
-  ( cd "$FW" && git sparse-checkout set amdgpu )
 fi
+# Nur die benötigten Ordner/Dateien holen (Grafik und WLAN)
+( cd "$FW" && git sparse-checkout set --no-cone '/amdgpu/' '/iwlwifi-*' '/intel/iwlwifi/' '/mediatek/WIFI_*MT79*' '/mediatek/mt7925/' '/rtw89/rtw8852b*' '/rtw89/rtw8852c*' '/rtw89/rtw8922a*' '/WHENCE' )
 mkdir -p "$RFS/lib/firmware/amdgpu"
 for pat in 'gc_12_0_*' 'psp_14_0_2*' 'psp_14_0_3*' 'smu_14_0_2*' 'smu_14_0_3*' 'dcn_4_0_1*' 'sdma_7_0_*' 'vcn_5_0_0*' \
            'gc_10_3_6*' 'psp_13_0_5*' 'dcn_3_1_5*' 'sdma_5_2_6*' 'vcn_3_1_2*'; do
@@ -80,6 +81,26 @@ for pat in 'gc_12_0_*' 'psp_14_0_2*' 'psp_14_0_3*' 'smu_14_0_2*' 'smu_14_0_3*' '
     [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/amdgpu/"
   done
 done
+# WLAN-Firmware: Intel AX200/AX210/BE200 (je die zwei neuesten Fassungen), MediaTek
+# MT7921/MT7922/MT7925, Realtek RTL8852BE/CE und RTL8922AE
+for p in iwlwifi-cc-a0 iwlwifi-ty-a0-gf-a0 iwlwifi-gl-c0-fm-c0; do
+  find "$FW" -name "$p-*.ucode" -not -path '*/.git/*' | sort -V | tail -2 | while read -r f; do cp -L "$f" "$RFS/lib/firmware/"; done
+  find "$FW" -name "$p.pnvm" -not -path '*/.git/*' | while read -r f; do cp -L "$f" "$RFS/lib/firmware/"; done
+done
+mkdir -p "$RFS/lib/firmware/mediatek/mt7925" "$RFS/lib/firmware/rtw89"
+for f in "$FW"/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin "$FW"/mediatek/WIFI_RAM_CODE_MT7961_1.bin \
+         "$FW"/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin "$FW"/mediatek/WIFI_RAM_CODE_MT7922_1.bin; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/mediatek/"
+done
+for f in "$FW"/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin "$FW"/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/mediatek/mt7925/"
+done
+for f in "$FW"/rtw89/rtw8852b_fw*.bin "$FW"/rtw89/rtw8852c_fw*.bin "$FW"/rtw89/rtw8922a_fw*.bin; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/rtw89/"
+done
+# Funkregeln je Land (cfg80211 liest regulatory.db; Signaturprüfung ist aus)
+[ -e /lib/firmware/regulatory.db ] && cp -L /lib/firmware/regulatory.db "$RFS/lib/firmware/" || echo "WARNUNG: regulatory.db fehlt"
+ls "$RFS/lib/firmware" "$RFS/lib/firmware/mediatek" "$RFS/lib/firmware/rtw89" | tr '\n' ' '; echo
 du -sh "$RFS/lib/firmware" || true
 
 # Initramfs-Liste (gen_init_cpio): so entstehen Gerätedateien und Besitzer ohne root-Rechte.
@@ -136,7 +157,7 @@ make -s CC="$KCC" x86_64_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
 make -s CC="$KCC" olddefconfig
 # Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
-for opt in CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
+for opt in CONFIG_CFG80211 CONFIG_MAC80211 CONFIG_IWLWIFI CONFIG_MT7921E CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
 done
 cp .config "$OUT/kernel.config"

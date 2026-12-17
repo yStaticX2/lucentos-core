@@ -279,11 +279,11 @@ impl Desktop {
         // Verbindung hergestellt oder verloren: kurz Bescheid geben (nicht beim Start).
         if !self.clock_text.is_empty() && net.up != self.net.up && !self.settings.bool("notifications.dnd") {
             if net.up {
-                let ip = std::fs::read_to_string("/run/lucent/net")
-                    .ok()
-                    .and_then(|t| t.lines().find_map(|l| l.strip_prefix("ip=").map(|v| v.split('/').next().unwrap_or("").to_string())))
-                    .unwrap_or_default();
-                self.notes.push("network", "Netzwerk verbunden", &format!("Kabel · {ip}"));
+                let t = std::fs::read_to_string("/run/lucent/net").unwrap_or_default();
+                let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+                let ip = get("ip").split('/').next().unwrap_or("").to_string();
+                let how = if get("kind") == "wifi" { format!("WLAN „{}“", get("ssid")) } else { "Kabel".to_string() };
+                self.notes.push("network", "Netzwerk verbunden", &format!("{how} · {ip}"));
             } else {
                 self.notes.push("network", "Netzwerk getrennt", "Keine Verbindung zum Internet");
             }
@@ -1438,6 +1438,7 @@ impl Desktop {
                     }
                 }
                 BarKind::Clock => self.open_search(now),
+                BarKind::Wifi => self.actions.push(Action::Launch("/bin/lucent-settings netzwerk".into())),
                 BarKind::Workspaces => {
                     let r = it.rect;
                     let i = (0..WORKSPACES).min_by_key(|&i| (self.ws_dot_x(r, i) - x as i32).abs()).unwrap_or(0);
