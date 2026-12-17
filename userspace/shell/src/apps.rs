@@ -86,6 +86,10 @@ pub fn load() -> Vec<App> {
         apps = builtin();
     }
     // Steam aus dem Container ersetzt den Einrichtungs-Eintrag
+    // Mac-Fassung (ARM64): kein Arch-Container, also auch kein Steam
+    if cfg!(target_arch = "aarch64") {
+        apps.retain(|a| a.id != "steam");
+    }
     if apps.iter().any(|a| a.id == "box-steam") {
         apps.retain(|a| a.id != "steam");
     }

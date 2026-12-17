@@ -963,6 +963,9 @@ fn help() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if cfg!(target_arch = "aarch64") {
+        die("Apps aus dem Arch-Container gibt es nur auf PCs mit Intel/AMD-Prozessor (x86_64)");
+    }
     let Some(cmd) = args.first().cloned() else {
         help();
         return;

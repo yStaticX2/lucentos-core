@@ -1,7 +1,8 @@
+.DS_Store
+/out
 /userspace/target
 /work
-/out
-.DS_Store
 image-download/
-web-vorschau/*.wasm
+mac/build/
 web-vorschau/*.ttf
+web-vorschau/*.wasm

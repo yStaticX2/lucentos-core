@@ -10,6 +10,12 @@ pub fn log(msg: &str) {
     } else {
         eprintln!("lucent-init: {msg}");
     }
+    // Mac-App (virtio-Konsole): sie erkennt daran Neustart und Ausschalten
+    if cfg!(target_arch = "aarch64") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).custom_flags(0o400).open("/dev/hvc0") {
+            let _ = writeln!(f, "lucent-init: {msg}\r");
+        }
+    }
     // Testabbild: zusätzlich auf die serielle Konsole
     if std::path::Path::new("/etc/lucent/debug").exists() {
         if let Ok(mut f) = std::fs::OpenOptions::new().write(true).custom_flags(0o400).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {

@@ -118,3 +118,40 @@ pub fn render(spec: &str, w: i32, h: i32) -> Image {
     }
     builtin(spec, w, h)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mit LUCENT_MACICON=datei.png: Symbol der Mac-App zeichnen (1024 px, macOS-Raster)
+    #[test]
+    fn mac_symbol() {
+        let Ok(out) = std::env::var("LUCENT_MACICON") else { return };
+        let n = 1024;
+        let mut img = Image::new(n, n);
+        // macOS: 824 px Fläche mit 185 px Rundung, mittig, leichter Schatten
+        let (m, s) = (100.0, 824.0);
+        let mut mask_img = Image::new(n, n);
+        {
+            let mut cv = mask_img.canvas();
+            cv.fill_rrect_f(m, m, s, s, 185.0, &crate::canvas::Paint::Solid(Color::WHITE), true);
+        }
+        let wall = builtin("aurora", n, n);
+        {
+            let mut cv = img.canvas();
+            cv.fill_rrect_f(m, m + 10.0, s, s, 185.0, &crate::canvas::Paint::Solid(Color::BLACK.with_alpha(0.25)), true);
+        }
+        for i in 0..(n * n) as usize {
+            let a = mask_img.px[i] >> 24;
+            if a > 0 {
+                let w = wall.px[i];
+                let ch = |sh: u32| ((w >> sh) & 255) * a / 255;
+                img.px[i] = a << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+            }
+        }
+        let mut ic = crate::icons::IconCache::new();
+        let mut cv = img.canvas();
+        ic.draw(&mut cv, crate::icons::Icon::Logo, 262, 262, 500, Color::WHITE);
+        std::fs::write(out, crate::png::encode(&img)).unwrap();
+    }
+}
