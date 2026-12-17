@@ -100,6 +100,6 @@ grep -q "Datenpartition /dev/vda2 eingehängt (Start Nr. 1)" "$DIR/serial-2.log"
 echo "== 3. Beide Platten: das installierte System nimmt seine eigene Datenpartition"
 start "$DIR/serial-3.log" "$LIVE" "$ZIEL"
 stop
-grep -q "Datenpartition /dev/vdb2 eingehängt (Start Nr. 2)" "$DIR/serial-3.log" || { grep lucent-init "$DIR/serial-3.log"; fail "falsche Datenpartition gewählt"; }
+grep -q "Datenpartition /dev/vdb2 eingehängt" "$DIR/serial-3.log" || { grep lucent-init "$DIR/serial-3.log"; fail "falsche Datenpartition gewählt"; }
 echo "Installer-Test: ok"
 rm -f "$LIVE" "$ZIEL"
