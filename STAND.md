@@ -38,12 +38,16 @@
   Symbolen). In CI geprüft: Einrichten, yay, AUR-Paket, Firefox im eigenen Compositor
 - Eigene Kryptografie und Netzwerk-Werkzeuge: TLS 1.3 (X25519, AES-GCM, RSA/ECDSA, X.509),
   `lucent-fetch` (HTTPS), zstd- und tar-Entpacker, PNG/Deflate-Dekoder
+- Bildschirmskalierung 100–200 % (Einstellung oder automatisch): wp_fractional_scale,
+  wp_viewporter, buffer_scale; GTK, foot, Firefox und das eigene Terminal zeichnen scharf,
+  Umschalten wirkt sofort. Die Einstellungs-App wird noch vom Compositor vergrößert
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele, Bildschirmskalierung,
-   Texteingabe (IME), App-Verwaltung in den Einstellungen statt nur im Terminal
+1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele, Texteingabe (IME),
+   App-Verwaltung in den Einstellungen statt nur im Terminal, Einstellungs-App scharf
+   skalieren, Fenster größer als der Bildschirm einpassen
 2. WLAN (Kernel-Treiber + eigener WPA-Client)
 3. Installer auf die Festplatte, Updates
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
