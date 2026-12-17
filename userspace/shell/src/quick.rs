@@ -7,6 +7,8 @@ use lsys::mixer::Mixer;
 pub enum QuickKind {
     Wifi,
     Volume,
+    /// Laufende Apps (Pfeil in der Leiste)
+    Apps,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +22,8 @@ pub(super) enum QAct {
     Net(String, bool),
     Disconnect,
     Launch(&'static str),
+    /// Laufende App (app_id): Klick holt sie hervor, „Beenden“ rechts beendet sie
+    App(String),
 }
 
 pub(super) struct QRow {
@@ -107,6 +111,28 @@ impl Desktop {
                 v.push(row("", "", None, QAct::Sep));
                 v.push(row("Netzwerkeinstellungen …", "", None, QAct::Launch("/bin/lucent-settings netzwerk")));
             }
+            QuickKind::Apps => {
+                let apps = self.running_apps();
+                let n = apps.len();
+                let head = match n {
+                    0 => "Keine Apps geöffnet".to_string(),
+                    1 => "1 App läuft".to_string(),
+                    _ => format!("{n} Apps laufen"),
+                };
+                v.push(row("Laufende Apps", head, Some(Icon::Apps), QAct::Info));
+                for (id, name, wins, background) in apps.into_iter().take(9) {
+                    let sub = if background {
+                        "im Hintergrund".to_string()
+                    } else if wins > 1 {
+                        format!("{wins} Fenster")
+                    } else {
+                        "geöffnet".to_string()
+                    };
+                    let mut r = row(name, sub, None, QAct::App(id));
+                    r.on = background;
+                    v.push(r);
+                }
+            }
             QuickKind::Volume => {
                 let (vol, muted) = self.vol;
                 match &self.vol_card {
@@ -143,7 +169,7 @@ impl Desktop {
         let anchor = self
             .bar_items()
             .into_iter()
-            .find(|it| matches!((it.kind, kind), (BarKind::Wifi, QuickKind::Wifi) | (BarKind::Volume, QuickKind::Volume)))
+            .find(|it| matches!((it.kind, kind), (BarKind::Wifi, QuickKind::Wifi) | (BarKind::Volume, QuickKind::Volume) | (BarKind::Tray, QuickKind::Apps)))
             .map(|it| it.rect.x + it.rect.w / 2)
             .unwrap_or(bar.x + bar.w / 2);
         let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
@@ -159,6 +185,7 @@ impl Desktop {
         match kind {
             QuickKind::Wifi => self.actions.push(Action::NetCommand("scan".into())),
             QuickKind::Volume => self.refresh_volume(),
+            QuickKind::Apps => {}
         }
         self.overlay = Overlay::Quick { kind, hover: None };
         self.start_overlay(now);
@@ -296,6 +323,21 @@ impl Desktop {
                 self.actions.push(Action::Launch(cmd.into()));
                 self.close_overlay(now);
             }
+            QAct::App(id) => {
+                let row = self.row_rect(i);
+                if self.quit_button(row).contains(x as i32, y as i32) {
+                    self.quit_app(&id);
+                    self.overlay_damage();
+                } else {
+                    // hervorholen (auch von einer anderen Arbeitsfläche)
+                    let w = self.windows.iter().rev().find(|w| w.app_id == id && w.popup.is_none() && !w.closing).map(|w| (w.id, w.ws));
+                    if let Some((w, ws)) = w {
+                        self.switch_ws(ws);
+                        self.restore(w, now);
+                    }
+                    self.close_overlay(now);
+                }
+            }
             QAct::Info | QAct::Sep => {}
         }
     }
@@ -327,6 +369,26 @@ impl Desktop {
                 let isz = self.px(15.0);
                 self.icons.draw(cv, ic, cx + (d - isz) / 2, cy + (d - isz) / 2, isz, if on { Color::WHITE } else { self.pal.text });
                 tx += d + self.px(10.0);
+            } else if let QAct::App(id) = &q.act {
+                // App-Symbol
+                let isz = self.px(26.0);
+                match self.apps.iter().find(|a| a.matches(id)) {
+                    Some(a) => apps::draw_icon(cv, &a.icon.clone(), a.image.clone().as_deref(), tx, row.y + (h - isz) / 2, isz),
+                    None => apps::draw_icon(cv, id, None, tx, row.y + (h - isz) / 2, isz),
+                }
+                tx += isz + self.px(10.0);
+                // „Beenden“ rechts
+                let b = self.quit_button(row);
+                let over = self.pointer;
+                let hot_b = b.contains(over.0 as i32, over.1 as i32);
+                cv.fill_rrect(b, b.h as f32 / 2.0, &Paint::Solid(if hot_b { Color::rgb(0xFF, 0x45, 0x3A) } else { self.pal.fg.with_alpha(0.12) }), true);
+                if let Some(f) = self.fonts.ui() {
+                    let ss = 12.0 * s;
+                    let label = "Beenden";
+                    let lw = f.measure(label, ss);
+                    let base = b.y as f32 + b.h as f32 / 2.0 + (f.ascent(ss) + f.descent(ss)) / 2.0;
+                    f.draw(cv, b.x as f32 + (b.w as f32 - lw) / 2.0, base, label, ss, if hot_b { Color::WHITE } else { self.pal.text });
+                }
             } else if matches!(q.act, QAct::Net(..) | QAct::Disconnect) {
                 if q.on {
                     let isz = self.px(14.0);
@@ -355,7 +417,7 @@ impl Desktop {
             }
             let bold = q.act == QAct::Info;
             let font = if bold { self.fonts.bold().unwrap_or(f) } else { f };
-            let maxw = (row.right() - tx - self.px(10.0)) as f32;
+            let maxw = (row.right() - tx - self.px(10.0) - if matches!(q.act, QAct::App(_)) { self.px(84.0) } else { 0 }) as f32;
             if q.sub.is_empty() {
                 let base = row.y as f32 + h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
                 font.draw(cv, tx as f32, base, &font.ellipsize(&q.label, size, maxw), size, self.pal.text);
@@ -620,5 +682,50 @@ impl Desktop {
         let tw = f.measure(label, size);
         let base = ok.y as f32 + ok.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
         f.draw(cv, ok.x as f32 + (ok.w as f32 - tw) / 2.0, base, label, size, Color::WHITE);
+    }
+}
+
+// ---------------------------------------------------------------------- Laufende Apps
+
+impl Desktop {
+    /// (app_id, Name, Fensterzahl, nur im Hintergrund?) – nach Name sortiert
+    pub(super) fn running_apps(&self) -> Vec<(String, String, usize, bool)> {
+        let mut v: Vec<(String, String, usize, bool)> = Vec::new();
+        for w in self.windows.iter().filter(|w| w.popup.is_none() && !w.closing) {
+            let visible = !w.minimized && w.ws == self.ws;
+            match v.iter_mut().find(|e| e.0 == w.app_id) {
+                Some(e) => {
+                    e.2 += 1;
+                    e.3 &= !visible;
+                }
+                None => {
+                    let name = self
+                        .apps
+                        .iter()
+                        .find(|a| a.matches(&w.app_id))
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() });
+                    v.push((w.app_id.clone(), name, 1, !visible));
+                }
+            }
+        }
+        v.sort_by(|a, b| b.3.cmp(&a.3).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        v
+    }
+
+    fn quit_button(&self, row: Rect) -> Rect {
+        let (w, h) = (self.px(76.0), self.px(26.0));
+        Rect::new(row.right() - self.px(8.0) - w, row.y + (row.h - h) / 2, w, h)
+    }
+
+    /// Alle Fenster der App schließen; main.rs beendet den Prozess, falls sie bleibt
+    pub(super) fn quit_app(&mut self, app_id: &str) {
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.app_id == app_id && w.popup.is_none() && !w.closing).map(|w| w.id).collect();
+        for &id in &ids {
+            self.actions.push(Action::Close(id));
+        }
+        if !ids.is_empty() {
+            self.actions.push(Action::QuitApp(ids));
+        }
     }
 }

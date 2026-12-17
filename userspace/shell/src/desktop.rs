@@ -44,6 +44,8 @@ pub enum Action {
     ModeRevert,
     /// Neuigkeiten gelesen: Build merken
     NewsSeen(String),
+    /// App beenden: alle Fenster schließen, nach kurzer Frist den Prozess beenden
+    QuitApp(Vec<u32>),
     /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
     PointerToClient(u32, f32, f32),
     ButtonToClient(u32, u16, bool),
@@ -109,6 +111,7 @@ enum BarKind {
     Sep,
     App(usize),
     Workspaces,
+    Tray,
     Wifi,
     Volume,
     Clock,
@@ -207,6 +210,8 @@ pub struct Desktop {
     draw_dx: i32,
     /// Leiste: Symbol unter dem Zeiger hebt sich (Index, Fortschritt)
     bar_lift: (Option<usize>, Anim),
+    /// Automatisch ausblendende Leiste: 1 = sichtbar, 0 = versteckt
+    bar_vis: Anim,
     /// Zeit des aktuellen Bildes (für Animationen in der Leiste)
     frame_now: u64,
 }
@@ -287,6 +292,7 @@ impl Desktop {
             ws_anim: Anim::fixed(1.0),
             draw_dx: 0,
             bar_lift: (None, Anim::fixed(0.0)),
+            bar_vis: Anim::fixed(1.0),
             frame_now: 0,
         };
         d.refresh_status();
@@ -321,12 +327,35 @@ impl Desktop {
         self.pal = Palette::from_settings(&self.settings);
         self.layout = Layout::parse(self.settings.get("input.keyboard"));
         self.s = scale_for(&self.settings, self.h);
+        self.relayout();
         self.damage_all();
     }
 
     pub fn set_scale(&mut self, s: f32) {
         self.s = s;
+        self.relayout();
         self.damage_all();
+    }
+
+    /// Leiste oder Skalierung geändert: angedockte Fenster an die neue Fläche anpassen,
+    /// freie Fenster wieder unter/über die Leiste schieben.
+    fn relayout(&mut self) {
+        let wa = self.work_area();
+        let ids: Vec<(u32, Tile, Rect)> = self.windows.iter().filter(|w| w.popup.is_none() && !w.closing).map(|w| (w.id, w.tile, w.frame)).collect();
+        for (id, tile, f) in ids {
+            if tile != Tile::Free {
+                if self.tile_rect(tile) != Some(f) {
+                    self.set_tile(id, tile);
+                }
+            } else {
+                let mut r = f;
+                r.h = r.h.min(wa.h);
+                r.y = r.y.clamp(wa.y, (wa.bottom() - r.h).max(wa.y));
+                if r != f {
+                    self.set_frame(id, r);
+                }
+            }
+        }
     }
 
     /// Uhrzeit und Netzwerkstatus aktualisieren. Gibt die Sekunden bis zur nächsten Minute zurück.
@@ -389,9 +418,67 @@ impl Desktop {
         let l = items.first().map(|i| i.rect.x).unwrap_or(0) - self.px(6.0);
         let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + self.px(6.0);
         let h = self.px(self.settings.num("bar.height", 38.0));
+        Rect::new(l, self.bar_y(), r - l, h)
+    }
+
+    fn autohide(&self) -> bool {
+        self.settings.bool("bar.autohide")
+    }
+
+    /// Oberkante der Leiste – beim automatischen Ausblenden aus dem Bild geschoben
+    fn bar_y(&self) -> i32 {
+        let h = self.px(self.settings.num("bar.height", 38.0));
         let m = self.px(self.settings.num("bar.margin", 8.0));
-        let y = if self.settings.get("bar.position") == "bottom" { self.h - m - h } else { m };
-        Rect::new(l, y, r - l, h)
+        let bottom = self.settings.get("bar.position") == "bottom";
+        let y = if bottom { self.h - m - h } else { m };
+        if !self.autohide() {
+            return y;
+        }
+        let t = self.bar_vis.value(self.frame_now.max(self.last_input)).clamp(0.0, 1.0);
+        let away = ((h + m + self.px(14.0)) as f32 * (1.0 - t)).round() as i32;
+        if bottom {
+            y + away
+        } else {
+            y - away
+        }
+    }
+
+    /// Leiste zeigen oder verstecken (nur bei „automatisch ausblenden“)
+    fn update_bar_reveal(&mut self, now: u64) {
+        let want = if !self.autohide() {
+            true
+        } else {
+            let (_, y) = self.pointer;
+            let bottom = self.settings.get("bar.position") == "bottom";
+            let edge = if bottom { y >= (self.h - 1 - self.px(2.0)) as f32 } else { y <= self.px(2.0) as f32 };
+            let shown = self.bar_vis.to > 0.5;
+            let full = {
+                let h = self.px(self.settings.num("bar.height", 38.0));
+                let m = self.px(self.settings.num("bar.margin", 8.0));
+                if bottom {
+                    y >= (self.h - h - 2 * m - self.px(12.0)) as f32
+                } else {
+                    y <= (h + 2 * m + self.px(12.0)) as f32
+                }
+            };
+            let no_windows = !self.windows.iter().any(|w| w.ws == self.ws && w.popup.is_none() && !w.closing && !w.minimized);
+            edge || (shown && full) || !matches!(self.overlay, Overlay::None) || no_windows || self.lock.is_some()
+        };
+        let to = if want { 1.0 } else { 0.0 };
+        if (self.bar_vis.to - to).abs() > 0.01 {
+            let d = if want { self.anim_ms(260) } else { self.anim_ms(320) };
+            self.bar_vis.retarget(to, now, d, if want { anim::SOFT } else { anim::FLUID });
+            self.bar_strip_damage();
+        }
+    }
+
+    /// Streifen, in dem sich die Leiste bewegt
+    fn bar_strip_damage(&mut self) {
+        let h = self.px(self.settings.num("bar.height", 38.0));
+        let m = self.px(self.settings.num("bar.margin", 8.0));
+        let span = h + 2 * m + self.px(40.0);
+        let r = if self.settings.get("bar.position") == "bottom" { Rect::new(0, self.h - span, self.w, span) } else { Rect::new(0, 0, self.w, span) };
+        self.add_damage(r);
     }
 
     /// Apps in der Leiste: angeheftete und geöffnete.
@@ -411,8 +498,7 @@ impl Desktop {
         let s = self.s;
         let bh = self.px(self.settings.num("bar.height", 38.0));
         let ih = self.px(30.0);
-        let m = self.px(self.settings.num("bar.margin", 8.0));
-        let top = if self.settings.get("bar.position") == "bottom" { self.h - m - bh } else { m };
+        let top = self.bar_y();
         let iy = top + (bh - ih) / 2;
         let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * s)).unwrap_or(80.0) as i32 + self.px(20.0);
 
@@ -421,6 +507,7 @@ impl Desktop {
             kinds.push((BarKind::App(i), self.px(34.0)));
         }
         kinds.push((BarKind::Sep, self.px(13.0)));
+        kinds.push((BarKind::Tray, self.px(30.0)));
         kinds.push((BarKind::Wifi, self.px(37.0)));
         kinds.push((BarKind::Volume, self.px(37.0)));
         kinds.push((BarKind::Sep, self.px(13.0)));
@@ -504,6 +591,11 @@ impl Desktop {
                         (false, false) => Icon::WifiOff,
                     };
                     self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, c);
+                }
+                BarKind::Tray => {
+                    let sz = self.px(15.0);
+                    let open = matches!(self.overlay, Overlay::Quick { kind: QuickKind::Apps, .. });
+                    self.icons.draw(cv, if open { Icon::ChevronDown } else { Icon::ChevronUp }, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Volume => {
                     let sz = self.px(17.0);
@@ -994,6 +1086,9 @@ impl Desktop {
     /// Platz für Fenster: Bildschirm ohne Leiste, mit etwas Abstand
     pub fn work_area(&self) -> Rect {
         let g = self.px(8.0);
+        if self.autohide() {
+            return Rect::new(g, g, self.w - 2 * g, self.h - 2 * g);
+        }
         let bar = self.bar_rect();
         if self.settings.get("bar.position") == "bottom" {
             Rect::new(g, g, self.w - 2 * g, bar.y - 2 * g)
@@ -1470,6 +1565,11 @@ impl Desktop {
             self.damage_all();
             any = true;
         }
+        self.update_bar_reveal(now);
+        if self.autohide() && self.bar_vis.running(now) {
+            self.bar_strip_damage();
+            any = true;
+        }
         if self.bar_lift.1.running(now) {
             self.bar_changed();
             any = true;
@@ -1500,6 +1600,8 @@ impl Desktop {
         if self.lock.is_some() {
             return;
         }
+        let now = self.last_input;
+        self.update_bar_reveal(now);
         match self.drag {
             Some(Drag::Move { id, mut ox, oy, sx, sy }) => {
                 // Titelzeile bleibt immer greifbar: nicht unter der Leiste, nicht unter dem Rand
@@ -1678,6 +1780,7 @@ impl Desktop {
                 let other = self.bar_items().into_iter().find(|it| it.rect.contains(x as i32, y as i32)).and_then(|it| match it.kind {
                     BarKind::Wifi => Some(QuickKind::Wifi),
                     BarKind::Volume => Some(QuickKind::Volume),
+                    BarKind::Tray => Some(QuickKind::Apps),
                     _ => None,
                 });
                 match other {
@@ -1735,6 +1838,7 @@ impl Desktop {
                 BarKind::Clock => self.open_search(now),
                 BarKind::Wifi => self.open_quick(QuickKind::Wifi, now),
                 BarKind::Volume => self.open_quick(QuickKind::Volume, now),
+                BarKind::Tray => self.open_quick(QuickKind::Apps, now),
                 BarKind::Workspaces => {
                     let r = it.rect;
                     let i = (0..WORKSPACES).min_by_key(|&i| (self.ws_dot_x(r, i) - x as i32).abs()).unwrap_or(0);

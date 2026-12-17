@@ -1386,6 +1386,13 @@ impl Server {
     // ------------------------------------------------------------------ Fensterverwaltung
 
     /// Fenster schließen lassen (Schließen-Knopf, Super+Q).
+    /// Prozess hinter einem Fenster (zum Beenden einer hängenden App)
+    pub fn window_pid(&self, win: u32) -> Option<i32> {
+        let &(cid, _) = self.windows.get(&win)?;
+        let ci = self.ci(cid)?;
+        lsys::peer_pid(self.clients[ci].conn.fd)
+    }
+
     pub fn close(&mut self, win: u32) -> bool {
         let Some(&(cid, sid)) = self.windows.get(&win) else { return false };
         let Some(ci) = self.ci(cid) else { return false };

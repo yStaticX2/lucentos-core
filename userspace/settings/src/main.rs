@@ -267,6 +267,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
                 row("Höhe", Range("bar.height", 30.0, 48.0, 0, " px")),
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
+                row("Automatisch ausblenden", Switch("bar.autohide")),
                 row("Datum anzeigen", Switch("bar.clock_date")),
                 row("Sekunden anzeigen", Switch("bar.seconds")),
             ],

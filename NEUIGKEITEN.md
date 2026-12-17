@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 17.12.2026
+- Taskleiste kann sich automatisch ausblenden (Einstellungen → Leiste): sie erscheint, sobald die Maus an den Rand kommt
+- Neuer Pfeil in der Taskleiste: zeigt alle laufenden Apps, auch die im Hintergrund, und beendet sie auf Knopfdruck
+- Ändern sich Höhe, Abstand oder Position der Leiste, passen sich die Fenster sofort an
 - Neuer Dateimanager „Dateien“: kopieren, ausschneiden, einfügen, umbenennen, neue Ordner, Papierkorb mit Wiederherstellen
 - Archive entpacken per Doppelklick: zip, tar, tar.gz, tar.zst und gz
 - Nach jedem Update zeigt dieses Fenster, was neu ist

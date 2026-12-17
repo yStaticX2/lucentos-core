@@ -88,6 +88,18 @@ fn preview(args: &[String]) {
                 d.set_content(id, img);
             }
         }
+        "apps" => {
+            let f = d.add_window("Dateien", "files", 600, 400, true, 0);
+            d.windows.iter_mut().for_each(|w| w.ws = 1);
+            let _ = f;
+            for (t, a, ww, hh) in [("Einstellungen", "settings", 660, 520), ("Terminal", "terminal", 640, 400)] {
+                let id = d.add_window(t, a, ww, hh, true, 0);
+                let mut img = Image::new(ww, hh);
+                img.canvas().clear(lucent_ui::Color::rgba(28, 28, 30, 0.0));
+                d.set_content(id, img);
+            }
+            d.preview_quick(desktop::QuickKind::Apps);
+        }
         "tiles" => {
             // Zwei angedockte Fenster, ein drittes auf Arbeitsfläche 2
             let other = d.add_window("Dateien", "files", 600, 400, true, 0);
@@ -383,6 +395,9 @@ fn run() -> Result<(), String> {
 
 /// Aufträge des Desktops an den Wayland-Server weitergeben; Systemaktionen (Starten,
 /// Ausschalten, Sperren) erledigt `sys`. Gibt zurück, ob der Zeiger über einem Fenster ist.
+/// (Frist, Fenster, Prozesse) – siehe Action::QuitApp
+static QUIT_LATER: std::sync::Mutex<Vec<(u64, Vec<u32>, Vec<i32>)>> = std::sync::Mutex::new(Vec::new());
+
 fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &mut dyn FnMut(&mut Desktop, Action)) -> bool {
     let mut over_window = false;
     // Beim Ziehen entstehen viele Größenänderungen: nur die letzte je Fenster senden.
@@ -397,8 +412,29 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
             }
         }
     }
+    // Beendete Apps, die nach 3 s noch Fenster haben: Prozess beenden
+    if let Ok(mut q) = QUIT_LATER.lock() {
+        q.retain(|(due, ids, pids)| {
+            if now < *due {
+                return true;
+            }
+            if ids.iter().any(|&id| server.window_pid(id).is_some()) {
+                for &p in pids {
+                    eprintln!("lucent-shell: App reagiert nicht, beende Prozess {p}");
+                    let _ = lsys::kill(p, 15);
+                }
+            }
+            false
+        });
+    }
     for a in acts {
         match a {
+            Action::QuitApp(ids) => {
+                let pids: Vec<i32> = ids.iter().filter_map(|&id| server.window_pid(id)).collect();
+                if let Ok(mut q) = QUIT_LATER.lock() {
+                    q.push((now + 3000, ids, pids));
+                }
+            }
             Action::Close(id) => {
                 if !server.close(id) {
                     desk.remove_window(id, now);

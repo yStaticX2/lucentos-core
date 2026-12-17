@@ -41,6 +41,10 @@ pub enum Icon {
     Up,
     Plus,
     Chevron,
+    ChevronUp,
+    ChevronDown,
+    /// Raster aus vier Kacheln (laufende Apps)
+    Apps,
     Check,
     Ethernet,
 }
@@ -105,6 +109,9 @@ fn layers(icon: Icon) -> Vec<Layer> {
         Icon::Maximize => vec![Stroke("M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6", 2.0)],
         Icon::Restore => vec![Stroke("M19 10h-5V5M14 10l6-6M5 14h5v5M10 14l-6 6", 2.0)],
         Icon::Chevron => vec![Stroke("M9 6l6 6-6 6", 2.0)],
+        Icon::ChevronUp => vec![Stroke("M6 15l6-6 6 6", 2.2)],
+        Icon::ChevronDown => vec![Stroke("M6 9l6 6 6-6", 2.2)],
+        Icon::Apps => vec![Fill("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", None)],
         Icon::Check => vec![Stroke("M5 12.5l4.5 4.5L19 7.5", 2.2)],
         Icon::Ethernet => vec![Stroke("M9.5 3.5h5v4.5h-5zM3.5 16h5v4.5h-5zM15.5 16h5v4.5h-5zM12 8v4M6 16v-4h12v4", 1.8)],
     }

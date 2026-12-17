@@ -26,6 +26,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.position", "top"),
     ("bar.height", "38"),
     ("bar.margin", "8"),
+    ("bar.autohide", "false"),
     ("bar.clock_date", "true"),
     ("bar.seconds", "false"),
     ("windows.layout", "float"),

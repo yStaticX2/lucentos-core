@@ -59,6 +59,7 @@ pub mod nr {
     pub const BIND: usize = 49;
     pub const LISTEN: usize = 50;
     pub const SETSOCKOPT: usize = 54;
+    pub const GETSOCKOPT: usize = 55;
     pub const WAIT4: usize = 61;
     pub const KILL: usize = 62;
     pub const FCNTL: usize = 72;
@@ -131,6 +132,7 @@ pub mod nr {
     pub const SENDTO: usize = 206;
     pub const RECVFROM: usize = 207;
     pub const SETSOCKOPT: usize = 208;
+    pub const GETSOCKOPT: usize = 209;
     pub const SENDMSG: usize = 211;
     pub const RECVMSG: usize = 212;
     pub const MUNMAP: usize = 215;
@@ -614,6 +616,13 @@ pub fn setsockopt_bytes(fd: i32, level: usize, opt: usize, val: &[u8]) -> Result
 
 pub fn socket(domain: usize, ty: usize, proto: usize) -> Result<i32> {
     unsafe { syscall(nr::SOCKET, domain, ty, proto).map(|f| f as i32) }
+}
+/// Prozessnummer am anderen Ende eines Unix-Sockets (SO_PEERCRED)
+pub fn peer_pid(fd: i32) -> Option<i32> {
+    let mut cred = [0i32; 3];
+    let mut len: u32 = 12;
+    unsafe { syscall6(nr::GETSOCKOPT, fd as usize, 1, 17, cred.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0) }.ok()?;
+    (cred[0] > 0).then_some(cred[0])
 }
 pub fn setsockopt_int(fd: i32, level: usize, opt: usize, val: i32) -> Result<usize> {
     unsafe { syscall6(nr::SETSOCKOPT, fd as usize, level, opt, &val as *const i32 as usize, 4, 0) }
