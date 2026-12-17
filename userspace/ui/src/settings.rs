@@ -46,6 +46,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("power.dim_after", "5"),
     ("power.screen_off_after", "10"),
     ("notifications.dnd", "false"),
+    ("term.shell", "lsh"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]

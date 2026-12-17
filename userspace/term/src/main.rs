@@ -69,8 +69,9 @@ impl Pty {
         let slave_path = format!("/dev/pts/{n}");
         let slave = lsys::open(&slave_path, lsys::O_RDWR | lsys::O_NOCTTY, 0).map_err(|e| format!("{slave_path}: {e}"))?;
         let mk = |fd: i32| unsafe { std::process::Stdio::from_raw_fd(lsys::dup(fd).unwrap_or(fd)) };
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/lsh".into());
+        let (shell, args) = pick_shell();
         let mut cmd = std::process::Command::new(&shell);
+        cmd.args(&args);
         cmd.stdin(mk(slave))
             .stdout(mk(slave))
             .stderr(mk(slave))
@@ -398,5 +399,38 @@ fn run() -> Result<(), String> {
             app.term.dirty = false;
             win.draw(|px, w, h| app.draw(px, w, h));
         }
+    }
+}
+
+/// Shell wählen: Einstellung „term.shell“ = lsh (eigene) oder fish (aus dem Arch-Container).
+/// Fehlt fish, startet die eigene Shell.
+fn pick_shell() -> (String, Vec<String>) {
+    let want = Settings::load().get("term.shell").to_string();
+    if want == "fish" && std::path::Path::new("/data/arch/.lucent-box").exists() && std::path::Path::new("/data/arch/usr/bin/fish").exists() {
+        fish_config();
+        return ("/bin/lucent-box".into(), vec!["run".into(), "fish".into()]);
+    }
+    (std::env::var("SHELL").unwrap_or_else(|_| "/bin/lsh".into()), Vec::new())
+}
+
+/// fish: gleicher schlichter Prompt wie lsh, ohne Begrüßung (nur anlegen, nie überschreiben)
+fn fish_config() {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let files = [
+        (
+            "functions/fish_prompt.fish",
+            "function fish_prompt\n    set -l last $status\n    set_color --bold normal\n    echo -n 'LucentOS '\n    if test $last -eq 0\n        set_color 0A84FF\n    else\n        set_color red\n    end\n    echo -n '❯ '\n    set_color normal\nend\n",
+        ),
+        ("conf.d/lucent.fish", "set -g fish_greeting ''\n"),
+    ];
+    for (name, text) in files {
+        let p = format!("{home}/.config/fish/{name}");
+        if std::path::Path::new(&p).exists() {
+            continue;
+        }
+        if let Some(dir) = std::path::Path::new(&p).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&p, text);
     }
 }

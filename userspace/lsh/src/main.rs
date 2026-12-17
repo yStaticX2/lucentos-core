@@ -47,14 +47,10 @@ fn main() {
     }
 }
 
+/// Schlicht: nur „LucentOS ❯“ (Pfeil rot, wenn der letzte Befehl fehlschlug)
 fn prompt(status: i32) -> String {
-    let user = std::env::var("USER").unwrap_or_else(|_| "lucent".into());
-    let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "lucentos".into());
-    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cwd = if !home.is_empty() && cwd.starts_with(&home) { format!("~{}", &cwd[home.len()..]) } else { cwd };
     let mark = if status == 0 { format!("{C_ACCENT}❯{C_RESET}") } else { format!("{C_RED}❯{C_RESET}") };
-    format!("{C_GREEN}{user}@{host}{C_RESET} {C_BLUE}{cwd}{C_RESET} {mark} ")
+    format!("\x1b[1mLucentOS{C_RESET} {mark} ")
 }
 
 /// Zeile ausführen: Befehle mit `;` oder `&&` getrennt.

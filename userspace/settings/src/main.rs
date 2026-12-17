@@ -250,6 +250,10 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 ],
             },
             Group {
+                title: "Terminal",
+                rows: vec![row2("Shell", "fish vorher unter Apps installieren", Seg("term.shell", &[("lsh", "LucentOS"), ("fish", "fish")]))],
+            },
+            Group {
                 title: "Farben",
                 rows: vec![
                     row("Erscheinungsbild", Seg("appearance.scheme", &[("dark", "Dunkel"), ("light", "Hell")])),
