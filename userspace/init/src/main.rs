@@ -283,10 +283,11 @@ fn shutdown(sup: &mut Supervisor, halt: Halt) -> ! {
     // Notbremse: hängt irgendetwas beim Herunterfahren, nach 10 s trotzdem ausschalten/neu starten
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
-        log("Herunterfahren hängt – erzwinge es");
-        lsys::sync();
+        log_crit("Herunterfahren hängt – erzwinge es");
         let _ = lsys::reboot(cmd);
+        log_crit("erzwungener Neustart fehlgeschlagen");
     });
+    log_crit("Dienste beenden");
     sup.stop_all();
 
     // Allen übrigen Prozessen zuerst die Chance geben, sich sauber zu beenden.
@@ -300,8 +301,9 @@ fn shutdown(sup: &mut Supervisor, halt: Halt) -> ! {
         }
     }
     let _ = lsys::kill(-1, lsys::SIGKILL);
-    log("Prozesse beendet");
+    log_crit("Prozesse beendet");
     lsys::sync();
+    log_crit("Daten geschrieben");
     // Datenpartition sauber aushängen; klappt das nicht, wenigstens schreibgeschützt.
     for t in ["/home", storage::DATA] {
         if lsys::umount(t, 0).is_err() {
@@ -310,9 +312,9 @@ fn shutdown(sup: &mut Supervisor, halt: Halt) -> ! {
     }
     unmount_all();
     lsys::sync();
-    log("Dateisysteme ausgehängt");
+    log_crit("Dateisysteme ausgehängt");
     let r = lsys::reboot(cmd);
-    log(&format!("reboot() fehlgeschlagen: {r:?}"));
+    log_crit(&format!("reboot() fehlgeschlagen: {r:?}"));
     // Sollte nie erreicht werden – PID 1 darf aber nicht enden.
     loop {
         lsys::pause();

@@ -18,6 +18,14 @@ pub fn log(msg: &str) {
     }
 }
 
+/// Wichtige Meldung (z. B. beim Herunterfahren): mit hoher Priorität ins Kernel-Log, der
+/// Kernel gibt sie dann selbst auf der Konsole aus – ganz ohne Terminal dazwischen.
+pub fn log_crit(msg: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = writeln!(f, "<2>lucent-init: {msg}");
+    }
+}
+
 pub fn mount(src: &str, target: &str, fstype: &str, flags: usize, data: &str) {
     if let Err(e) = lsys::mount(src, target, fstype, flags, data) {
         if e != lsys::Errno::EBUSY {
