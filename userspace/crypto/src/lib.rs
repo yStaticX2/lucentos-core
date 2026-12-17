@@ -9,6 +9,7 @@ pub mod bn;
 pub mod der;
 pub mod ec;
 pub mod rsa;
+pub mod sha1;
 pub mod sha2;
 pub mod tls;
 pub mod x25519;

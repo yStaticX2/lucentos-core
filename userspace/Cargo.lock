@@ -50,6 +50,7 @@ name = "lucent-net"
 version = "0.1.0"
 dependencies = [
  "lsys",
+ "lucent-crypto",
 ]
 
 [[package]]

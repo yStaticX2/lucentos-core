@@ -40,6 +40,16 @@ const SBOX: [u8; 256] = {
     s
 };
 
+const INV_SBOX: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[SBOX[i] as usize] = i as u8;
+        i += 1;
+    }
+    t
+};
+
 /// Vorberechnete Tabelle für SubBytes+ShiftRows+MixColumns (eine Spalte)
 const TE: [u32; 256] = {
     let mut t = [0u32; 256];
@@ -105,6 +115,98 @@ impl Aes {
             b[c * 4..c * 4 + 4].copy_from_slice(&(v ^ self.rk[r * 4 + c]).to_be_bytes());
         }
     }
+}
+
+impl Aes {
+    /// Entschlüsseln (inverse Chiffre, byteweise – nur für kurze Daten wie Key Unwrap)
+    pub fn decrypt_block(&self, b: &mut [u8; 16]) {
+        let add = |b: &mut [u8; 16], r: usize, rk: &[u32]| {
+            for c in 0..4 {
+                let k = rk[r * 4 + c].to_be_bytes();
+                for i in 0..4 {
+                    b[c * 4 + i] ^= k[i];
+                }
+            }
+        };
+        let inv_shift_sub = |b: &mut [u8; 16]| {
+            let o = *b;
+            for c in 0..4 {
+                for r in 0..4 {
+                    // Zeile r wird um r nach rechts verschoben
+                    b[((c + r) % 4) * 4 + r] = INV_SBOX[o[c * 4 + r] as usize];
+                }
+            }
+        };
+        add(b, self.rounds, &self.rk);
+        for round in (1..self.rounds).rev() {
+            inv_shift_sub(b);
+            add(b, round, &self.rk);
+            for c in 0..4 {
+                let a = [b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]];
+                for r in 0..4 {
+                    b[c * 4 + r] = gmul(a[r], 14) ^ gmul(a[(r + 1) % 4], 11) ^ gmul(a[(r + 2) % 4], 13) ^ gmul(a[(r + 3) % 4], 9);
+                }
+            }
+        }
+        inv_shift_sub(b);
+        add(b, 0, &self.rk);
+    }
+}
+
+/// AES Key Wrap (RFC 3394) – für Tests und Vollständigkeit
+pub fn key_wrap(kek: &[u8], data: &[u8]) -> Vec<u8> {
+    let aes = Aes::new(kek);
+    let n = data.len() / 8;
+    let mut a = [0xa6u8; 8];
+    let mut r: Vec<[u8; 8]> = data.chunks(8).map(|c| c.try_into().unwrap()).collect();
+    for j in 0..6 {
+        for i in 0..n {
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&r[i]);
+            aes.encrypt_block(&mut b);
+            let t = (n * j + i + 1) as u64;
+            a.copy_from_slice(&b[..8]);
+            for (x, y) in a.iter_mut().zip(t.to_be_bytes()) {
+                *x ^= y;
+            }
+            r[i].copy_from_slice(&b[8..]);
+        }
+    }
+    let mut out = a.to_vec();
+    for x in r {
+        out.extend_from_slice(&x);
+    }
+    out
+}
+
+/// AES Key Unwrap (RFC 3394); None, wenn die Prüfsumme nicht stimmt
+pub fn key_unwrap(kek: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 24 || data.len() % 8 != 0 {
+        return None;
+    }
+    let aes = Aes::new(kek);
+    let n = data.len() / 8 - 1;
+    let mut a: [u8; 8] = data[..8].try_into().unwrap();
+    let mut r: Vec<[u8; 8]> = data[8..].chunks(8).map(|c| c.try_into().unwrap()).collect();
+    for j in (0..6).rev() {
+        for i in (0..n).rev() {
+            let t = (n * j + i + 1) as u64;
+            for (x, y) in a.iter_mut().zip(t.to_be_bytes()) {
+                *x ^= y;
+            }
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&r[i]);
+            aes.decrypt_block(&mut b);
+            a.copy_from_slice(&b[..8]);
+            r[i].copy_from_slice(&b[8..]);
+        }
+    }
+    if !crate::ct_eq(&a, &[0xa6; 8]) {
+        return None;
+    }
+    Some(r.concat())
 }
 
 fn sub_word(w: u32) -> u32 {

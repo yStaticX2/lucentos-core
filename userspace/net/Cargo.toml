@@ -6,3 +6,4 @@ description = "Netzwerkdienst von LucentOS Core (eigener DHCP-Client)"
 
 [dependencies]
 lsys = { path = "../sys" }
+lucent-crypto = { path = "../crypto" }

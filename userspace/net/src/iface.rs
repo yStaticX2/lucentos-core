@@ -14,6 +14,7 @@ const RTF_GATEWAY: u16 = 0x2;
 const ETH_P_IP: u16 = 0x0800;
 const SO_ATTACH_FILTER: usize = 26;
 
+#[derive(Clone)]
 pub struct Iface {
     pub name: String,
     pub index: i32,
@@ -240,6 +241,53 @@ pub fn wired() -> Vec<Iface> {
         }
         if std::path::Path::new(&format!("{base}/wireless")).exists() || std::path::Path::new(&format!("{base}/phy80211")).exists() {
             continue;
+        }
+        if std::env::var("LUCENT_NET_ONLY").is_ok_and(|o| o != name) {
+            continue;
+        }
+        let Some(index) = read_trim(&format!("{base}/ifindex")).and_then(|s| s.parse().ok()) else { continue };
+        let Some(mac) = read_trim(&format!("{base}/address")).and_then(|s| parse_mac(&s)) else { continue };
+        out.push(Iface { name, index, mac });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+const ETH_P_PAE: u16 = 0x888e;
+
+/// Paket-Socket für EAPOL (WPA-Handshake) auf einer Schnittstelle
+pub fn eapol_socket(ifindex: i32) -> Result<i32, Errno> {
+    let proto = ETH_P_PAE.to_be();
+    let fd = lsys::socket(lsys::AF_PACKET, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC | lsys::SOCK_NONBLOCK, proto as usize)?;
+    let addr = SockaddrLl { family: lsys::AF_PACKET as u16, protocol: proto, ifindex, hatype: 0, pkttype: 0, halen: 0, addr: [0; 8] };
+    if let Err(e) = lsys::bind_raw(fd, &addr) {
+        lsys::close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
+
+pub fn send_eapol(fd: i32, ifindex: i32, dst: [u8; 6], frame: &[u8]) -> Result<usize, Errno> {
+    let mut a = [0u8; 8];
+    a[..6].copy_from_slice(&dst);
+    let addr = SockaddrLl { family: lsys::AF_PACKET as u16, protocol: ETH_P_PAE.to_be(), ifindex, hatype: 0, pkttype: 0, halen: 6, addr: a };
+    lsys::sendto_raw(fd, frame, &addr)
+}
+
+/// Alle WLAN-Karten
+pub fn wireless() -> Vec<Iface> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let base = format!("/sys/class/net/{name}");
+        if !std::path::Path::new(&format!("{base}/phy80211")).exists() {
+            continue;
+        }
+        if let Ok(only) = std::env::var("LUCENT_NET_ONLY") {
+            if only != name {
+                continue;
+            }
         }
         let Some(index) = read_trim(&format!("{base}/ifindex")).and_then(|s| s.parse().ok()) else { continue };
         let Some(mac) = read_trim(&format!("{base}/address")).and_then(|s| parse_mac(&s)) else { continue };

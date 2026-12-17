@@ -1,0 +1,600 @@
+//! WLAN-Verwaltung: suchen, verbinden (offen oder WPA2-Personal), Schlüssel setzen,
+//! gespeicherte Netze automatisch wählen. Die Adresse holt danach der DHCP-Client.
+
+use super::nl::{self, Genl, Msg};
+use super::wpa::{self, Handshake, Rsn, Step};
+use crate::iface::{self, Iface};
+use std::time::{Duration, Instant};
+
+const STA_FLAG_AUTHORIZED: u32 = 1 << 1;
+const KEY_TYPE_GROUP: u32 = 0;
+const KEY_TYPE_PAIRWISE: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sec {
+    Open,
+    Wpa2(Rsn),
+    /// Nicht unterstützt (Begründung für die Anzeige)
+    Unsupported(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub struct Bss {
+    pub bssid: [u8; 6],
+    pub freq: u32,
+    pub signal: i32,
+    pub ssid: Vec<u8>,
+    pub sec: Sec,
+}
+
+#[derive(Clone)]
+pub struct Saved {
+    pub ssid: Vec<u8>,
+    /// None = offenes Netz
+    pub psk: Option<[u8; 32]>,
+}
+
+enum State {
+    Idle,
+    Connecting { bss: Bss, since: Instant },
+    Handshake { bss: Bss, hs: Box<Handshake>, since: Instant },
+    Connected { bss: Bss, hs: Option<Box<Handshake>> },
+}
+
+pub struct Wifi {
+    pub ifc: Iface,
+    nl: Genl,
+    ev: Genl,
+    eapol: Option<i32>,
+    state: State,
+    pub scan: Vec<Bss>,
+    scanning: bool,
+    next_scan: Option<Instant>,
+    pub saved: Vec<Saved>,
+    /// Netz, mit dem gerade verbunden werden soll (noch nicht gespeichert)
+    pending: Option<Saved>,
+    pub error: Option<String>,
+    conf: String,
+    /// Gerade fehlgeschlagene Netze nicht sofort wieder versuchen
+    blocked: Vec<(Vec<u8>, Instant)>,
+}
+
+fn log(m: &str) {
+    println!("lucent-net: {m}");
+}
+
+pub fn ssid_text(s: &[u8]) -> String {
+    String::from_utf8_lossy(s).replace(['\n', '\r', '\t'], " ")
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+impl Wifi {
+    pub fn new(ifc: Iface, conf: String) -> Result<Wifi, String> {
+        let nl = Genl::open("nl80211")?;
+        let ev = Genl::open("nl80211")?;
+        ev.join("scan");
+        ev.join("mlme");
+        let fl = lsys::fcntl(ev.fd, 3, 0).unwrap_or(0);
+        let _ = lsys::fcntl(ev.fd, 4, fl | 0o4000);
+        let mut w = Wifi {
+            ifc,
+            nl,
+            ev,
+            eapol: None,
+            state: State::Idle,
+            scan: Vec::new(),
+            scanning: false,
+            next_scan: Some(Instant::now()),
+            saved: Vec::new(),
+            pending: None,
+            error: None,
+            conf,
+            blocked: Vec::new(),
+        };
+        w.load();
+        iface::set_up(&w.ifc.name);
+        Ok(w)
+    }
+
+    // ------------------------------------------------------------- gespeicherte Netze
+
+    fn load(&mut self) {
+        let t = std::fs::read_to_string(&self.conf).unwrap_or_default();
+        self.saved = t
+            .lines()
+            .filter_map(|l| {
+                let (s, p) = l.split_once(' ')?;
+                let ssid = unhex(s)?;
+                let psk = if p.trim() == "-" { None } else { Some(unhex(p.trim())?.try_into().ok()?) };
+                Some(Saved { ssid, psk })
+            })
+            .collect();
+    }
+
+    fn store(&self) {
+        let t: String = self.saved.iter().map(|s| format!("{} {}\n", hex(&s.ssid), s.psk.map(|p| hex(&p)).unwrap_or_else(|| "-".into()))).collect();
+        let tmp = format!("{}.neu", self.conf);
+        if let Some(dir) = std::path::Path::new(&self.conf).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Nur root darf lesen (die Schlüssel sind gleichwertig zum Passwort)
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
+            use std::io::Write;
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            let mut f = f;
+            if f.write_all(t.as_bytes()).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.conf);
+            }
+        }
+    }
+
+    pub fn forget(&mut self, ssid: &[u8]) {
+        self.saved.retain(|s| s.ssid != ssid);
+        self.store();
+        if self.current_ssid().as_deref() == Some(ssid) {
+            self.disconnect();
+        }
+    }
+
+    // ------------------------------------------------------------- Zustand
+
+    /// Verbunden und Schlüssel gesetzt: DHCP darf starten
+    pub fn ready(&self) -> bool {
+        matches!(self.state, State::Connected { .. })
+    }
+
+    pub fn current_ssid(&self) -> Option<Vec<u8>> {
+        match &self.state {
+            State::Connecting { bss, .. } | State::Handshake { bss, .. } | State::Connected { bss, .. } => Some(bss.ssid.clone()),
+            State::Idle => None,
+        }
+    }
+
+    pub fn status(&self) -> String {
+        let mut s = String::new();
+        let (state, bss) = match &self.state {
+            State::Idle => ("disconnected", None),
+            State::Connecting { bss, .. } | State::Handshake { bss, .. } => ("connecting", Some(bss)),
+            State::Connected { bss, .. } => ("connected", Some(bss)),
+        };
+        s.push_str(&format!("state={state}\niface={}\n", self.ifc.name));
+        if let Some(b) = bss {
+            let sig = self.scan.iter().find(|x| x.bssid == b.bssid).map(|x| x.signal).unwrap_or(b.signal);
+            s.push_str(&format!("ssid={}\nsignal={sig}\n", ssid_text(&b.ssid)));
+        }
+        if let Some(e) = &self.error {
+            s.push_str(&format!("error={e}\n"));
+        }
+        if self.scanning {
+            s.push_str("scanning=1\n");
+        }
+        // Netzliste: je SSID das stärkste Signal
+        let mut seen: Vec<&Bss> = Vec::new();
+        let mut list: Vec<&Bss> = self.scan.iter().filter(|b| !b.ssid.is_empty() && b.ssid.iter().any(|&c| c != 0)).collect();
+        list.sort_by(|a, b| b.signal.cmp(&a.signal));
+        for b in list {
+            if seen.iter().any(|x| x.ssid == b.ssid) {
+                continue;
+            }
+            seen.push(b);
+            let sec = match &b.sec {
+                Sec::Open => "offen",
+                Sec::Wpa2(_) => "wpa2",
+                Sec::Unsupported(r) => r,
+            };
+            let saved = self.saved.iter().any(|x| x.ssid == b.ssid) as u8;
+            s.push_str(&format!("net={}\t{sec}\t{saved}\t{}\n", b.signal, ssid_text(&b.ssid)));
+        }
+        s
+    }
+
+    /// Nächster Zeitpunkt, zu dem `tick` etwas zu tun hat
+    pub fn deadline(&self) -> Option<Instant> {
+        let t = match &self.state {
+            State::Connecting { since, .. } | State::Handshake { since, .. } => Some(*since + Duration::from_secs(15)),
+            _ => None,
+        };
+        [t, self.next_scan].into_iter().flatten().min()
+    }
+
+    pub fn fds(&self) -> Vec<i32> {
+        let mut v = vec![self.ev.fd];
+        if let Some(e) = self.eapol {
+            v.push(e);
+        }
+        v
+    }
+
+    // ------------------------------------------------------------- Suchen
+
+    pub fn request_scan(&mut self) {
+        if self.scanning {
+            return;
+        }
+        let mut m = Msg::genl(self.nl.family, nl::CMD_TRIGGER_SCAN, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.begin(nl::ATTR_SCAN_SSIDS).put(1, b"").end();
+        match self.nl.request(&m) {
+            Ok(_) => self.scanning = true,
+            Err(e) => {
+                log(&format!("{}: Suche: {e}", self.ifc.name));
+                self.next_scan = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+    }
+
+    fn fetch_scan(&mut self) {
+        let mut m = Msg::genl(self.nl.family, nl::CMD_GET_SCAN, nl::NLM_F_REQUEST | nl::NLM_F_DUMP);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        let Ok(replies) = self.nl.request(&m) else { return };
+        let mut out = Vec::new();
+        for r in replies {
+            let a = r.attrs();
+            let Some(bss) = nl::get(&a, nl::ATTR_BSS) else { continue };
+            let b = nl::attrs(bss);
+            let Some(bssid) = nl::get(&b, nl::BSS_BSSID).and_then(|x| <[u8; 6]>::try_from(x).ok()) else { continue };
+            let freq = nl::get_u32(&b, nl::BSS_FREQUENCY).unwrap_or(0);
+            let signal = nl::get_u32(&b, nl::BSS_SIGNAL_MBM).map(|v| v as i32 / 100).unwrap_or(-90);
+            let cap = nl::get_u16(&b, nl::BSS_CAPABILITY).unwrap_or(0);
+            let ies = nl::get(&b, nl::BSS_IES).or(nl::get(&b, nl::BSS_BEACON_IES)).unwrap_or(&[]);
+            let mut ssid = Vec::new();
+            let mut rsn = None;
+            let mut wpa1 = false;
+            for (id, d) in wpa::ies(ies) {
+                match id {
+                    0 => ssid = d.to_vec(),
+                    48 => rsn = Rsn::parse(d),
+                    221 if d.len() >= 4 && d[..4] == [0x00, 0x50, 0xf2, 0x01] => wpa1 = true,
+                    _ => {}
+                }
+            }
+            let sec = match rsn {
+                Some(r) if r.supported() => Sec::Wpa2(r),
+                Some(r) if r.is_sae_only() => Sec::Unsupported("wpa3"),
+                Some(_) => Sec::Unsupported("nicht unterstützt"),
+                None if wpa1 || cap & 0x10 != 0 => Sec::Unsupported("veraltet"),
+                None => Sec::Open,
+            };
+            out.push(Bss { bssid, freq, signal, ssid, sec });
+        }
+        self.scan = out;
+    }
+
+    // ------------------------------------------------------------- Verbinden
+
+    /// Verbindung auf Wunsch (aus den Einstellungen). Passwort leer = offenes Netz.
+    pub fn connect_to(&mut self, ssid: &[u8], pass: &str) -> Result<(), String> {
+        let psk = if pass.is_empty() {
+            self.saved.iter().find(|s| s.ssid == ssid).and_then(|s| s.psk)
+        } else if pass.len() == 64 && pass.chars().all(|c| c.is_ascii_hexdigit()) {
+            Some(unhex(pass).unwrap().try_into().unwrap())
+        } else if (8..=63).contains(&pass.len()) {
+            Some(lucent_crypto::sha1::wpa_psk(pass, ssid))
+        } else {
+            return Err("Das Passwort muss 8 bis 63 Zeichen lang sein".into());
+        };
+        self.blocked.retain(|b| b.0 != ssid);
+        self.pending = Some(Saved { ssid: ssid.to_vec(), psk });
+        self.error = None;
+        if !matches!(self.state, State::Idle) {
+            self.disconnect();
+        }
+        self.try_connect();
+        if matches!(self.state, State::Idle) && self.pending.is_some() {
+            // Netz noch nicht in der Liste: erst suchen
+            self.request_scan();
+        }
+        Ok(())
+    }
+
+    /// Bestes bekanntes Netz in Reichweite wählen
+    fn try_connect(&mut self) {
+        if !matches!(self.state, State::Idle) {
+            return;
+        }
+        let now = Instant::now();
+        self.blocked.retain(|b| b.1 > now);
+        let mut cands: Vec<(&Bss, Saved)> = Vec::new();
+        for b in &self.scan {
+            let want = self.pending.clone().filter(|p| p.ssid == b.ssid).or_else(|| self.saved.iter().find(|s| s.ssid == b.ssid).cloned());
+            let Some(want) = want else { continue };
+            if self.blocked.iter().any(|x| x.0 == b.ssid) && self.pending.as_ref().is_none_or(|p| p.ssid != b.ssid) {
+                continue;
+            }
+            let ok = matches!((&b.sec, want.psk), (Sec::Open, None) | (Sec::Wpa2(_), Some(_)));
+            if ok {
+                cands.push((b, want));
+            } else if self.pending.as_ref().is_some_and(|p| p.ssid == b.ssid) {
+                self.error = Some(match &b.sec {
+                    Sec::Unsupported("wpa3") => "WPA3 wird noch nicht unterstützt".into(),
+                    Sec::Unsupported(_) => "Diese Verschlüsselung wird nicht unterstützt".into(),
+                    Sec::Wpa2(_) => "Für dieses Netz ist ein Passwort nötig".into(),
+                    Sec::Open => "Dieses Netz ist offen – ohne Passwort verbinden".into(),
+                });
+                self.pending = None;
+            }
+        }
+        // Gewünschtes Netz zuerst, sonst das stärkste
+        cands.sort_by_key(|(b, w)| (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), -b.signal));
+        if let Some((b, w)) = cands.first().map(|(b, w)| ((*b).clone(), w.clone())) {
+            self.connect(b, w.psk);
+        }
+    }
+
+    fn connect(&mut self, bss: Bss, psk: Option<[u8; 32]>) {
+        log(&format!("{}: verbinde mit „{}“ ({} MHz, {} dBm)", self.ifc.name, ssid_text(&bss.ssid), bss.freq, bss.signal));
+        let mut m = Msg::genl(self.nl.family, nl::CMD_CONNECT, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.put(nl::ATTR_SSID, &bss.ssid);
+        m.put(nl::ATTR_MAC, &bss.bssid);
+        m.u32(nl::ATTR_WIPHY_FREQ, bss.freq);
+        m.u32(nl::ATTR_AUTH_TYPE, 0);
+        let mut hs = None;
+        if let (Sec::Wpa2(rsn), Some(pmk)) = (&bss.sec, psk) {
+            let group = if rsn.group == wpa::CIPHER_TKIP { wpa::CIPHER_TKIP } else { wpa::CIPHER_CCMP };
+            let ie = Rsn::ours(group);
+            m.flag(nl::ATTR_PRIVACY);
+            m.u32(nl::ATTR_WPA_VERSIONS, 2);
+            m.put(nl::ATTR_CIPHER_SUITES_PAIRWISE, &wpa::CIPHER_CCMP.to_ne_bytes());
+            m.u32(nl::ATTR_CIPHER_SUITE_GROUP, group);
+            m.put(nl::ATTR_AKM_SUITES, &wpa::AKM_PSK.to_ne_bytes());
+            m.put(nl::ATTR_IE, &ie);
+            m.flag(nl::ATTR_CONTROL_PORT);
+            let mut snonce = [0u8; 32];
+            lucent_crypto::random(&mut snonce);
+            hs = Some(Box::new(Handshake::new(pmk, bss.bssid, self.ifc.mac, ie, snonce)));
+            if self.eapol.is_none() {
+                match iface::eapol_socket(self.ifc.index) {
+                    Ok(fd) => self.eapol = Some(fd),
+                    Err(e) => {
+                        self.error = Some(format!("EAPOL-Socket: {e}"));
+                        return;
+                    }
+                }
+            }
+        }
+        let since = Instant::now();
+        match self.nl.request(&m) {
+            Ok(_) => {
+                self.state = match hs {
+                    Some(hs) => State::Handshake { bss, hs, since },
+                    None => State::Connecting { bss, since },
+                };
+            }
+            Err(e) => {
+                log(&format!("{}: Verbinden: {e}", self.ifc.name));
+                self.error = Some(format!("Verbinden fehlgeschlagen ({e})"));
+                self.fail(&bss.ssid);
+            }
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        if matches!(self.state, State::Idle) {
+            return;
+        }
+        let mut m = Msg::genl(self.nl.family, nl::CMD_DISCONNECT, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.u16(nl::ATTR_REASON_CODE, 3);
+        let _ = self.nl.request(&m);
+        self.to_idle();
+    }
+
+    /// Manuell getrennt: nicht sofort automatisch neu verbinden
+    pub fn disconnect_user(&mut self) {
+        if let Some(s) = self.current_ssid() {
+            self.blocked.push((s, Instant::now() + Duration::from_secs(600)));
+        }
+        self.pending = None;
+        self.disconnect();
+    }
+
+    fn to_idle(&mut self) {
+        self.state = State::Idle;
+        if let Some(fd) = self.eapol.take() {
+            lsys::close(fd);
+        }
+    }
+
+    fn fail(&mut self, ssid: &[u8]) {
+        self.to_idle();
+        self.blocked.push((ssid.to_vec(), Instant::now() + Duration::from_secs(30)));
+        if self.pending.as_ref().is_some_and(|p| p.ssid == ssid) {
+            self.pending = None;
+        }
+        self.next_scan = Some(Instant::now() + Duration::from_secs(5));
+    }
+
+    fn connected(&mut self) {
+        let (bss, hs) = match std::mem::replace(&mut self.state, State::Idle) {
+            State::Connecting { bss, .. } => (bss, None),
+            State::Handshake { bss, hs, .. } | State::Connected { bss, hs: Some(hs) } => (bss, Some(hs)),
+            State::Connected { bss, hs: None } => (bss, None),
+            State::Idle => return,
+        };
+        log(&format!("{}: verbunden mit „{}“", self.ifc.name, ssid_text(&bss.ssid)));
+        self.error = None;
+        if let Some(p) = self.pending.take().filter(|p| p.ssid == bss.ssid) {
+            self.saved.retain(|s| s.ssid != p.ssid);
+            self.saved.insert(0, p);
+            self.store();
+        }
+        self.state = State::Connected { bss, hs };
+        self.next_scan = None;
+    }
+
+    // ------------------------------------------------------------- Schlüssel
+
+    fn new_key(&mut self, pairwise: Option<[u8; 6]>, idx: u8, cipher: u32, key: &[u8], seq: Option<&[u8]>) -> Result<(), String> {
+        let mut m = Msg::genl(self.nl.family, nl::CMD_NEW_KEY, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        if let Some(mac) = pairwise {
+            m.put(nl::ATTR_MAC, &mac);
+        }
+        m.put(nl::ATTR_KEY_DATA, key);
+        m.u8(nl::ATTR_KEY_IDX, idx);
+        m.u32(nl::ATTR_KEY_CIPHER, cipher);
+        if let Some(s) = seq {
+            m.put(nl::ATTR_KEY_SEQ, s);
+        }
+        m.u32(nl::ATTR_KEY_TYPE, if pairwise.is_some() { KEY_TYPE_PAIRWISE } else { KEY_TYPE_GROUP });
+        self.nl.request(&m).map(|_| ())
+    }
+
+    fn authorize(&mut self, mac: [u8; 6]) -> Result<(), String> {
+        let mut m = Msg::genl(self.nl.family, nl::CMD_SET_STATION, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.put(nl::ATTR_MAC, &mac);
+        let mut f = STA_FLAG_AUTHORIZED.to_ne_bytes().to_vec();
+        f.extend_from_slice(&STA_FLAG_AUTHORIZED.to_ne_bytes());
+        m.put(nl::ATTR_STA_FLAGS2, &f);
+        self.nl.request(&m).map(|_| ())
+    }
+
+    fn group_cipher(bss: &Bss) -> u32 {
+        match &bss.sec {
+            Sec::Wpa2(r) if r.group == wpa::CIPHER_TKIP => wpa::CIPHER_TKIP,
+            _ => wpa::CIPHER_CCMP,
+        }
+    }
+
+    fn handle_eapol(&mut self) {
+        let Some(fd) = self.eapol else { return };
+        let mut buf = [0u8; 2048];
+        while let Ok(n) = lsys::read(fd, &mut buf) {
+            let frame = buf[..n].to_vec();
+            let (step, aa, gc) = match &mut self.state {
+                State::Handshake { hs, bss, .. } => (hs.input(&frame), bss.bssid, Self::group_cipher(bss)),
+                State::Connected { bss, hs: Some(hs) } => (hs.input(&frame), bss.bssid, Self::group_cipher(bss)),
+                _ => (Step::Ignore, [0; 6], 0),
+            };
+            match step {
+                Step::Send(f) => {
+                    let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
+                }
+                Step::SendAndInstall(f, tk, gtk, idx, rsc) => {
+                    let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
+                    // Nachricht 4 muss unverschlüsselt hinaus, bevor der Schlüssel gilt
+                    std::thread::sleep(Duration::from_millis(20));
+                    let r = self
+                        .new_key(Some(aa), 0, wpa::CIPHER_CCMP, &tk, None)
+                        .and_then(|_| self.new_key(None, idx, gc, &gtk, Some(&rsc)))
+                        .and_then(|_| self.authorize(aa));
+                    match r {
+                        Ok(()) => self.connected(),
+                        Err(e) => {
+                            self.error = Some(format!("Schlüssel setzen fehlgeschlagen ({e})"));
+                            let ssid = self.current_ssid().unwrap_or_default();
+                            self.disconnect();
+                            self.fail(&ssid);
+                        }
+                    }
+                }
+                Step::SendAndGroup(f, gtk, idx, rsc) => {
+                    let _ = iface::send_eapol(fd, self.ifc.index, aa, &f);
+                    let _ = self.new_key(None, idx, gc, &gtk, Some(&rsc));
+                }
+                Step::BadMic => {
+                    self.error = Some("Passwort falsch".into());
+                }
+                Step::Ignore => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- Ereignisse
+
+    /// Ereignisse und EAPOL verarbeiten; true, wenn sich etwas Sichtbares geändert hat
+    pub fn process(&mut self) -> bool {
+        let before = self.status();
+        let was_ready = self.ready();
+        for ev in self.ev.events() {
+            let a = ev.attrs();
+            if nl::get_u32(&a, nl::ATTR_IFINDEX) != Some(self.ifc.index as u32) {
+                continue;
+            }
+            match ev.cmd {
+                nl::CMD_NEW_SCAN_RESULTS => {
+                    self.scanning = false;
+                    self.fetch_scan();
+                    self.next_scan = if self.ready() { None } else { Some(Instant::now() + Duration::from_secs(60)) };
+                    self.try_connect();
+                }
+                nl::CMD_SCAN_ABORTED => {
+                    self.scanning = false;
+                    self.next_scan = Some(Instant::now() + Duration::from_secs(5));
+                }
+                nl::CMD_CONNECT => {
+                    let status = nl::get_u16(&a, nl::ATTR_STATUS_CODE).unwrap_or(1);
+                    let timed_out = nl::get(&a, nl::ATTR_TIMED_OUT).is_some();
+                    let ssid = self.current_ssid().unwrap_or_default();
+                    if status == 0 && !timed_out {
+                        if let State::Connecting { .. } = self.state {
+                            self.connected();
+                        }
+                        // WPA2: weiter mit dem Handshake (Nachricht 1 kommt gleich)
+                    } else {
+                        log(&format!("{}: Verbindung abgelehnt (Status {status})", self.ifc.name));
+                        self.error = Some(if timed_out { "Zugangspunkt antwortet nicht".into() } else { format!("Verbindung abgelehnt (Status {status})") });
+                        self.fail(&ssid);
+                    }
+                }
+                nl::CMD_DISCONNECT => {
+                    let ssid = self.current_ssid().unwrap_or_default();
+                    let reason = nl::get_u16(&a, nl::ATTR_REASON_CODE).unwrap_or(0);
+                    match &self.state {
+                        State::Handshake { .. } => {
+                            log(&format!("{}: Handshake abgebrochen (Grund {reason})", self.ifc.name));
+                            self.error = Some("Passwort falsch".into());
+                            self.fail(&ssid);
+                        }
+                        State::Connected { .. } | State::Connecting { .. } => {
+                            log(&format!("{}: getrennt (Grund {reason})", self.ifc.name));
+                            self.to_idle();
+                            self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                        State::Idle => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.handle_eapol();
+        was_ready != self.ready() || before != self.status()
+    }
+
+    /// Zeitgesteuertes: Zeitüberschreitung beim Verbinden, regelmäßige Suche
+    pub fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        let mut changed = false;
+        let timeout = match &self.state {
+            State::Connecting { since, .. } | State::Handshake { since, .. } => now >= *since + Duration::from_secs(15),
+            _ => false,
+        };
+        if timeout {
+            let ssid = self.current_ssid().unwrap_or_default();
+            let hs = matches!(self.state, State::Handshake { .. });
+            self.error = Some(if hs { "Passwort falsch oder Zugangspunkt antwortet nicht".into() } else { "Zeitüberschreitung beim Verbinden".into() });
+            self.disconnect();
+            self.fail(&ssid);
+            changed = true;
+        }
+        if self.next_scan.is_some_and(|t| t <= now) {
+            self.next_scan = None;
+            self.request_scan();
+            changed = true;
+        }
+        changed
+    }
+}

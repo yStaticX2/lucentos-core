@@ -10,11 +10,31 @@
 mod dhcp;
 mod iface;
 mod ntp;
+mod wifi;
 
 use iface::Iface;
 use std::time::{Duration, Instant};
 
-const STATUS: &str = "/run/lucent/net";
+/// Laufzeitordner (für Tests überschreibbar: LUCENT_RUN)
+fn run_dir() -> String {
+    std::env::var("LUCENT_RUN").unwrap_or_else(|_| "/run/lucent".into())
+}
+fn status_path() -> String {
+    format!("{}/net", run_dir())
+}
+fn resolv_path() -> String {
+    std::env::var("LUCENT_RESOLV").unwrap_or_else(|_| "/etc/resolv.conf".into())
+}
+/// Gespeicherte WLAN-Netze: dauerhaft auf /data, sonst nur bis zum Neustart
+fn wifi_conf() -> String {
+    std::env::var("LUCENT_WIFI_CONF").unwrap_or_else(|_| {
+        if std::path::Path::new("/data/system").is_dir() {
+            "/data/system/wifi.conf".into()
+        } else {
+            format!("{}/wifi.conf", run_dir())
+        }
+    })
+}
 const RTMGRP_LINK: u32 = 1;
 
 #[derive(Debug)]
@@ -43,6 +63,7 @@ struct Lease {
 
 struct Link {
     ifc: Iface,
+    wireless: bool,
     state: State,
     sock: Option<i32>,
     xid: u32,
@@ -69,7 +90,7 @@ fn hostname() -> String {
 
 impl Link {
     fn new(ifc: Iface) -> Link {
-        Link { ifc, state: State::Down, sock: None, xid: 0, tries: 0, next: None }
+        Link { ifc, wireless: false, state: State::Down, sock: None, xid: 0, tries: 0, next: None }
     }
 
     fn open_socket(&mut self) {
@@ -116,12 +137,12 @@ impl Link {
     fn carrier_changed(&mut self, up: bool) {
         match (&self.state, up) {
             (State::Down, true) => {
-                log(&format!("{}: Kabel verbunden", self.ifc.name));
+                log(&format!("{}: {}", self.ifc.name, if self.wireless { "WLAN bereit, hole Adresse" } else { "Kabel verbunden" }));
                 self.start_discover();
             }
             (State::Down, false) => {}
             (_, false) => {
-                log(&format!("{}: Kabel getrennt", self.ifc.name));
+                log(&format!("{}: {}", self.ifc.name, if self.wireless { "WLAN getrennt" } else { "Kabel getrennt" }));
                 self.unconfigure();
                 self.state = State::Down;
                 self.next = None;
@@ -253,7 +274,7 @@ impl Link {
     }
 }
 
-fn write_status(links: &[Link], clock_ok: bool) {
+fn write_status(links: &[Link], clock_ok: bool, wifi: Option<&wifi::dev::Wifi>) {
     let mut s = String::new();
     let bound = links.iter().find_map(|l| match &l.state {
         State::Bound(lease) | State::Renewing(lease) => Some((l, lease)),
@@ -261,7 +282,16 @@ fn write_status(links: &[Link], clock_ok: bool) {
     });
     match bound {
         Some((l, lease)) => {
-            s.push_str("state=up\nkind=ethernet\n");
+            if l.wireless {
+                s.push_str("state=up\nkind=wifi\n");
+                if let Some(w) = wifi {
+                    if let Some(ssid) = w.current_ssid() {
+                        s.push_str(&format!("ssid={}\n", wifi::dev::ssid_text(&ssid)));
+                    }
+                }
+            } else {
+                s.push_str("state=up\nkind=ethernet\n");
+            }
             s.push_str(&format!("iface={}\nip={}/{}\n", l.ifc.name, dhcp::fmt_ip(lease.ip), dhcp::prefix_len(lease.mask)));
             if let Some(r) = lease.router {
                 s.push_str(&format!("router={}\n", dhcp::fmt_ip(r)));
@@ -272,18 +302,25 @@ fn write_status(links: &[Link], clock_ok: bool) {
                 s.push_str("clock=synced\n");
             }
             let resolv: String = lease.dns.iter().map(|d| format!("nameserver {}\n", dhcp::fmt_ip(*d))).collect();
-            write_atomic("/etc/resolv.conf", &resolv);
+            write_atomic(&resolv_path(), &resolv);
         }
         None => {
             let connecting = links.iter().any(|l| !matches!(l.state, State::Down));
             s.push_str(if connecting { "state=connecting\n" } else { "state=down\n" });
-            if let Some(l) = links.first() {
-                s.push_str(&format!("iface={}\nkind=ethernet\n", l.ifc.name));
+            if let Some(l) = links.iter().find(|l| !l.wireless).or(links.first()) {
+                s.push_str(&format!("iface={}\nkind={}\n", l.ifc.name, if l.wireless { "wifi" } else { "ethernet" }));
             }
         }
     }
-    if std::fs::read_to_string(STATUS).ok().as_deref() != Some(s.as_str()) {
-        write_atomic(STATUS, &s);
+    if std::fs::read_to_string(status_path()).ok().as_deref() != Some(s.as_str()) {
+        write_atomic(&status_path(), &s);
+    }
+    if let Some(w) = wifi {
+        let p = format!("{}/wifi", run_dir());
+        let t = w.status();
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(t.as_str()) {
+            write_atomic(&p, &t);
+        }
     }
 }
 
@@ -294,9 +331,85 @@ fn write_atomic(path: &str, text: &str) {
     }
 }
 
+/// Steuer-Socket für die Einstellungen (Datagramme, nur root und der Desktop-Benutzer)
+fn control_socket() -> Option<i32> {
+    let path = format!("{}/net.sock", run_dir());
+    let _ = std::fs::remove_file(&path);
+    let fd = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC | lsys::SOCK_NONBLOCK, 0).ok()?;
+    lsys::bind_unix(fd, &path).ok()?;
+    let _ = lsys::setsockopt_int(fd, lsys::SOL_SOCKET, lsys::SO_PASSCRED, 1);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
+    Some(fd)
+}
+
+/// Befehle: scan | connect\nSSID\nPASSWORT | disconnect | forget\nSSID
+fn control(fd: i32, w: &mut Option<wifi::dev::Wifi>) -> bool {
+    let mut buf = [0u8; 512];
+    let mut changed = false;
+    while let Ok(msg) = lsys::recvmsg(fd, &mut buf) {
+        for f in &msg.fds {
+            lsys::close(*f);
+        }
+        if !matches!(msg.uid, Some(0) | Some(1000)) {
+            continue;
+        }
+        let Some(w) = w.as_mut() else { continue };
+        let text = String::from_utf8_lossy(&buf[..msg.len]).into_owned();
+        let mut l = text.splitn(3, '\n');
+        match l.next().unwrap_or("") {
+            "scan" => w.request_scan(),
+            "connect" => {
+                let ssid = l.next().unwrap_or("").as_bytes().to_vec();
+                let pass = l.next().unwrap_or("");
+                if let Err(e) = w.connect_to(&ssid, pass) {
+                    w.error = Some(e);
+                }
+            }
+            "disconnect" => w.disconnect_user(),
+            "forget" => w.forget(l.next().unwrap_or("").as_bytes()),
+            _ => continue,
+        }
+        buf.fill(0);
+        changed = true;
+    }
+    changed
+}
+
+/// `lucent-net wlan …` – Befehle an den laufenden Dienst (für Tests und das Terminal)
+fn cli(args: &[String]) {
+    let cmd = match args.first().map(String::as_str) {
+        Some("suchen" | "scan") => "scan".to_string(),
+        Some("verbinden" | "connect") if args.len() >= 2 => format!("connect\n{}\n{}", args[1], args.get(2).map(String::as_str).unwrap_or("")),
+        Some("trennen" | "disconnect") => "disconnect".to_string(),
+        Some("vergessen" | "forget") if args.len() >= 2 => format!("forget\n{}", args[1]),
+        Some("status") | None => {
+            print!("{}", std::fs::read_to_string(format!("{}/wifi", run_dir())).unwrap_or_else(|_| "kein WLAN\n".into()));
+            return;
+        }
+        _ => {
+            eprintln!("lucent-net wlan [status | suchen | verbinden SSID [PASSWORT] | trennen | vergessen SSID]");
+            std::process::exit(2);
+        }
+    };
+    let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) else { std::process::exit(1) };
+    let _ = lsys::setsockopt_int(fd, lsys::SOL_SOCKET, lsys::SO_PASSCRED, 1);
+    if let Err(e) = lsys::sendto_unix(fd, cmd.as_bytes(), &format!("{}/net.sock", run_dir())) {
+        eprintln!("lucent-net läuft nicht? ({e})");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
-    let _ = std::fs::create_dir_all("/run/lucent");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("wlan") {
+        cli(&args[1..]);
+        return;
+    }
+    let _ = std::fs::create_dir_all(run_dir());
     iface::set_up("lo");
+    let ctl = control_socket();
+    let mut wifi: Option<wifi::dev::Wifi> = None;
 
     let nl = lsys::socket(lsys::AF_NETLINK, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC | lsys::SOCK_NONBLOCK, lsys::NETLINK_ROUTE).ok();
     if let Some(fd) = nl {
@@ -312,6 +425,21 @@ fn main() {
         let mut changed = false;
         if rescan {
             rescan = false;
+            if wifi.is_none() {
+                if let Some(ifc) = iface::wireless().into_iter().next() {
+                    match wifi::dev::Wifi::new(ifc.clone(), wifi_conf()) {
+                        Ok(w) => {
+                            log(&format!("{}: WLAN gefunden ({})", ifc.name, iface::fmt_mac(ifc.mac)));
+                            let mut l = Link::new(ifc);
+                            l.wireless = true;
+                            links.push(l);
+                            wifi = Some(w);
+                            changed = true;
+                        }
+                        Err(e) => log(&format!("{}: WLAN nicht nutzbar: {e}", ifc.name)),
+                    }
+                }
+            }
             for ifc in iface::wired() {
                 if !links.iter().any(|l| l.ifc.name == ifc.name) {
                     log(&format!("{}: gefunden ({})", ifc.name, iface::fmt_mac(ifc.mac)));
@@ -330,14 +458,25 @@ fn main() {
                 }
                 alive
             });
+            if let Some(w) = &wifi {
+                if !std::path::Path::new(&format!("/sys/class/net/{}", w.ifc.name)).exists() {
+                    wifi = None;
+                }
+            }
             for l in &mut links {
-                let up = iface::carrier(&l.ifc.name);
+                let up = if l.wireless { wifi.as_ref().is_some_and(|w| w.ready()) } else { iface::carrier(&l.ifc.name) };
                 let before = matches!(l.state, State::Down);
                 l.carrier_changed(up);
                 changed |= before != matches!(l.state, State::Down);
             }
         }
 
+        if let Some(w) = &mut wifi {
+            if w.tick() {
+                changed = true;
+                rescan = true;
+            }
+        }
         let now = Instant::now();
         for l in &mut links {
             if l.next.map(|t| t <= now).unwrap_or(false) {
@@ -346,7 +485,7 @@ fn main() {
             }
         }
         if changed {
-            write_status(&links, clock_ok);
+            write_status(&links, clock_ok, wifi.as_ref());
         }
 
         let dns: Vec<[u8; 4]> = links
@@ -368,7 +507,7 @@ fn main() {
                     ntp_at = Some(Instant::now() + Duration::from_secs(12 * 3600));
                     if !clock_ok {
                         clock_ok = true;
-                        write_status(&links, clock_ok);
+                        write_status(&links, clock_ok, wifi.as_ref());
                     }
                 }
                 Err(e) => {
@@ -378,7 +517,8 @@ fn main() {
             }
         }
 
-        let wait = links.iter().filter_map(|l| l.next).chain(ntp_at).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(-1);
+        let wifi_at = wifi.as_ref().and_then(|w| w.deadline());
+        let wait = links.iter().filter_map(|l| l.next).chain(ntp_at).chain(wifi_at).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(-1);
         let mut fds: Vec<lsys::PollFd> = Vec::new();
         if let Some(fd) = nl {
             fds.push(lsys::PollFd::new(fd));
@@ -387,8 +527,31 @@ fn main() {
         for &i in &socks {
             fds.push(lsys::PollFd::new(links[i].sock.unwrap()));
         }
+        let extra_at = fds.len();
+        if let Some(fd) = ctl {
+            fds.push(lsys::PollFd::new(fd));
+        }
+        let wifi_fds = wifi.as_ref().map(|w| w.fds()).unwrap_or_default();
+        for &fd in &wifi_fds {
+            fds.push(lsys::PollFd::new(fd));
+        }
         if lsys::poll(&mut fds, wait).is_err() {
             continue;
+        }
+        let mut wchanged = false;
+        if let Some(fd) = ctl {
+            if fds[extra_at].readable() {
+                wchanged |= control(fd, &mut wifi);
+            }
+        }
+        if fds[extra_at + ctl.is_some() as usize..].iter().any(|f| f.readable()) {
+            if let Some(w) = &mut wifi {
+                wchanged |= w.process();
+            }
+        }
+        if wchanged {
+            rescan = true;
+            write_status(&links, clock_ok, wifi.as_ref());
         }
         let mut k = 0;
         if let Some(fd) = nl {
@@ -406,7 +569,7 @@ fn main() {
             }
         }
         if got {
-            write_status(&links, clock_ok);
+            write_status(&links, clock_ok, wifi.as_ref());
         }
     }
 }
