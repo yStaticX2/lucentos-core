@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 17.12.2026
+- Deutlich flüssiger: Fenster verschieben braucht pro Bild nur noch etwa ein Sechstel der Rechenzeit (Glas-Unschärfe und Schatten werden nicht mehr bei jedem Bild neu berechnet) – wichtig für 144/165-Hz-Bildschirme
 - Text markieren, kopieren und einfügen überall: in den Einstellungen, im Dateimanager und im Terminal – mit Maus (ziehen, Doppelklick = Wort, Dreifachklick = alles) und Tastatur (Strg+A/C/X/V, Umschalt+Pfeile, Strg+Pfeile springt wortweise)
 - Terminal: markieren mit der Maus, kopieren mit Strg+C (bei Markierung) oder Strg+Umschalt+C, einfügen mit Strg+Umschalt+V oder Rechtsklick
 - Die Zwischenablage funktioniert jetzt auch zwischen LucentOS-Apps und Apps aus dem Arch-Container

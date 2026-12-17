@@ -85,6 +85,8 @@ pub struct Window {
     /// Gesamtes Fenster inkl. Titelzeile
     pub frame: Rect,
     pub content: Option<Image>,
+    /// Inhalt ganz undurchsichtig (dann braucht nur die Titelzeile Glas)
+    pub opaque: bool,
     pub open: Anim,
     pub closing: bool,
     pub ws: u8,
@@ -159,6 +161,10 @@ pub struct Desktop {
     fonts: Fonts,
     icons: IconCache,
     wallpaper: Image,
+    /// Weichgezeichnetes Hintergrundbild für Glas (mit den Werten, für die es gilt)
+    wall_blur: Option<(Image, [u32; 3])>,
+    /// Vorberechnete Schattenmasken (Breite, Höhe, Radius, Unschärfe) → (Maske, Rand)
+    shadows: Vec<([u32; 4], std::rc::Rc<(Vec<u8>, i32)>)>,
     zone: Zone,
     pub apps: Vec<App>,
     pub windows: Vec<Window>,
@@ -252,6 +258,8 @@ impl Desktop {
             fonts: Fonts::load(font_dir),
             icons: IconCache::new(),
             wallpaper: glass::aurora(w, h),
+            wall_blur: None,
+            shadows: Vec::new(),
             zone: Zone::load(),
             apps: apps::load(),
             windows: Vec::new(),
@@ -928,6 +936,7 @@ impl Desktop {
             app_id: app_id.into(),
             frame: Rect::new(x, y, fw, fh),
             content: None,
+            opaque: false,
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
             minimized: false,
             min_target: (0, 0),
@@ -957,6 +966,7 @@ impl Desktop {
             app_id: String::new(),
             frame: r,
             content: None,
+            opaque: false,
             open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(140), curve: anim::FLUID },
             minimized: false,
             min_target: (0, 0),
@@ -1017,6 +1027,7 @@ impl Desktop {
                 }
                 None => {}
             }
+            w.opaque = img.px.iter().all(|p| p >> 24 == 0xff);
             w.content = Some(img);
         }
         self.damage_window(id);
@@ -1343,6 +1354,50 @@ impl Desktop {
         self.damage_window(id);
     }
 
+    /// Liegt unter `r` nur das Hintergrundbild (keine anderen Fenster samt Schatten)?
+    fn only_wallpaper_below(&self, idx: usize, r: Rect) -> bool {
+        if self.draw_dx != 0 || self.snap.is_some() || self.wallpaper.w != self.w || self.wallpaper.h != self.h {
+            return false;
+        }
+        let ws = self.windows[idx].ws;
+        let m = self.px(48.0);
+        !self.windows[..idx].iter().any(|w| w.ws == ws && (!w.minimized || w.open.running(self.frame_now)) && w.frame.inset(-m).overlaps(&r))
+    }
+
+    /// Fensterschatten aus dem Vorrat (Fenster ändern beim Ziehen ihre Größe nicht)
+    fn shadow(&mut self, cv: &mut Canvas, r: Rect, radius: f32, blur: f32, dy: f32, color: Color) {
+        let key = [r.w as u32, r.h as u32, radius.to_bits(), blur.to_bits()];
+        let m = match self.shadows.iter().position(|(k, _)| *k == key) {
+            Some(i) => {
+                let e = self.shadows.remove(i);
+                self.shadows.push(e.clone());
+                e.1
+            }
+            None => {
+                let m = std::rc::Rc::new(Canvas::shadow_mask(r.w, r.h, radius, blur));
+                self.shadows.push((key, m.clone()));
+                if self.shadows.len() > 12 {
+                    self.shadows.remove(0);
+                }
+                m
+            }
+        };
+        let (mask, e) = (&m.0, m.1);
+        // Innen liegt das Fenster: dort nichts tun
+        let ri = radius as i32;
+        let skip = Rect::new(e + ri, e + ri, r.w - 2 * ri, r.h - 2 * ri);
+        cv.draw_mask_ring(mask, r.w + 2 * e, r.h + 2 * e, r.x - e, r.y + dy as i32 - e, color, skip);
+    }
+
+    fn ensure_wall_blur(&mut self) {
+        let key = [self.pal.blur.to_bits(), self.pal.vibrancy.to_bits(), self.pal.brightness.to_bits()];
+        if self.wall_blur.as_ref().is_some_and(|(_, k)| *k == key) {
+            return;
+        }
+        let img = glass::blurred(&self.wallpaper, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+        self.wall_blur = Some((img, key));
+    }
+
     fn draw_window(&mut self, cv: &mut Canvas, idx: usize, now: u64) {
         let s = self.s;
         let focused = self.focused();
@@ -1376,7 +1431,7 @@ impl Desktop {
         if !decorated {
             if self.settings.bool("windows.shadows") && !popup {
                 let c = self.pal.shadow.mul_alpha(if active { 0.8 } else { 0.45 });
-                cv.shadow(r, 10.0 * s, 24.0 * s, 8.0 * s, c);
+                self.shadow(cv, r, 10.0 * s, 24.0 * s, 8.0 * s, c);
             }
             if let Some(img) = &self.windows[idx].content {
                 let old = cv.clip();
@@ -1387,7 +1442,7 @@ impl Desktop {
                     } else {
                         // Apps aus dem Arch-Container zeichnen oft eckig: alle vier Ecken abrunden
                         let shape = RRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32, radius, true);
-                        blit_rounded(cv, img, r, &shape, radius, true);
+                        blit_rounded(cv, img, r, &shape, radius, true, self.windows[idx].opaque);
                     }
                 } else {
                     let dst = Rect::new(r.x, r.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
@@ -1403,13 +1458,33 @@ impl Desktop {
 
         if self.settings.bool("windows.shadows") {
             let c = self.pal.shadow.mul_alpha(if active { 1.0 } else { 0.6 });
-            cv.shadow(r, radius, 28.0 * s, 10.0 * s, c);
+            self.shadow(cv, r, radius, 28.0 * s, 10.0 * s, c);
         }
         let bg = if active { self.pal.window } else { self.pal.window_inactive };
+        // Undurchsichtiger Inhalt in voller Größe: Glas nur für die Titelzeile
+        let th0 = (self.px(44.0) as f32 * scale) as i32;
+        let full_opaque = {
+            let w = &self.windows[idx];
+            let body = self.body_rect(w);
+            w.opaque && scale > 0.999 && w.content.as_ref().is_some_and(|c| c.w >= body.w && c.h >= body.h)
+        };
+        let old_clip = cv.clip();
+        if full_opaque {
+            cv.set_clip(old_clip.intersect(&Rect::new(r.x, r.y, r.w, th0 + radius.ceil() as i32 + 1)));
+        }
         if bg.a < 0.999 && self.pal.blur > 0.0 {
-            glass::blur_behind(cv, r, radius, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+            if self.only_wallpaper_below(idx, r) {
+                // Nur Hintergrundbild darunter: vorberechnete Unschärfe kopieren (schnell)
+                self.ensure_wall_blur();
+                if let Some((img, _)) = &self.wall_blur {
+                    glass::copy_rounded(cv, r, radius, img);
+                }
+            } else {
+                glass::blur_behind(cv, r, radius, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+            }
         }
         cv.fill_rrect(r, radius, &Paint::Solid(bg), true);
+        cv.set_clip(old_clip);
 
         // Titelzeile
         let th = (self.px(44.0) as f32 * scale) as i32;
@@ -1446,7 +1521,7 @@ impl Desktop {
             let w = &self.windows[idx];
             if let Some(img) = &w.content {
                 if (scale - 1.0).abs() < 0.005 {
-                    blit_rounded(cv, img, body, &shape, radius, false);
+                    blit_rounded(cv, img, body, &shape, radius, false, w.opaque);
                 } else {
                     let dst = Rect::new(body.x, body.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
                     let old = cv.clip();
@@ -2291,7 +2366,7 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
 }
 
 /// Fensterinhalt zeichnen; Pixel außerhalb der abgerundeten Form werden ausgeblendet.
-fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32, top: bool) {
+fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32, top: bool, opaque: bool) {
     let (x, y) = (body.x, body.y);
     let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip()).intersect(&body);
     let zone = (radius * 1.2).ceil() as i32 + 1;
@@ -2299,6 +2374,12 @@ fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius:
     for py in dst.y..dst.bottom() {
         let corner_row = py >= bottom - zone || (top && py < body.y + zone);
         let srow = ((py - y) * img.w) as usize;
+        if opaque && !corner_row {
+            let row = (py * cv.stride) as usize;
+            let (a, b) = (dst.x, dst.right());
+            cv.px[row + a as usize..row + b as usize].copy_from_slice(&img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
+            continue;
+        }
         for px in dst.x..dst.right() {
             let mut s = img.px[srow + (px - x) as usize];
             if corner_row && (px < x + zone || px >= body.right() - zone) {

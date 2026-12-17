@@ -40,6 +40,10 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("--bench") {
+        bench(&args[2..]);
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("--keymap") {
         print!("{}", xkb::keymap(lucent_ui::keymap::Layout::parse(args.get(2).map(|s| s.as_str()).unwrap_or("de"))));
         return;
@@ -645,4 +649,58 @@ fn pending_news() -> Option<desktop::News> {
     }
     let text = std::fs::read_to_string("/usr/share/lucent/neuigkeiten.txt").ok()?;
     desktop::News::parse(&build, &version, &text)
+}
+
+/// `lucent-shell --bench 2560x1440 [schriftordner] [glas]`: Fenster ziehen und je Bild messen
+fn bench(args: &[String]) {
+    let (w, h) = args
+        .first()
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .unwrap_or((2560, 1440));
+    let fonts = args.get(1).map(|s| s.as_str()).unwrap_or(desktop::FONT_DIR);
+    let mut d = Desktop::new(w, h, fonts);
+    if args.get(2).map(|s| s.as_str()) == Some("glas") {
+        d.settings.set("glass.windows", "true");
+    }
+    for (t, a, ww, hh) in [("Einstellungen", "settings", 900, 640), ("Dolphin", "org.kde.dolphin", 1100, 720)] {
+        let id = d.add_window(t, a, ww, hh, true, 0);
+        let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+        let mut img = Image::new(body.w, body.h);
+        img.canvas().clear(lucent_ui::Color::rgb(40, 40, 44));
+        d.set_content(id, img);
+    }
+    d.finish_animations();
+    let mut frame = Image::new(w, h);
+    {
+        let mut cv = frame.canvas();
+        d.render(&mut cv, lucent_ui::Rect::new(0, 0, w, h), 10_000);
+    }
+    let _ = d.take_damage();
+    let f = d.windows.last().unwrap().frame;
+    let (mut x, mut y) = ((f.x + f.w / 2) as f32, (f.y + 15) as f32);
+    let mut now = 20_000u64;
+    d.pointer_motion(x, y);
+    d.button(0x110, true, now);
+    let mut times = Vec::new();
+    let mut areas = Vec::new();
+    let n: usize = std::env::var("BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    for i in 0..n {
+        now += 6;
+        let step = if (i / 60) % 2 == 0 { 7.0 } else { -7.0 };
+        x += step;
+        y += step * 0.4;
+        d.pointer_motion(x, y);
+        let _ = d.animating(now);
+        let t0 = std::time::Instant::now();
+        let dmg = d.take_damage();
+        let mut cv = frame.canvas();
+        d.render(&mut cv, dmg, now);
+        times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        areas.push(dmg.w as f64 * dmg.h as f64 / (w as f64 * h as f64) * 100.0);
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let avg = times.iter().sum::<f64>() / times.len() as f64;
+    let area = areas.iter().sum::<f64>() / areas.len() as f64;
+    println!("{w}x{h}: Bild beim Ziehen Ø {avg:.2} ms, Median {:.2} ms, 95 % {:.2} ms, max {:.2} ms, neu gezeichnet Ø {area:.0} % des Bildschirms", times[n / 2], times[n * 95 / 100], times[n - 1]);
 }

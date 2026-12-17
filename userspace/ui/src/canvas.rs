@@ -330,11 +330,32 @@ impl<'a> Canvas<'a> {
             }
             let fy = py as f32 + 0.5;
             let full_row = py < r.y + band || py >= r.bottom() - band;
+            // Gerades Stück oben/unten: Deckung hängt nur von der Zeile ab
+            let mid = if full_row && r.w > 2 * band {
+                let fx = (r.x + r.w / 2) as f32 + 0.5;
+                Some(outer.coverage(fx, fy) - inner.coverage(fx, fy))
+            } else {
+                None
+            };
             let mut px = bb.x;
             while px < bb.right() {
-                if !full_row && px >= r.x + band && px < r.right() - band {
-                    px = r.right() - band; // Innenbereich überspringen
-                    continue;
+                if px >= r.x + band && px < r.right() - band {
+                    match mid {
+                        None => {
+                            px = r.right() - band; // Innenbereich überspringen
+                            continue;
+                        }
+                        Some(cov) => {
+                            let end = (r.right() - band).min(bb.right());
+                            if cov > 0.0 {
+                                for x in px..end {
+                                    self.cover(x, py, src, cov);
+                                }
+                            }
+                            px = end;
+                            continue;
+                        }
+                    }
                 }
                 let fx = px as f32 + 0.5;
                 let cov = outer.coverage(fx, fy) - inner.coverage(fx, fy);
@@ -372,6 +393,35 @@ impl<'a> Canvas<'a> {
                 px += 1;
             }
         }
+    }
+
+    /// Schatten als Alphamaske vorberechnen (für `draw_mask`): Größe (w+2e)×(h+2e), das
+    /// Rechteck liegt bei (e, e). Innen bleibt die Maske leer.
+    pub fn shadow_mask(w: i32, h: i32, radius: f32, blur: f32) -> (Vec<u8>, i32) {
+        let e = blur.ceil() as i32;
+        let (mw, mh) = (w + 2 * e, h + 2 * e);
+        let shape = RRect::new(e as f32, e as f32, w as f32, h as f32, radius, false);
+        let skip = Rect::new(e + radius as i32, e + radius as i32, w - 2 * radius as i32, h - 2 * radius as i32);
+        let mut m = vec![0u8; (mw.max(0) * mh.max(0)) as usize];
+        for py in 0..mh {
+            let mut px = 0;
+            while px < mw {
+                if skip.contains(px, py) {
+                    px = skip.right();
+                    continue;
+                }
+                let d = shape.distance(px as f32 + 0.5, py as f32 + 0.5);
+                if d < blur {
+                    let t = ((d + blur * 0.5) / (blur * 1.5)).clamp(0.0, 1.0);
+                    let a = (1.0 - t) * (1.0 - t);
+                    if a > 0.004 {
+                        m[(py * mw + px) as usize] = (a * 255.0).round() as u8;
+                    }
+                }
+                px += 1;
+            }
+        }
+        (m, e)
     }
 
     /// Kreis füllen.
@@ -450,6 +500,29 @@ impl<'a> Canvas<'a> {
                 }
                 let s = if m == 255 { src } else { scale_px(src, m + (m >> 7)) };
                 self.put_blend(px, py, s);
+            }
+        }
+    }
+
+    /// Wie `draw_mask`, überspringt aber den (leeren) Bereich `skip` (relativ zur Maske)
+    pub fn draw_mask_ring(&mut self, mask: &[u8], mw: i32, mh: i32, x: i32, y: i32, c: Color, skip: Rect) {
+        let src = c.premul();
+        let dst = Rect::new(x, y, mw, mh).intersect(&self.clip);
+        let skip = skip.translate(x, y);
+        for py in dst.y..dst.bottom() {
+            let row = ((py - y) * mw) as usize;
+            let mut px = dst.x;
+            while px < dst.right() {
+                if py >= skip.y && py < skip.bottom() && px >= skip.x && px < skip.right() {
+                    px = skip.right();
+                    continue;
+                }
+                let m = mask[row + (px - x) as usize] as u32;
+                if m != 0 {
+                    let s = if m == 255 { src } else { scale_px(src, m + (m >> 7)) };
+                    self.put_blend(px, py, s);
+                }
+                px += 1;
             }
         }
     }

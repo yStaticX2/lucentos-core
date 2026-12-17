@@ -76,6 +76,56 @@ pub fn blur_behind(cv: &mut Canvas, r: Rect, radius: f32, blur: f32, vibrancy: f
     }
 }
 
+/// Ganzes Bild einmal weichzeichnen (Vorrat für Glas über dem Hintergrundbild)
+pub fn blurred(img: &Image, blur: f32, vibrancy: f32, brightness: f32) -> Image {
+    let mut out = img.clone();
+    let (w, h) = (out.w, out.h);
+    let mut cv = out.canvas();
+    blur_behind(&mut cv, Rect::new(0, 0, w, h), 0.0, blur, vibrancy, brightness);
+    out
+}
+
+/// Glas aus einem vorberechneten, bildschirmgroßen Unschärfe-Bild: nur kopieren, an den
+/// abgerundeten Ecken kantengeglättet
+pub fn copy_rounded(cv: &mut Canvas, r: Rect, radius: f32, src: &Image) {
+    let r0 = r;
+    let r = r.intersect(&cv.clip()).intersect(&Rect::new(0, 0, src.w, src.h));
+    if r.is_empty() {
+        return;
+    }
+    let shape = RRect::new(r0.x as f32, r0.y as f32, r0.w as f32, r0.h as f32, radius, true);
+    let corner = (radius * 1.2).ceil() as i32 + 1;
+    for py in r.y..r.bottom() {
+        let row = (py * cv.stride) as usize;
+        let srow = (py * src.w) as usize;
+        let corner_row = py < r0.y + corner || py >= r0.bottom() - corner;
+        if !corner_row {
+            // Innen: ganze Zeile am Stück kopieren (bis auf die Kantenpixel)
+            let (a, b) = ((r.x).max(r0.x + 1), (r.right()).min(r0.right() - 1));
+            if b > a {
+                cv.px[row + a as usize..row + b as usize].copy_from_slice(&src.px[srow + a as usize..srow + b as usize]);
+            }
+            for px in [r0.x, r0.right() - 1] {
+                if px >= r.x && px < r.right() {
+                    let cov = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
+                    let i = row + px as usize;
+                    cv.px[i] = lerp_px(cv.px[i], src.px[srow + px as usize], (cov * 256.0) as u32);
+                }
+            }
+            continue;
+        }
+        for px in r.x..r.right() {
+            let cov = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
+            if cov <= 0.0 {
+                continue;
+            }
+            let i = row + px as usize;
+            let v = src.px[srow + px as usize];
+            cv.px[i] = if cov >= 1.0 { v } else { lerp_px(cv.px[i], v, (cov * 256.0) as u32) };
+        }
+    }
+}
+
 fn downscale(cv: &Canvas, r: Rect) -> Image {
     let w = (r.w + DOWN - 1) / DOWN;
     let h = (r.h + DOWN - 1) / DOWN;
