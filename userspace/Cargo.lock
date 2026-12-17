@@ -39,6 +39,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lucent-files"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+ "lucent-pack",
+ "lucent-ui",
+ "lucent-wayland",
+]
+
+[[package]]
 name = "lucent-init"
 version = "0.1.0"
 dependencies = [
@@ -66,6 +76,9 @@ dependencies = [
 [[package]]
 name = "lucent-pack"
 version = "0.1.0"
+dependencies = [
+ "lucent-ui",
+]
 
 [[package]]
 name = "lucent-settings"

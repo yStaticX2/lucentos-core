@@ -1,0 +1,11 @@
+[package]
+name = "lucent-files"
+version.workspace = true
+edition.workspace = true
+description = "Dateimanager von LucentOS Core"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }
+lucent-wayland = { path = "../wayland" }
+lucent-pack = { path = "../pack" }

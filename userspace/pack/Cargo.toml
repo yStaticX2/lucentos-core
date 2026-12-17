@@ -5,3 +5,4 @@ edition.workspace = true
 description = "Entpacker für LucentOS Core: zstd (RFC 8878) und tar"
 
 [dependencies]
+lucent-ui = { path = "../ui" }

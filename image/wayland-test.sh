@@ -102,6 +102,14 @@ LS=$!
 sleep 2
 cmd shot skala-150-einstellungen
 kill $LS 2>/dev/null
+# Dateimanager: muss starten und laufen bleiben
+mkdir -p "$XDG_RUNTIME_DIR/Downloads/beispiel" && echo hallo > "$XDG_RUNTIME_DIR/Downloads/notiz.txt"
+HOME="$XDG_RUNTIME_DIR" LUCENT_FONTS="$ROOT/work/fonts" "$(dirname "$SHELL_BIN")/lucent-files" "$XDG_RUNTIME_DIR/Downloads" > "$OUT/files.log" 2>&1 &
+LF=$!
+sleep 2
+cmd shot skala-150-dateien
+kill -0 $LF 2>/dev/null || { echo "FEHLER: lucent-files ist beendet"; cat "$OUT/files.log"; ok=1; }
+kill $LF 2>/dev/null
 foot > "$OUT/foot-hidpi.log" 2>&1 &
 FOOT=$!
 sleep 3
