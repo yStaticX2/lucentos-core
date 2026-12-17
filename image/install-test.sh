@@ -135,7 +135,7 @@ grep -q "lucent-install: Fehler: Signatur passt nicht" "$DIR/serial-2.log" || fa
 grep -q "lucent-install: Update bereit" "$DIR/serial-2.log" || fail "Update nicht eingerichtet"
 tippe r e b o o t ret
 # Neustart ins Update, nach 40 s bestätigt lucent-init
-for _ in $(seq 1 $(( WAIT * 2 + 120 ))); do sleep 1; grep -q "lucent-install: Update übernommen\|lucent-install: Fehler" "$DIR/serial-2.log" && break; done
+for _ in $(seq 1 $(( WAIT * 2 + 120 ))); do sleep 1; grep -q "lucent-install: Update übernommen\|Desktop läuft nicht" "$DIR/serial-2.log" && break; done
 shot 2-nach-update
 stop
 kill "$HPID" 2>/dev/null || true
