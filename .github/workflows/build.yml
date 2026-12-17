@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
-            ccache dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools \
+            ccache dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools xorriso \
             qemu-system-x86 ovmf socat netpbm \
             foot gtk-4-examples libxkbcommon-tools wireless-regdb xxd
           rustup target add x86_64-unknown-linux-musl
@@ -105,6 +105,11 @@ jobs:
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test
 
+      - name: ISO testen (CD, Installation, als USB-Stick)
+        if: always()
+        timeout-minutes: 20
+        run: bash image/iso-test.sh out/lucentos-core.iso out/iso-test
+
       - name: Installer testen (QEMU, zweite Platte)
         if: always()
         timeout-minutes: 20
@@ -151,9 +156,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           xz -T0 -9 -k -c out/lucentos-core.img > out/lucentos-core.img.xz
-          (cd out && sha256sum lucentos-core.img lucentos-core.img.xz > SHA256SUMS)
+          (cd out && sha256sum lucentos-core.img lucentos-core.img.xz lucentos-core.iso > SHA256SUMS)
           gh release view test > /dev/null 2>&1 || gh release create test --prerelease --title "Testversion" --notes "Automatisch aus main gebaut"
-          gh release upload test out/lucentos-core.img.xz out/SHA256SUMS --clobber
+          gh release upload test out/lucentos-core.img.xz out/lucentos-core.iso out/SHA256SUMS --clobber
           if [ "$UPDATE_KEY_REAL" = 1 ]; then gh release upload test out/lucentos-update.efi out/lucentos-update.efi.sig --clobber; fi
           gh release edit test --notes "Automatisch aus main gebaut: ${{ github.sha }} (Lauf ${{ github.run_id }})"
 

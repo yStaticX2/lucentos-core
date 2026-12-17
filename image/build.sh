@@ -13,7 +13,7 @@
 # gcc-aarch64-linux-gnu; ergibt out/lucentos-core-arm64.img mit EFI/BOOT/BOOTAA64.EFI.
 #
 # Benötigt: rustup (Ziel x86_64-unknown-linux-musl), gcc, make, flex, bison, bc, libelf-dev,
-#           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio
+#           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio, xorriso
 
 set -euo pipefail
 
@@ -247,4 +247,28 @@ printf 'label: gpt\nstart=2048, size=%d, type=C12A7328-F81F-11D2-BA4B-00A0C93EC9
 dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc status=none
 dd if="$DATA" of="$IMG" bs=1M seek=$(( EFI_SIZE_MB + 1 )) conv=notrunc status=none
 ls -lh "$IMG"
+
+# ISO (UEFI, hybrid: als CD/DVD, in VirtualBox/VMware oder mit Rufus/Ventoy/dd auf USB).
+# Die EFI-Partition hängt als eigene GPT-Partition an; der Kernel liegt zusätzlich im
+# ISO9660-Baum, damit lucent-install ihn beim Installieren findet. Ohne Datenpartition
+# läuft das Live-System im Arbeitsspeicher.
+if command -v xorriso > /dev/null; then
+  ISO="$OUT/${IMGNAME%.img}.iso"
+  ISOESP="$WORK/iso-esp.img"
+  rm -rf "$WORK/iso" "$ISO" "$ISOESP"
+  mkdir -p "$WORK/iso/EFI/BOOT"
+  cp "$OUT/$EFINAME" "$WORK/iso/EFI/BOOT/$EFINAME"
+  truncate -s $(( $(stat -c %s "$OUT/$EFINAME") / 1048576 + 4 ))M "$ISOESP"
+  mkfs.vfat -n LUCENTOS "$ISOESP" > /dev/null
+  mmd -i "$ISOESP" ::/EFI ::/EFI/BOOT
+  mcopy -i "$ISOESP" "$OUT/$EFINAME" "::/EFI/BOOT/$EFINAME"
+  xorriso -as mkisofs -quiet -iso-level 3 -full-iso9660-filenames -joliet -rational-rock \
+    -volid LUCENTOS \
+    -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$ISOESP" -appended_part_as_gpt \
+    -e --interval:appended_partition_2:all:: -no-emul-boot \
+    -o "$ISO" "$WORK/iso"
+  ls -lh "$ISO"
+else
+  echo "xorriso fehlt – keine ISO"
+fi
 log "Fertig: $IMG"

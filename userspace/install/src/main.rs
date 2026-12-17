@@ -101,6 +101,13 @@ pub(crate) fn is_mounted(target: &str) -> bool {
     read_trim("/proc/self/mounts").lines().any(|l| l.split(' ').nth(1) == Some(target))
 }
 
+/// Startmedium als ISO (CD, oder ISO auf einen USB-Stick geschrieben): ISO9660 mit Kennung LUCENTOS
+pub(crate) fn is_live_iso(dev: &str) -> bool {
+    let Ok(f) = File::open(format!("/dev/{dev}")) else { return false };
+    let mut b = [0u8; 72];
+    f.read_exact_at(&mut b, 32768).is_ok() && &b[1..6] == b"CD001" && b[40..72].starts_with(b"LUCENTOS")
+}
+
 fn disks() -> Vec<Disk> {
     let mounted = mounted_sources();
     let mut v = Vec::new();
@@ -116,7 +123,8 @@ fn disks() -> Vec<Disk> {
         }
         let parts = partitions(&name);
         let busy = parts.iter().any(|(p, _, n)| mounted.iter().any(|m| m == &format!("/dev/{p}")) || n == "LucentOS" && is_boot_esp(p))
-            || mounted.iter().any(|m| m == &format!("/dev/{name}"));
+            || mounted.iter().any(|m| m == &format!("/dev/{name}"))
+            || is_live_iso(&name);
         let model = [read_trim(e.path().join("device/model")), read_trim(e.path().join("device/vendor"))].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
         v.push(Disk { name, bytes: sectors * 512, model, removable: read_trim(e.path().join("removable")) == "1", busy });
     }
@@ -264,7 +272,22 @@ fn find_kernel(target: &str) -> String {
             umount(&src);
         }
     }
-    die("Kernel des laufenden Systems nicht gefunden (EFI-Partition „LucentOS“)");
+    // Gestartet von einer ISO: Kernel liegt im ISO9660-Dateisystem
+    for e in std::fs::read_dir("/sys/block").into_iter().flatten().flatten() {
+        let d = e.file_name().to_string_lossy().into_owned();
+        if d == target || !is_live_iso(&d) {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(&src);
+        if lsys::mount(&format!("/dev/{d}"), &src, "iso9660", lsys::MS_RDONLY, "").is_ok() {
+            let k = format!("{src}/EFI/BOOT/{BOOT_NAME}");
+            if Path::new(&k).exists() {
+                return k;
+            }
+            umount(&src);
+        }
+    }
+    die("Kernel des laufenden Systems nicht gefunden (EFI-Partition „LucentOS“ oder ISO)");
 }
 
 fn install(disk: &str, keep_data: bool, kernel: Option<String>) {
