@@ -67,6 +67,8 @@
   übernimmt Einstellungen, Passwort, WLAN, Dateien und Apps und setzt einen eigenen
   UEFI-Starteintrag (efivarfs) mit `lucent.data=<GUID>`; lucent-init nimmt dann genau diese
   Datenpartition, auch wenn der USB-Stick noch steckt. In CI per QEMU geprüft
+- ISO (UEFI, hybrid, 52 MB) neben dem Image: CD/DVD, VMs, Rufus/Ventoy/dd; Live-System im RAM,
+  Installer findet den Kernel im ISO9660. In CI geprüft (CD, Installation, als USB-Stick)
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 

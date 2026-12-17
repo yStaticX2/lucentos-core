@@ -1,3 +1,8 @@
+> **Neu: ISO.** In der Vorabversion „test“ liegt auch `lucentos-core.iso` (UEFI). Sie lässt sich
+> mit Rufus, Ventoy, balenaEtcher oder `dd` auf einen USB-Stick schreiben, in VirtualBox/VMware
+> starten (EFI einschalten!) oder auf DVD brennen. Von der ISO läuft das System im Arbeitsspeicher;
+> dauerhaft wird es erst nach „Einstellungen → Über LucentOS → Installieren“.
+
 # LucentOS Core auf dem eigenen PC testen
 
 Das Image ist klein (unter 150 MB). Beim ersten Start wächst die Datenpartition auf den
