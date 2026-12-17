@@ -26,7 +26,9 @@ enum Page {
     Look,
     Bar,
     Windows,
+    Display,
     Input,
+    Sound,
     Network,
     Apps,
     Account,
@@ -34,11 +36,13 @@ enum Page {
     About,
 }
 
-const PAGES: [(Page, &str); 9] = [
+const PAGES: [(Page, &str); 11] = [
     (Page::Look, "Darstellung"),
+    (Page::Display, "Bildschirm"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
-    (Page::Input, "Eingabe"),
+    (Page::Input, "Maus & Tastatur"),
+    (Page::Sound, "Ton"),
     (Page::Network, "Netzwerk"),
     (Page::Apps, "Apps"),
     (Page::Account, "Konto"),
@@ -155,6 +159,8 @@ enum Action {
     TokenSave,
     TokenStick,
     TokenEdit,
+    /// Bildschirmmodus wählen („1920x1080@144“)
+    SetMode(String),
     Rollback,
     Reboot,
     Setup,
@@ -187,6 +193,14 @@ fn installed_apps() -> Vec<(String, String)> {
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v
+}
+
+/// Modi des Bildschirms, von lucent-shell geschrieben: (aktiv, alle)
+fn display_info() -> (String, Vec<String>) {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let t = std::fs::read_to_string(format!("{dir}/lucent-display")).unwrap_or_default();
+    let cur = t.lines().find_map(|l| l.strip_prefix("current=")).unwrap_or("").to_string();
+    (cur, t.lines().filter_map(|l| l.strip_prefix("mode=")).map(String::from).collect())
 }
 
 /// Befehl an lucent-init (z. B. „reboot“)
@@ -234,10 +248,6 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Tönung", Swatches("glass.tint")),
                     row("Transparente Fenster", Switch("glass.windows")),
                 ],
-            },
-            Group {
-                title: "Bildschirm",
-                rows: vec![row("Skalierung", Seg("display.scale", &[("auto", "Auto"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %"), ("2", "200 %")]))],
             },
             Group {
                 title: "Farben",
@@ -293,12 +303,18 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 title: "Maus und Touchpad",
                 rows: vec![
                     row("Zeigergeschwindigkeit", Range("input.pointer_speed", -0.9, 2.0, 1, "")),
+                    row2("Beschleunigung", "Schnelle Bewegungen tragen den Zeiger weiter", Switch("input.accel")),
+                    row("Scrollgeschwindigkeit", Range("input.scroll_speed", 0.5, 3.0, 1, "×")),
                     row("Natürliches Scrollen", Switch("input.natural_scroll")),
-                    row("Für Linkshänder", Switch("input.left_handed")),
+                    row2("Für Linkshänder", "Linke und rechte Maustaste tauschen", Switch("input.left_handed")),
                 ],
             },
+            Group {
+                title: "Zeiger",
+                rows: vec![row("Zeigergröße", Seg("cursor.size", &[("1", "Normal"), ("1.4", "Groß"), ("1.8", "Sehr groß")]))],
+            },
         ],
-        Page::Network => Vec::new(),
+        Page::Network | Page::Display | Page::Sound => Vec::new(),
         Page::Account => {
             let status = match has_pw {
                 Some(true) => "Passwort ist gesetzt",
@@ -470,6 +486,7 @@ struct App {
     fields: [String; 9],
     disks: Vec<DiskInfo>,
     install_target: Option<String>,
+    mixer: Option<lsys::mixer::Mixer>,
     /// Passwort für den zweiten Schritt von „Aktualisieren“ (Apps nach dem System)
     chain_pw: Option<String>,
     token_edit: bool,
@@ -513,6 +530,7 @@ impl App {
             wifi_target: None,
             disks: Vec::new(),
             install_target: None,
+            mixer: None,
             chain_pw: None,
             token_edit: false,
             sys_ready: false,
@@ -529,6 +547,26 @@ impl App {
 
     fn set(&mut self, key: &str, value: &str) {
         if self.settings.get(key) == value {
+            return;
+        }
+        // Ton: direkt an die Soundkarte, nicht in die Einstellungsdatei
+        if let Some(what) = key.strip_prefix("sound.") {
+            if let Some(m) = &self.mixer {
+                match what {
+                    "volume" => {
+                        m.set_volume(value.parse::<f32>().unwrap_or(0.0).round() as u8);
+                        if m.muted() {
+                            m.set_muted(false);
+                        }
+                    }
+                    "mute" => {
+                        m.set_muted(value == "true");
+                    }
+                    _ => {}
+                }
+            }
+            self.settings.set(key, value);
+            self.dirty = true;
             return;
         }
         self.settings.set(key, value);
@@ -587,6 +625,8 @@ impl App {
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Network => self.network_groups(),
+            Page::Display => self.display_groups(),
+            Page::Sound => self.sound_groups(),
             Page::About => {
                 let mut g = page(Page::About, self.has_pw);
                 g.extend(self.install_groups());
@@ -825,6 +865,13 @@ impl App {
                     self.dirty = true;
                 }
                 Some(Action::Reboot) => init_command("reboot"),
+                Some(Action::SetMode(m)) => {
+                    let cur = display_info().0;
+                    self.settings.set("display.mode_prev", &cur);
+                    self.settings.set("display.confirm", "1");
+                    // zuletzt: die Shell sieht die Änderung und startet mit dem neuen Modus neu
+                    self.set("display.mode", &m);
+                }
                 Some(Action::TokenEdit) => {
                     self.token_edit = true;
                     self.focus_field = Some(8);
@@ -918,6 +965,77 @@ impl App {
         }
         self.msg = None;
         self.dirty = true;
+    }
+
+    /// Seite „Bildschirm“: Auflösung, Bildwiederholrate, Skalierung
+    fn display_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let (cur, modes) = display_info();
+        let mut groups = Vec::new();
+        if modes.is_empty() {
+            groups.push(Group { title: "Bildschirm", rows: vec![row("Modus", Text("Nicht verfügbar (Desktop läuft nicht)".into()))] });
+        } else {
+            let (cres, chz) = cur.split_once('@').unwrap_or((&cur, ""));
+            let (cres, chz) = (cres.to_string(), chz.to_string());
+            let mut rows = vec![row2("Aktuell", "Wechsel startet den Desktop neu (Fenster schließen)", Text(format!("{} · {chz} Hz", cres.replace('x', " × "))))];
+            // Auflösungen (je mit der höchsten Bildrate)
+            let mut seen: Vec<String> = Vec::new();
+            for m in &modes {
+                let (res, _) = m.split_once('@').unwrap_or((m, ""));
+                if seen.iter().any(|r| r == res) || seen.len() >= 8 {
+                    continue;
+                }
+                seen.push(res.to_string());
+                let label = res.replace('x', " × ");
+                if res == cres {
+                    rows.push(row(label, Text("✓ aktiv".into())));
+                } else {
+                    let i = self.add_action(Action::SetMode(m.clone()));
+                    rows.push(row(label, Act("Wählen".into(), i)));
+                }
+            }
+            groups.push(Group { title: "Auflösung", rows });
+            let mut hz = Vec::new();
+            for m in modes.iter().filter(|m| m.starts_with(&format!("{cres}@"))) {
+                let r = m.rsplit('@').next().unwrap_or("").to_string();
+                if r == chz {
+                    hz.push(row(format!("{r} Hz"), Text("✓ aktiv".into())));
+                } else {
+                    let i = self.add_action(Action::SetMode(m.clone()));
+                    hz.push(row(format!("{r} Hz"), Act("Wählen".into(), i)));
+                }
+            }
+            if hz.len() > 1 {
+                groups.push(Group { title: "Bildwiederholrate", rows: hz });
+            }
+        }
+        groups.push(Group {
+            title: "Größe",
+            rows: vec![row2("Skalierung", "Text, Leiste, Fenster", Seg("display.scale", &[("auto", "Auto"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %"), ("2", "200 %")]))],
+        });
+        groups
+    }
+
+    /// Seite „Ton“: Lautstärke direkt an der Soundkarte
+    fn sound_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        if self.mixer.is_none() {
+            self.mixer = lsys::mixer::Mixer::open();
+        }
+        let Some(m) = &self.mixer else {
+            return vec![Group { title: "Ausgabe", rows: vec![row("Gerät", Text("Keine Soundkarte gefunden".into()))] }];
+        };
+        let (vol, muted, card) = (m.volume(), m.muted(), m.card.clone());
+        self.settings.set("sound.volume", &vol.to_string());
+        self.settings.set("sound.mute", if muted { "true" } else { "false" });
+        vec![Group {
+            title: "Ausgabe",
+            rows: vec![
+                row("Gerät", Text(if card.is_empty() { "Soundkarte".into() } else { card })),
+                row("Lautstärke", Range("sound.volume", 0.0, 100.0, 0, " %")),
+                row("Stumm", Switch("sound.mute")),
+            ],
+        }]
     }
 
     /// Seite „Netzwerk“: Kabel und WLAN (Zustand von lucent-net)
@@ -1185,7 +1303,7 @@ impl App {
             let what = match &j.action {
                 Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
                 Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::Reboot => String::new(),
-                Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit => String::new(),
+                Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit | Action::SetMode(_) => String::new(),
                 Action::AppsUpdate => "Apps werden aktualisiert".to_string(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
@@ -1251,7 +1369,7 @@ impl App {
                 }
                 self.install_target = None;
             }
-            Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit => return,
+            Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit | Action::SetMode(_) => return,
             Action::UpdateCheck => {
                 c.arg("pruefen");
             }
@@ -1462,7 +1580,7 @@ impl App {
                 self.disks = list_disks();
                 ("Installiert. Ausschalten, den USB-Stick abziehen und neu starten.".into(), true)
             }
-            (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit, _) => (String::new(), ok),
+            (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit | Action::SetMode(_), _) => (String::new(), ok),
             (Action::Update(_), true) => ("Update geprüft und bereit – beim nächsten Neustart wird es gestartet. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true),
             (Action::Rollback, true) => ("Nach dem Neustart läuft die vorherige Fassung".into(), true),
             (Action::UpdateCheck, true) => (String::new(), true),
@@ -1549,6 +1667,8 @@ fn main() {
             Some("bar") => Page::Bar,
             Some("windows") => Page::Windows,
             Some("input") => Page::Input,
+            Some("display") => Page::Display,
+            Some("sound") => Page::Sound,
             Some("network") => Page::Network,
             Some("apps") => Page::Apps,
             Some("power") => Page::Power,

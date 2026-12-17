@@ -3,6 +3,7 @@
 //! Unterstützt Tastaturen, Mäuse, Touchpads (Bewegung, Tippen zum Klicken, Zwei-Finger-Scrollen)
 //! und absolute Zeigegeräte (z. B. das Tablet in QEMU). Neue Geräte werden per inotify erkannt.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use lsys::{ioc, ioctl, iow};
 
 pub const EV_SYN: u16 = 0;
@@ -320,7 +321,7 @@ impl Device {
                     out.push(Event::Motion(dx, dy));
                 }
                 if self.sx != 0.0 || self.sy != 0.0 {
-                    let f = if natural { -1.0 } else { 1.0 };
+                    let f = if natural { -1.0 } else { 1.0 } * scroll_factor();
                     out.push(Event::Scroll(self.sx * f, self.sy * f));
                 }
             }
@@ -340,7 +341,7 @@ impl Device {
                             let my = (y - ly) as f32 / self.abs_y.2 as f32 * 4.0;
                             self.touch_moved += mx.abs() + my.abs();
                             if self.fingers >= 2 {
-                                let f = if natural { -1.0 } else { 1.0 };
+                                let f = if natural { -1.0 } else { 1.0 } * scroll_factor();
                                 out.push(Event::Scroll(mx / 12.0 * f, my / 12.0 * f));
                             } else {
                                 let (dx, dy) = accelerate(mx, my, speed);
@@ -365,7 +366,23 @@ impl Device {
 }
 
 /// Einfache adaptive Beschleunigung: langsame Bewegungen präzise, schnelle weit.
+/// Zeigerbeschleunigung (Einstellung „input.accel“) und Scrollfaktor („input.scroll_speed“)
+static ACCEL: AtomicBool = AtomicBool::new(true);
+static SCROLL: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+
+pub fn set_prefs(accel: bool, scroll: f32) {
+    ACCEL.store(accel, Ordering::Relaxed);
+    SCROLL.store(scroll.clamp(0.25, 4.0).to_bits(), Ordering::Relaxed);
+}
+
+fn scroll_factor() -> f32 {
+    f32::from_bits(SCROLL.load(Ordering::Relaxed))
+}
+
 fn accelerate(dx: f32, dy: f32, speed: f32) -> (f32, f32) {
+    if !ACCEL.load(Ordering::Relaxed) {
+        return (dx * speed, dy * speed);
+    }
     let v = (dx * dx + dy * dy).sqrt();
     let f = speed * (1.0 + (v / 8.0).min(1.5) * 0.6);
     (dx * f, dy * f)

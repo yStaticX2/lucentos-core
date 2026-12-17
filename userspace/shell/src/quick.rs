@@ -375,3 +375,86 @@ impl Desktop {
         }
     }
 }
+
+// ---------------------------------------------------------------------- Rückfrage Bildschirmmodus
+
+impl Desktop {
+    /// Nach einem Moduswechsel: „Behalten?“ – ohne Antwort nach 15 s zurück.
+    pub fn ask_mode_confirm(&mut self, mode: &str, _now: u64) {
+        self.mode_confirm = Some((mode.to_string(), (now_unix() + 15) as u64));
+        self.damage_all();
+    }
+
+    fn confirm_geo(&self) -> (Rect, Rect, Rect) {
+        let (w, h) = (self.px(420.0), self.px(170.0));
+        let r = Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h);
+        let bw = (w - self.px(16.0) * 3) / 2;
+        let bh = self.px(38.0);
+        let by = r.bottom() - self.px(16.0) - bh;
+        let revert = Rect::new(r.x + self.px(16.0), by, bw, bh);
+        let keep = Rect::new(revert.right() + self.px(16.0), by, bw, bh);
+        (r, revert, keep)
+    }
+
+    /// Sekundentakt: Frist abgelaufen → zurückstellen. Gibt true zurück, solange die Frage offen ist.
+    pub(super) fn mode_confirm_tick(&mut self) -> bool {
+        let Some((_, deadline)) = &self.mode_confirm else { return false };
+        if now_unix() as u64 >= *deadline {
+            self.mode_confirm = None;
+            self.actions.push(Action::ModeRevert);
+            return false;
+        }
+        let r = self.confirm_geo().0;
+        self.add_damage(r.inset(-self.px(30.0)));
+        true
+    }
+
+    /// Klick oder Taste während der Rückfrage. true = verbraucht.
+    pub(super) fn mode_confirm_input(&mut self, click: Option<(f32, f32)>, key: Option<Key>) -> bool {
+        if self.mode_confirm.is_none() {
+            return false;
+        }
+        let (_, revert, keep) = self.confirm_geo();
+        let choice = match (click, key) {
+            (Some((x, y)), _) if keep.contains(x as i32, y as i32) => Some(true),
+            (Some((x, y)), _) if revert.contains(x as i32, y as i32) => Some(false),
+            (_, Some(Key::Enter)) => Some(true),
+            (_, Some(Key::Escape)) => Some(false),
+            _ => None,
+        };
+        if let Some(keep_it) = choice {
+            self.mode_confirm = None;
+            self.actions.push(if keep_it { Action::ModeKeep } else { Action::ModeRevert });
+            self.damage_all();
+        }
+        true
+    }
+
+    pub(super) fn draw_mode_confirm(&mut self, cv: &mut Canvas) {
+        let Some((mode, deadline)) = self.mode_confirm.clone() else { return };
+        let (r, revert, keep) = self.confirm_geo();
+        if !r.inset(-self.px(30.0)).overlaps(&cv.clip()) {
+            return;
+        }
+        let s = self.s;
+        cv.shadow(r, 18.0 * s, 30.0 * s, 10.0 * s, self.pal.shadow);
+        glass::panel(cv, r, 18.0 * s, &self.pal, true);
+        let left = (deadline as i64 - now_unix()).max(0);
+        let Some(f) = self.fonts.ui() else { return };
+        let b = self.fonts.bold().unwrap_or(f);
+        let x = (r.x + self.px(20.0)) as f32;
+        let y = (r.y + self.px(36.0)) as f32;
+        b.draw(cv, x, y, "Bildschirmeinstellung behalten?", 16.0 * s, self.pal.text);
+        let (mw, rest) = (mode.replace('@', " · ") + " Hz", format!("Sonst wird sie in {left} s zurückgestellt."));
+        f.draw(cv, x, y + self.px(26.0) as f32, &mw, 13.0 * s, self.pal.text_dim);
+        f.draw(cv, x, y + self.px(46.0) as f32, &rest, 13.0 * s, self.pal.text_dim);
+        for (rect, label, primary) in [(revert, "Zurückstellen", false), (keep, "Behalten", true)] {
+            let bg = if primary { self.pal.accent } else { self.pal.hover };
+            cv.fill_rrect(rect, 10.0 * s, &Paint::Solid(bg), true);
+            let size = 14.0 * s;
+            let tw = f.measure(label, size);
+            let base = rect.y as f32 + rect.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+            f.draw(cv, rect.x as f32 + (rect.w as f32 - tw) / 2.0, base, label, size, if primary { Color::WHITE } else { self.pal.text });
+        }
+    }
+}

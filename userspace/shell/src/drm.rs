@@ -218,6 +218,14 @@ pub struct Drm {
     /// Eigenschaft "DPMS" des Anschlusses (Bildschirm ein/aus)
     dpms: Option<u32>,
     pub screen_on: bool,
+    /// Alle Modi des Bildschirms („BxH@Hz“), der bevorzugte und der aktive
+    pub modes: Vec<String>,
+    pub preferred: String,
+    pub current: String,
+}
+
+fn mode_name(m: &ModeInfo) -> String {
+    format!("{}x{}@{}", m.hdisplay, m.vdisplay, m.vrefresh)
 }
 
 fn ioc<T>(fd: i32, req: usize, arg: &mut T) -> Result<usize, Errno> {
@@ -226,7 +234,8 @@ fn ioc<T>(fd: i32, req: usize, arg: &mut T) -> Result<usize, Errno> {
 
 impl Drm {
     /// Erste Grafikkarte mit angeschlossenem Bildschirm öffnen.
-    pub fn open() -> Result<Drm, String> {
+    /// `wanted`: Modus aus den Einstellungen („1920x1080@144“) oder leer/„auto“.
+    pub fn open(wanted: &str) -> Result<Drm, String> {
         let mut cards: Vec<String> = std::fs::read_dir("/dev/dri")
             .map_err(|e| format!("/dev/dri: {e}"))?
             .flatten()
@@ -236,7 +245,7 @@ impl Drm {
         cards.sort();
         let mut last = String::from("keine Grafikkarte gefunden");
         for c in cards {
-            match Drm::open_card(&c) {
+            match Drm::open_card(&c, wanted) {
                 Ok(d) => return Ok(d),
                 Err(e) => last = format!("{c}: {e}"),
             }
@@ -244,7 +253,7 @@ impl Drm {
         Err(last)
     }
 
-    fn open_card(path: &str) -> Result<Drm, String> {
+    fn open_card(path: &str, wanted: &str) -> Result<Drm, String> {
         let fd = lsys::open(path, lsys::O_RDWR | lsys::O_CLOEXEC, 0).map_err(|e| e.to_string())?;
         let _ = unsafe { ioctl(fd, SET_MASTER, 0) };
 
@@ -262,7 +271,29 @@ impl Drm {
         ioc(fd, GET_RESOURCES, &mut res).map_err(|e| format!("Ressourcen: {e}"))?;
 
         for &conn_id in &conns {
-            let Some((mode, enc_id, conn_encs)) = Drm::probe_connector(fd, conn_id) else { continue };
+            let Some((all, enc_id, conn_encs)) = Drm::probe_connector(fd, conn_id) else { continue };
+            // Bevorzugter Modus, sonst der größte mit höchster Bildrate.
+            let Some(pref) = all
+                .iter()
+                .find(|m| m.ty & MODE_TYPE_PREFERRED != 0)
+                .or_else(|| all.iter().max_by_key(|m| (m.hdisplay as u32 * m.vdisplay as u32, m.vrefresh)))
+                .copied()
+            else {
+                continue;
+            };
+            let mut names: Vec<(u32, u32, String)> = all.iter().map(|m| (m.hdisplay as u32 * m.vdisplay as u32, m.vrefresh, mode_name(m))).collect();
+            names.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+            let mut modes: Vec<String> = Vec::new();
+            for (_, _, n) in names {
+                if !modes.contains(&n) {
+                    modes.push(n);
+                }
+            }
+            let mut tries = Vec::new();
+            if let Some(m) = all.iter().find(|m| mode_name(m) == wanted.trim()) {
+                tries.push(*m);
+            }
+            tries.push(pref);
             // Passenden CRTC finden: zuerst den des aktuellen Encoders, sonst einen möglichen.
             let mut crtc_id = 0;
             let try_enc = |eid: u32| -> Option<u32> {
@@ -288,25 +319,38 @@ impl Drm {
                 continue;
             }
 
-            let (w, h) = (mode.hdisplay as i32, mode.vdisplay as i32);
-            let mut bufs = Vec::new();
-            for _ in 0..2 {
-                bufs.push(Drm::create_buffer(fd, w, h)?);
+            // Gewünschten Modus versuchen; lehnt die Karte ihn ab, den bevorzugten.
+            let mut chosen = None;
+            let mut err = String::new();
+            for mode in tries {
+                let (w, h) = (mode.hdisplay as i32, mode.vdisplay as i32);
+                let mut bufs = Vec::new();
+                for _ in 0..2 {
+                    bufs.push(Drm::create_buffer(fd, w, h)?);
+                }
+                // Ersten Puffer schwarz anzeigen.
+                let mut conn = conn_id;
+                let mut c = Crtc {
+                    set_conns_ptr: &mut conn as *mut u32 as u64,
+                    count_conns: 1,
+                    crtc_id,
+                    fb_id: bufs[0].fb,
+                    x: 0,
+                    y: 0,
+                    gamma_size: 0,
+                    mode_valid: 1,
+                    mode,
+                };
+                match ioc(fd, SET_CRTC, &mut c) {
+                    Ok(_) => {
+                        chosen = Some((mode, bufs));
+                        break;
+                    }
+                    Err(e) => err = format!("Modus {}: {e}", mode_name(&mode)),
+                }
             }
-            // Ersten Puffer schwarz anzeigen.
-            let mut conn = conn_id;
-            let mut c = Crtc {
-                set_conns_ptr: &mut conn as *mut u32 as u64,
-                count_conns: 1,
-                crtc_id,
-                fb_id: bufs[0].fb,
-                x: 0,
-                y: 0,
-                gamma_size: 0,
-                mode_valid: 1,
-                mode,
-            };
-            ioc(fd, SET_CRTC, &mut c).map_err(|e| format!("Modus setzen: {e}"))?;
+            let Some((mode, bufs)) = chosen else { return Err(err) };
+            let (w, h) = (mode.hdisplay as i32, mode.vdisplay as i32);
             let mut d = Drm {
                 fd,
                 width: w,
@@ -321,6 +365,9 @@ impl Drm {
                 conn: conn_id,
                 dpms: Drm::find_property(fd, conn_id, b"DPMS"),
                 screen_on: true,
+                modes,
+                preferred: mode_name(&pref),
+                current: mode_name(&mode),
             };
             d.init_cursor();
             return Ok(d);
@@ -367,7 +414,7 @@ impl Drm {
         self.flip_pending = false;
     }
 
-    fn probe_connector(fd: i32, id: u32) -> Option<(ModeInfo, u32, Vec<u32>)> {
+    fn probe_connector(fd: i32, id: u32) -> Option<(Vec<ModeInfo>, u32, Vec<u32>)> {
         let mut c: GetConnector = lsys::zeroed_pod();
         c.connector_id = id;
         ioc(fd, GET_CONNECTOR, &mut c).ok()?;
@@ -384,13 +431,10 @@ impl Drm {
         c.prop_values_ptr = vals.as_mut_ptr() as u64;
         ioc(fd, GET_CONNECTOR, &mut c).ok()?;
         modes.truncate(c.count_modes as usize);
-        // Bevorzugter Modus, sonst der größte mit höchster Bildrate.
-        let mode = modes
-            .iter()
-            .find(|m| m.ty & MODE_TYPE_PREFERRED != 0)
-            .or_else(|| modes.iter().max_by_key(|m| (m.hdisplay as u32 * m.vdisplay as u32, m.vrefresh)))
-            .copied()?;
-        Some((mode, c.encoder_id, encs))
+        if modes.is_empty() {
+            return None;
+        }
+        Some((modes, c.encoder_id, encs))
     }
 
     fn create_buffer(fd: i32, w: i32, h: i32) -> Result<Buffer, String> {
@@ -408,7 +452,7 @@ impl Drm {
 
     fn init_cursor(&mut self) {
         let Ok(b) = Drm::create_dumb_only(self.fd, 64, 64) else { return };
-        let img = cursor_image();
+        let img = cursor_image(1.0);
         unsafe {
             for (i, p) in img.iter().enumerate() {
                 *b.1.add(i) = *p;
@@ -417,6 +461,22 @@ impl Drm {
         let mut c = Cursor2 { flags: CURSOR_BO, crtc_id: self.crtc, width: 64, height: 64, handle: b.0, hot_x: 1, hot_y: 1, ..Default::default() };
         if ioc(self.fd, CURSOR2, &mut c).is_ok() {
             self.cursor = Some((b.0, b.1, 1, 1));
+        }
+    }
+
+    /// Bild des Hardware-Zeigers austauschen
+    pub fn set_cursor(&mut self, img: &[u32]) {
+        if let Some((_, map, _, _)) = self.cursor {
+            unsafe {
+                for (i, p) in img.iter().take(64 * 64).enumerate() {
+                    *map.add(i) = *p;
+                }
+            }
+            // Gleicher Puffer: neu setzen, damit der Treiber das Bild übernimmt
+            if let Some((h, ..)) = self.cursor {
+                let mut c = Cursor2 { flags: CURSOR_BO, crtc_id: self.crtc, width: 64, height: 64, handle: h, hot_x: 1, hot_y: 1, ..Default::default() };
+                let _ = ioc(self.fd, CURSOR2, &mut c);
+            }
         }
     }
 
@@ -544,11 +604,12 @@ fn copy_region(img: &Image, b: &Buffer, r: Rect) {
 }
 
 /// Mauszeiger: klassischer Pfeil, weiß mit dunklem Rand, kantengeglättet.
-pub fn cursor_image() -> Vec<u32> {
+/// Mauszeiger (64×64), `size` 1,0 = normal, bis 2,0 = doppelt so groß
+pub fn cursor_image(size: f32) -> Vec<u32> {
     use lucent_ui::path::Path;
     let arrow = "M1.5 1.5L1.5 17.5L5.6 13.6L8.4 20L11 18.9L8.3 12.6L14 12.6Z";
     let p = Path::parse(arrow);
-    let scale = 1.15;
+    let scale = 1.15 * size.clamp(0.75, 2.2);
     let outline = p.stroke_mask(64, 64, scale, 0.0, 0.0, 2.2);
     let fill = p.fill_mask(64, 64, scale, 0.0, 0.0);
     let mut out = vec![0u32; 64 * 64];

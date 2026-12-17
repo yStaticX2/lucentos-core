@@ -333,6 +333,8 @@ pub struct Server {
     depressed: u32,
     locked: u32,
     layout: Layout,
+    /// Tastenwiederholung: (Rate pro Sekunde, Verzögerung in ms)
+    repeat: (i32, i32),
     /// Zwischenablage: (Client, Quelle)
     selection: Option<(u32, u32)>,
     start: std::time::Instant,
@@ -365,6 +367,7 @@ impl Server {
             depressed: 0,
             locked: 0,
             layout: Layout::De,
+            repeat: (30, 300),
             selection: None,
             start: std::time::Instant::now(),
             out_w: w,
@@ -409,6 +412,23 @@ impl Server {
                     t.size = (lw.max(1), lh.max(1));
                 }
                 self.send_configure(w);
+            }
+        }
+        self.flush_all();
+    }
+
+    /// Tastenwiederholung allen Apps neu mitteilen
+    pub fn set_repeat(&mut self, rate: i32, delay: i32) {
+        let r = (rate.clamp(1, 100), delay.clamp(100, 2000));
+        if r == self.repeat {
+            return;
+        }
+        self.repeat = r;
+        for c in &mut self.clients {
+            for (k, v) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+                if v >= 4 {
+                    c.conn.send(k, 5, Args::new().i(r.0).i(r.1));
+                }
             }
         }
         self.flush_all();
@@ -714,7 +734,7 @@ impl Server {
                     c.conn.send_fds(id, 0, Args::new().u(1).u(size), &[fd]);
                 }
                 if ver >= 4 {
-                    c.conn.send(id, 5, Args::new().i(30).i(300));
+                    c.conn.send(id, 5, Args::new().i(self.repeat.0).i(self.repeat.1));
                 }
                 // Hat dieser Client gerade den Fokus? Dann sofort melden.
                 if let Some((tc, ts)) = self.kb_target {

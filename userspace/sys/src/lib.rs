@@ -7,7 +7,32 @@
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use core::arch::asm;
+#[cfg(unix)]
 pub mod mixer;
+/// Ohne Linux (Browser-Vorschau): keine Soundkarte
+#[cfg(not(unix))]
+pub mod mixer {
+    pub struct Mixer {
+        pub card: String,
+    }
+    impl Mixer {
+        pub fn open() -> Option<Mixer> {
+            None
+        }
+        pub fn volume(&self) -> u8 {
+            0
+        }
+        pub fn set_volume(&self, _: u8) -> bool {
+            false
+        }
+        pub fn muted(&self) -> bool {
+            false
+        }
+        pub fn set_muted(&self, _: bool) -> bool {
+            false
+        }
+    }
+}
 
 use core::mem::{size_of, zeroed};
 

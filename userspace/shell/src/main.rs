@@ -115,8 +115,9 @@ fn run() -> Result<(), String> {
     // Grafikkarte: kurz warten, falls der Treiber noch lädt.
     let mut drm = None;
     let mut last_err = String::new();
+    let wanted = lucent_ui::settings::Settings::load().get("display.mode").to_string();
     for _ in 0..50 {
-        match drm::Drm::open() {
+        match drm::Drm::open(&wanted) {
             Ok(d) => {
                 drm = Some(d);
                 break;
@@ -127,14 +128,23 @@ fn run() -> Result<(), String> {
     }
     let mut drm = drm.ok_or(last_err)?;
     eprintln!("lucent-shell: {}x{} @ {} Hz", drm.width, drm.height, drm.refresh);
+    write_display_info(&drm);
 
     let mut desk = Desktop::new(drm.width, drm.height, desktop::FONT_DIR);
+    // Neuer Bildschirmmodus: 15 Sekunden zum Bestätigen, sonst zurück
+    if desk.settings.get("display.confirm") == "1" {
+        desk.ask_mode_confirm(&drm.current, now_ms());
+    }
+    let mut quit = false;
+    let mut cursor_scale = desk.settings.num("cursor.size", 1.0);
+    if (cursor_scale - 1.0).abs() > 0.01 {
+        drm.set_cursor(&drm::cursor_image(cursor_scale));
+    }
     if !drm.has_hw_cursor() {
-        desk.use_software_cursor(drm::cursor_image());
+        desk.use_software_cursor(drm::cursor_image(cursor_scale));
     }
     let mut input = input::Input::new();
-    input.natural_scroll = desk.settings.bool("input.natural_scroll");
-    input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
+    apply_input_prefs(&desk, &mut input);
 
     // Einstellungen beobachten
     let settings_path = lucent_ui::settings::Settings::path();
@@ -151,6 +161,7 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    server.set_repeat(desk.settings.num("input.repeat_rate", 30.0) as i32, desk.settings.num("input.repeat_delay", 300.0) as i32);
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
     server.set_scale(s, &mut desk);
@@ -218,11 +229,26 @@ fn run() -> Result<(), String> {
             }
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
+                // Anderer Bildschirmmodus gewählt: Desktop mit dem neuen Modus neu starten
+                let m = desk.settings.get("display.mode").trim().to_string();
+                let target = if m.is_empty() || m == "auto" { drm.preferred.clone() } else { m };
+                if target != drm.current && drm.modes.contains(&target) {
+                    eprintln!("lucent-shell: Bildschirmmodus {} → {target}, Neustart", drm.current);
+                    return Ok(());
+                }
                 server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
                 let s = desk.s;
                 server.set_scale(s, &mut desk);
-                input.natural_scroll = desk.settings.bool("input.natural_scroll");
-                input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
+                apply_input_prefs(&desk, &mut input);
+                server.set_repeat(desk.settings.num("input.repeat_rate", 30.0) as i32, desk.settings.num("input.repeat_delay", 300.0) as i32);
+                let cs = desk.settings.num("cursor.size", 1.0);
+                if (cs - cursor_scale).abs() > 0.01 {
+                    cursor_scale = cs;
+                    drm.set_cursor(&drm::cursor_image(cs));
+                    if !drm.has_hw_cursor() {
+                        desk.use_software_cursor(drm::cursor_image(cs));
+                    }
+                }
             }
         }
         if fds[3].readable() {
@@ -267,7 +293,15 @@ fn run() -> Result<(), String> {
                     desk.pointer_motion(nx * desk.w as f32, ny * desk.h as f32);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
                 }
-                input::Event::Button(code, pressed) => desk.button(code, pressed, now),
+                input::Event::Button(code, pressed) => {
+                    // Linkshänder: linke und rechte Taste tauschen
+                    let code = match (code, desk.settings.bool("input.left_handed")) {
+                        (0x110, true) => 0x111,
+                        (0x111, true) => 0x110,
+                        (c, _) => c,
+                    };
+                    desk.button(code, pressed, now)
+                }
                 input::Event::Scroll(dx, dy) => desk.scroll(dx, dy),
                 input::Event::Key(code, pressed) => {
                     // Notausgang: Strg+Alt+Rücktaste beendet die Shell (init startet sie neu).
@@ -292,8 +326,23 @@ fn run() -> Result<(), String> {
                 lock::clear(&mut pw);
                 desk.unlock_result(&answer, now_ms());
             }
+            Action::ModeKeep => {
+                desk.settings.set("display.confirm", "0");
+                let _ = desk.settings.save();
+            }
+            Action::ModeRevert => {
+                let prev = desk.settings.get("display.mode_prev").to_string();
+                desk.settings.set("display.mode", if prev.is_empty() { "auto" } else { &prev });
+                desk.settings.set("display.confirm", "0");
+                let _ = desk.settings.save();
+                quit = true;
+            }
             _ => {}
         });
+        if quit {
+            // lucent-init startet den Desktop mit dem vorherigen Modus neu
+            return Ok(());
+        }
         // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren
         if desk.idle_tick(now_ms()) {
             if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
@@ -363,7 +412,7 @@ fn headless(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let now_ms = || start.elapsed().as_millis() as u64;
     let mut desk = Desktop::new(w, h, &fonts);
-    desk.use_software_cursor(drm::cursor_image());
+    desk.use_software_cursor(drm::cursor_image(1.0));
     let mut server = wl::Server::new(w, h, 60)?;
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
@@ -483,6 +532,26 @@ fn net_command(cmd: &str) {
         let _ = lsys::sendto_unix(fd, cmd.as_bytes(), "/run/lucent/net.sock");
         lsys::close(fd);
     }
+}
+
+/// Modi des Bildschirms für die Einstellungen ($XDG_RUNTIME_DIR/lucent-display)
+fn write_display_info(drm: &drm::Drm) {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let mut t = format!("current={}\npreferred={}\n", drm.current, drm.preferred);
+    for m in &drm.modes {
+        t.push_str(&format!("mode={m}\n"));
+    }
+    let tmp = format!("{dir}/lucent-display.tmp");
+    if std::fs::write(&tmp, t).is_ok() {
+        let _ = std::fs::rename(&tmp, format!("{dir}/lucent-display"));
+    }
+}
+
+fn apply_input_prefs(desk: &Desktop, input: &mut input::Input) {
+    input.natural_scroll = desk.settings.bool("input.natural_scroll");
+    input.speed = 1.0 + desk.settings.num("input.pointer_speed", 0.0).clamp(-0.9, 2.0);
+    let accel = desk.settings.get("input.accel") != "false";
+    input::set_prefs(accel, desk.settings.num("input.scroll_speed", 1.0));
 }
 
 fn init_command(cmd: &str) {

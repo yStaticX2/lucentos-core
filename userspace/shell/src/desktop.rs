@@ -39,6 +39,9 @@ pub enum Action {
     ModKey(u16, bool),
     /// Befehl an lucent-net (scan, connect, disconnect)
     NetCommand(String),
+    /// Neuen Bildschirmmodus behalten / zurückstellen
+    ModeKeep,
+    ModeRevert,
     /// Zeiger über einem Fenster (Fenster, x, y relativ zum Inhalt)
     PointerToClient(u32, f32, f32),
     ButtonToClient(u32, u16, bool),
@@ -176,6 +179,8 @@ pub struct Desktop {
     vol: (u8, bool),
     vol_drag: bool,
     vol_card: Option<String>,
+    /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
+    mode_confirm: Option<(String, u64)>,
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
@@ -249,6 +254,7 @@ impl Desktop {
             vol: (0, false),
             vol_drag: false,
             vol_card: None,
+            mode_confirm: None,
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
@@ -338,6 +344,9 @@ impl Desktop {
             }
             let b = self.bar_rect();
             self.add_damage(b.inset(-self.px(30.0)));
+        }
+        if self.mode_confirm_tick() {
+            return 1;
         }
         // Offenes WLAN-Menü: Suchergebnisse und Verbindungsstand laufend zeigen
         if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Wifi, .. }) {
@@ -1241,6 +1250,7 @@ impl Desktop {
             self.windows.retain(|w| !(w.closing && !w.open.running(now)));
             self.draw_bar(cv);
             self.draw_overlay(cv, now);
+            self.draw_mode_confirm(cv);
         }
         if !covered {
             let geo = self.notes_geo();
@@ -1428,6 +1438,13 @@ impl Desktop {
 
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
         if self.lock.is_some() {
+            return;
+        }
+        if self.mode_confirm.is_some() {
+            if pressed {
+                let p = self.pointer;
+                self.mode_confirm_input(Some(p), None);
+            }
             return;
         }
         // Klick auf eine Mitteilung schließt sie
@@ -1648,6 +1665,12 @@ impl Desktop {
         }
         self.super_alone = false;
         let key = keymap::translate(self.layout, code, &self.mods);
+        if self.mode_confirm.is_some() {
+            if pressed {
+                self.mode_confirm_input(None, Some(key));
+            }
+            return true;
+        }
 
         // Systemweite Kürzel
         if pressed && self.mods.logo {
