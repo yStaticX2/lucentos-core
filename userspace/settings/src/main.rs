@@ -86,6 +86,39 @@ fn row2(label: impl Into<String>, sub: impl Into<String>, ctl: Ctl) -> Row {
 const BOX_ROOT_DONE: &str = "/data/arch/.lucent-box";
 const BOX_APPS: &str = "/data/box/apps";
 
+fn install_bin() -> String {
+    std::env::var("LUCENT_INSTALL").unwrap_or_else(|_| "/bin/lucent-install".into())
+}
+
+/// Datenträger laut `lucent-install liste`: Name, Bytes, Modell, Wechseldatenträger, belegt
+struct DiskInfo {
+    name: String,
+    bytes: u64,
+    model: String,
+    removable: bool,
+    busy: bool,
+}
+
+fn list_disks() -> Vec<DiskInfo> {
+    let Ok(o) = Command::new(install_bin()).arg("liste").stdin(Stdio::null()).stderr(Stdio::null()).output() else { return Vec::new() };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            (p.len() >= 5).then(|| DiskInfo { name: p[0].into(), bytes: p[1].parse().unwrap_or(0), model: p[2].into(), removable: p[3] == "1", busy: p[4] == "system" })
+        })
+        .collect()
+}
+
+fn gb(bytes: u64) -> String {
+    let g = bytes as f64 / 1e9;
+    if g >= 1000.0 {
+        format!("{:.1} TB", g / 1000.0)
+    } else {
+        format!("{g:.0} GB")
+    }
+}
+
 fn box_bin() -> String {
     std::env::var("LUCENT_BOX").unwrap_or_else(|_| "/bin/lucent-box".into())
 }
@@ -107,6 +140,10 @@ enum Action {
     WifiCancel,
     WifiDisconnect,
     WifiForget(String),
+    /// Installer: Platte gewählt, abgebrochen, wirklich installieren
+    DiskPick(String),
+    DiskCancel,
+    DiskInstall(String),
     Setup,
     Search,
     Install(String),
@@ -408,7 +445,9 @@ struct App {
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
-    fields: [String; 6],
+    fields: [String; 7],
+    disks: Vec<DiskInfo>,
+    install_target: Option<String>,
     /// Netz, für das gerade das Passwort eingegeben wird
     wifi_target: Option<String>,
     actions: Vec<Action>,
@@ -445,6 +484,8 @@ impl App {
             fields: Default::default(),
             actions: Vec::new(),
             wifi_target: None,
+            disks: Vec::new(),
+            install_target: None,
             job: None,
             results: Vec::new(),
             installed: Vec::new(),
@@ -516,6 +557,11 @@ impl App {
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Network => self.network_groups(),
+            Page::About => {
+                let mut g = page(Page::About, self.has_pw);
+                g.extend(self.install_groups());
+                g
+            }
             p => page(p, self.has_pw),
         };
         for g in groups {
@@ -709,6 +755,9 @@ impl App {
                     if p == Page::Network {
                         net_command("scan");
                     }
+                    if p == Page::About && self.job.is_none() {
+                        self.disks = list_disks();
+                    }
                     if p == Page::Apps {
                         self.refresh_account();
                         self.installed = installed_apps();
@@ -736,6 +785,21 @@ impl App {
             Hit::Button => self.save_password(),
             Hit::Act(i) => match self.actions.get(i).cloned() {
                 Some(a @ (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
+                Some(Action::DiskPick(d)) => {
+                    self.install_target = Some(d);
+                    self.status = None;
+                    if self.has_pw == Some(true) {
+                        wipe(&mut self.fields[6]);
+                        self.focus_field = Some(6);
+                    }
+                    self.dirty = true;
+                }
+                Some(Action::DiskCancel) => {
+                    self.install_target = None;
+                    wipe(&mut self.fields[6]);
+                    self.focus_field = None;
+                    self.dirty = true;
+                }
                 Some(a) => self.start(a),
                 None => {}
             },
@@ -778,6 +842,7 @@ impl App {
         let Some(i) = self.focus_field else { return };
         let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
             (Page::Network, _) => vec![5],
+            (Page::About, true) => vec![6],
             (Page::Apps, true) => vec![3, 4],
             (Page::Apps, false) => vec![3],
             (_, true) => vec![0, 1, 2],
@@ -959,6 +1024,54 @@ impl App {
         self.dirty = true;
     }
 
+    /// „Über LucentOS“: auf eine Festplatte installieren
+    fn install_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let mut rows = Vec::new();
+        if let Some(j) = &self.job {
+            if matches!(j.action, Action::DiskInstall(_)) {
+                let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
+                rows.push(row2("Installation läuft", step, Text("bitte warten …".into())));
+                return vec![Group { title: "Installation", rows }];
+            }
+        }
+        if let Some((m, ok)) = self.status.clone() {
+            if !m.is_empty() {
+                rows.push(row(if ok { "Fertig" } else { "Fehler" }, Text(m)));
+            }
+        }
+        if let Some(t) = self.install_target.clone() {
+            let d = self.disks.iter().find(|d| d.name == t);
+            let what = d.map(|d| format!("{} {}", if d.model.is_empty() { "Datenträger" } else { &d.model }, gb(d.bytes))).unwrap_or_default();
+            rows.push(row2(format!("Alle Daten auf {what} werden gelöscht"), format!("/dev/{t} · Einstellungen, Passwort, WLAN, Dateien und Apps werden übernommen"), Text(String::new())));
+            if self.has_pw == Some(true) {
+                rows.push(row("Passwort", Field(6)));
+            }
+            let go = self.add_action(Action::DiskInstall(t));
+            let no = self.add_action(Action::DiskCancel);
+            rows.push(row("", Act("Löschen und installieren".into(), go)));
+            rows.push(row("", Act("Abbrechen".into(), no)));
+            return vec![Group { title: "Auf Festplatte installieren", rows }];
+        }
+        let disks: Vec<(String, String, String, bool)> = self
+            .disks
+            .iter()
+            .map(|d| {
+                let label = if d.model.is_empty() { format!("/dev/{}", d.name) } else { d.model.clone() };
+                let sub = format!("{} · /dev/{}{}", gb(d.bytes), d.name, if d.removable { " · Wechseldatenträger" } else { "" });
+                (label, sub, d.name.clone(), d.busy || d.bytes < 4_000_000_000)
+            })
+            .collect();
+        for (label, sub, name, blocked) in disks {
+            let ctl = if blocked { Text(if self.disks.iter().any(|d| d.name == name && d.busy) { "läuft gerade".into() } else { "zu klein".into() }) } else { Act("Installieren".into(), self.add_action(Action::DiskPick(name))) };
+            rows.push(row2(label, sub, ctl));
+        }
+        if rows.is_empty() {
+            rows.push(row("Keine Festplatte gefunden", Text(String::new())));
+        }
+        vec![Group { title: "Auf Festplatte installieren", rows }]
+    }
+
     fn add_action(&mut self, a: Action) -> usize {
         self.actions.push(a);
         self.actions.len() - 1
@@ -976,6 +1089,7 @@ impl App {
         if let Some(j) = &self.job {
             let what = match &j.action {
                 Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
+                Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) => String::new(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
@@ -1021,9 +1135,23 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let mut c = Command::new(box_bin());
+        let mut c = Command::new(if matches!(a, Action::DiskInstall(_)) { install_bin() } else { box_bin() });
         let mut needs_pw = false;
+        let mut pw_field = 4;
         match &a {
+            Action::DiskInstall(d) => {
+                c.args(["auf", d, "--ja"]);
+                needs_pw = self.has_pw == Some(true);
+                pw_field = 6;
+                if needs_pw && self.fields[6].is_empty() {
+                    self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
+                    self.focus_field = Some(6);
+                    self.dirty = true;
+                    return;
+                }
+                self.install_target = None;
+            }
+            Action::DiskPick(_) | Action::DiskCancel => return,
             Action::Setup => {
                 c.arg("einrichten");
             }
@@ -1057,12 +1185,13 @@ impl App {
         };
         if needs_pw {
             if let Some(mut si) = child.stdin.take() {
-                let mut line = self.fields[4].clone();
+                let mut line = self.fields[pw_field].clone();
                 line.push('\n');
                 let _ = si.write_all(line.as_bytes());
                 wipe(&mut line);
             }
         }
+        wipe(&mut self.fields[6]);
         let mut fds = [-1, -1];
         if let Some(o) = child.stdout.take() {
             fds[0] = o.into_raw_fd();
@@ -1127,7 +1256,11 @@ impl App {
         }
         let mut j = self.job.take().unwrap();
         let ok = j.child.wait().map(|s| s.success()).unwrap_or(false);
-        let err = if j.last.is_empty() { "fehlgeschlagen".to_string() } else { j.last.trim_start_matches("lucent-box: ").to_string() };
+        let err = if j.last.is_empty() {
+            "fehlgeschlagen".to_string()
+        } else {
+            j.last.trim_start_matches("lucent-box: ").trim_start_matches("lucent-install: ").trim_start_matches("fehler=").to_string()
+        };
         self.status = Some(match (&j.action, ok) {
             (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_), _) => (String::new(), ok),
             (Action::Search, true) => {
@@ -1147,6 +1280,11 @@ impl App {
                 (format!("{p} wurde entfernt"), true)
             }
             (Action::Setup, true) => ("Eingerichtet – jetzt kannst du Apps suchen".into(), true),
+            (Action::DiskInstall(_), true) => {
+                self.disks = list_disks();
+                ("Installiert. Ausschalten, den USB-Stick abziehen und neu starten.".into(), true)
+            }
+            (Action::DiskPick(_) | Action::DiskCancel, _) => (String::new(), ok),
             (_, false) => (err, false),
         });
         if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
@@ -1209,6 +1347,9 @@ fn main() {
         };
         let mut app = App::new(args.get(4).map(|s| s.as_str()).unwrap_or("/usr/share/fonts/lucent"));
         app.page = page;
+        if page == Page::About {
+            app.disks = list_disks();
+        }
         app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         let (pw, ph) = ((W as f32 * app.k).round() as i32, (H as f32 * app.k).round() as i32);
         let mut img = Image::new(pw, ph);

@@ -44,6 +44,16 @@ for b in lucent-term lucent-settings lsh lucent-net lucent-fetch; do
 done
 # lucent-box hängt den Arch-Container ein (setuid root, gibt die Rechte danach ab)
 install -m 4755 "$BIN/lucent-box" "$RFS/bin/lucent-box"
+# lucent-install schreibt auf ganze Datenträger (setuid root, prüft das Systempasswort)
+install -m 4755 "$BIN/lucent-install" "$RFS/bin/lucent-install"
+# Vorlage der Datenpartition für den Installer: leeres ext4 (64 MiB), wächst beim Einrichten
+mkdir -p "$RFS/usr/share/lucent"
+rm -f "$WORK/vorlage.ext4"
+truncate -s 64M "$WORK/vorlage.ext4"
+# meta_bg statt reservierter Gruppendeskriptoren: wächst online auf jede Plattengröße
+mkfs.ext4 -q -F -L lucent-data -b 4096 -T default -m 1 -O ^resize_inode,meta_bg "$WORK/vorlage.ext4"
+zstd -q -19 -f "$WORK/vorlage.ext4" -o "$RFS/usr/share/lucent/data.ext4.zst"
+ls -l "$RFS/usr/share/lucent/data.ext4.zst"
 # Wurzelzertifikate für HTTPS (Mozilla-Liste, wie sie Debian/Ubuntu ausliefert)
 mkdir -p "$RFS/etc/ssl"
 cp /etc/ssl/certs/ca-certificates.crt "$RFS/etc/ssl/certs.pem"

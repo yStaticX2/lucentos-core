@@ -44,13 +44,19 @@
 - App-Verwaltung in den Einstellungen (Seite „Apps“): Arch-Container einrichten, offizielle
   Pakete suchen, installieren und entfernen mit dem Systempasswort (`lucent-box suche`,
   `installieren`, `entfernen`); AUR bewusst nur im Terminal (`lucent-box yay`)
+- WLAN: eigener WPA2-Personal-Client in `lucent-net` (nl80211, Vier-Wege-Handshake,
+  SHA-1/PBKDF2/PRF, AES Key Wrap), offene Netze, gespeicherte Netze (nur root lesbar) mit
+  automatischem Verbinden, Seite „Netzwerk“ in den Einstellungen, Klick aufs Symbol in der
+  Leiste öffnet sie. Treiber + Firmware: Intel AX200/AX210/BE200, MediaTek MT7921/7922/7925,
+  Realtek RTL8852BE/CE/8922AE. In CI gegen hostapd geprüft (mac80211_hwsim, eigener
+  Netzwerk-Namensraum): Suche, falsches Passwort, Verbinden, DHCP, Ping, Neustart, offenes Netz
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
 1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
    Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
-2. WLAN (Kernel-Treiber + eigener WPA-Client)
+2. WLAN-Ausbau: WPA3 (SAE), Netze mit PMF-Pflicht, versteckte Netze; Test auf echter Hardware
 3. Installer auf die Festplatte, Updates
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
    - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,

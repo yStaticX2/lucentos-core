@@ -75,6 +75,10 @@ jobs:
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
+          # Beispiel-Datenträger für die Installer-Ansicht
+          printf '#!/bin/sh\nprintf "nvme0n1\\t2000398934016\\tSamsung SSD 990 PRO 2TB\\t0\\tfrei\\nsda\\t31914983424\\tSanDisk Ultra\\t1\\tsystem\\n"\n' > $RUNNER_TEMP/install-liste
+          chmod +x $RUNNER_TEMP/install-liste
+          export LUCENT_INSTALL=$RUNNER_TEMP/install-liste
           for p in look windows input network apps account about; do
             HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
           done
@@ -82,6 +86,11 @@ jobs:
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test
+
+      - name: Installer testen (QEMU, zweite Platte)
+        if: always()
+        timeout-minutes: 20
+        run: bash image/install-test.sh out/lucentos-core.img out/install
 
       # Speicher für CI-Dateien ist pro Konto begrenzt: kurze Aufbewahrung, keine
       # doppelten Dateien (der Kernel steckt schon im Image), Fehler brechen nichts ab.
@@ -111,6 +120,8 @@ jobs:
             out/test
             out/wayland
             out/box
+            out/install/*.png
+            out/install/*.log
 
       # Bildschirmfotos zusätzlich in den Zweig „bildschirmfotos“ (nur der letzte Stand,
       # unabhängig vom Artefakt-Speicher). Nur bei Läufen auf main.
@@ -119,7 +130,7 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/fotos"
-          for d in preview test wayland box; do
+          for d in preview test wayland box install; do
             [ -d out/$d ] && mkdir -p "$RUNNER_TEMP/fotos/$d" && find out/$d -maxdepth 1 \( -name '*.png' -o -name '*.log' \) -exec cp {} "$RUNNER_TEMP/fotos/$d/" \;
           done
           cd "$RUNNER_TEMP/fotos"

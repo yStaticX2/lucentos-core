@@ -25,10 +25,38 @@ fn read_trim(p: &str) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
+/// Gewünschte Datenpartition aus der Kernel-Befehlszeile (vom Installer im Starteintrag gesetzt)
+fn wanted_guid() -> Option<String> {
+    let cmd = std::fs::read_to_string("/proc/cmdline").ok()?;
+    cmd.split_whitespace().find_map(|a| a.strip_prefix("lucent.data=")).map(|g| g.to_ascii_lowercase())
+}
+
+/// GUID einer Partition (aus der GPT der Platte gelesen), als Text
+fn part_guid(disk: &str, number: u32) -> Option<String> {
+    let f = File::open(format!("/dev/{disk}")).ok()?;
+    let ss: u64 = read_trim(&format!("/sys/block/{disk}/queue/logical_block_size")).and_then(|s| s.parse().ok()).unwrap_or(512);
+    let mut hdr = vec![0u8; ss as usize];
+    f.read_exact_at(&mut hdr, ss).ok()?;
+    if &hdr[0..8] != b"EFI PART" {
+        return None;
+    }
+    let esize = u32_at(&hdr, 84) as u64;
+    let mut e = [0u8; 32];
+    f.read_exact_at(&mut e, u64_at(&hdr, 72) * ss + (number as u64 - 1) * esize).ok()?;
+    let g = &e[16..32];
+    Some(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    ))
+}
+
 /// Wartet bis zu `wait` auf die Partition (USB-Sticks melden sich erst nach einer Weile).
+/// Steht eine bestimmte Partition in der Befehlszeile, wird nur diese genommen.
 fn find(wait: Duration) -> Option<Part> {
+    let wanted = wanted_guid();
     let until = Instant::now() + wait;
     loop {
+        let mut found = Vec::new();
         if let Ok(rd) = std::fs::read_dir("/sys/class/block") {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -37,13 +65,31 @@ fn find(wait: Duration) -> Option<Part> {
                 if get("PARTNAME=").as_deref() != Some(PARTNAME) {
                     continue;
                 }
-                let number = get("PARTN=").and_then(|s| s.parse().ok())?;
-                let real = std::fs::canonicalize(e.path()).ok()?;
-                let disk = real.parent()?.file_name()?.to_string_lossy().into_owned();
-                return Some(Part { dev: name, disk, number });
+                let Some(number) = get("PARTN=").and_then(|s| s.parse().ok()) else { continue };
+                let Some(disk) = std::fs::canonicalize(e.path()).ok().and_then(|r| Some(r.parent()?.file_name()?.to_string_lossy().into_owned())) else { continue };
+                found.push(Part { dev: name, disk, number });
+            }
+        }
+        match &wanted {
+            Some(g) => {
+                if let Some(i) = found.iter().position(|p| part_guid(&p.disk, p.number).as_deref() == Some(g.as_str())) {
+                    log("Datenpartition laut Starteintrag gewählt");
+                    return Some(found.swap_remove(i));
+                }
+            }
+            None => {
+                if !found.is_empty() {
+                    found.sort_by(|a, b| a.dev.cmp(&b.dev));
+                    return Some(found.swap_remove(0));
+                }
             }
         }
         if Instant::now() >= until {
+            if wanted.is_some() && !found.is_empty() {
+                log("gewünschte Datenpartition fehlt – nehme die erste gefundene");
+                found.sort_by(|a, b| a.dev.cmp(&b.dev));
+                return Some(found.swap_remove(0));
+            }
             return None;
         }
         std::thread::sleep(Duration::from_millis(100));

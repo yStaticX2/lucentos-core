@@ -1,0 +1,10 @@
+[package]
+name = "lucent-install"
+version.workspace = true
+edition.workspace = true
+description = "Installiert LucentOS Core auf eine Festplatte (GPT, FAT32, UEFI-Starteintrag)"
+
+[dependencies]
+lucent-crypto = { path = "../crypto" }
+lucent-pack = { path = "../pack" }
+lsys = { path = "../sys" }
