@@ -50,6 +50,11 @@
   Leiste öffnet sie. Treiber + Firmware: Intel AX200/AX210/BE200, MediaTek MT7921/7922/7925,
   Realtek RTL8852BE/CE/8922AE. In CI gegen hostapd geprüft (mac80211_hwsim, eigener
   Netzwerk-Namensraum): Suche, falsches Passwort, Verbinden, DHCP, Ping, Neustart, offenes Netz
+- Installer `lucent-install` (Einstellungen → Über LucentOS): legt GPT, EFI-Partition (FAT32,
+  eigener Formatierer) und Datenpartition (ext4-Vorlage, wächst online) an, kopiert den Kernel,
+  übernimmt Einstellungen, Passwort, WLAN, Dateien und Apps und setzt einen eigenen
+  UEFI-Starteintrag (efivarfs) mit `lucent.data=<GUID>`; lucent-init nimmt dann genau diese
+  Datenpartition, auch wenn der USB-Stick noch steckt. In CI per QEMU geprüft
 - Kernel-Konfiguration, EFI-Image (ohne Bootloader), CI mit QEMU-Test und Bildschirmfotos
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
@@ -57,7 +62,7 @@
 1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
    Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
 2. WLAN-Ausbau: WPA3 (SAE), Netze mit PMF-Pflicht, versteckte Netze; Test auf echter Hardware
-3. Installer auf die Festplatte, Updates
+3. Updates (neuen Kernel auf die EFI-Partition, Rückfall auf die alte Fassung)
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
    - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,
      pacman-key einrichten, yay aus dem AUR bauen

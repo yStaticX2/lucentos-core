@@ -14,7 +14,7 @@ ZIEL="$DIR/ziel.img"
 cp "$IMG" "$LIVE"
 truncate -s 2G "$LIVE"
 rm -f "$ZIEL"
-truncate -s 8G "$ZIEL"
+truncate -s 6G "$ZIEL"
 
 CODE=""
 for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd; do [ -f "$c" ] && { CODE="$c"; break; }; done
@@ -75,15 +75,17 @@ grep -q "lucent-install: fertig" "$DIR/serial-1.log" || { cat "$DIR/serial-1.log
 grep -q "lucent-install: Starteintrag Boot" "$DIR/serial-1.log" || fail "kein UEFI-Starteintrag"
 
 echo "== Platte prüfen"
+df -h / | tail -1
+du -h --apparent-size "$ZIEL"; du -h "$ZIEL"
 sfdisk -d "$ZIEL"
 mdir -i "$ZIEL@@1M" ::/EFI/LucentOS
 mdir -i "$ZIEL@@1M" ::/EFI/BOOT
 START=$(sfdisk -d "$ZIEL" | awk -F'[=,]' '/ziel.img2/ {gsub(/ /,"",$2); print $2}')
-dd if="$ZIEL" of="$DIR/daten.ext4" bs=512 skip="$START" status=none
+dd if="$ZIEL" of="$DIR/daten.ext4" bs=1M iflag=skip_bytes skip=$(( START * 512 )) conv=sparse status=none
 e2fsck -fn "$DIR/daten.ext4" || fail "Dateisystem der Datenpartition fehlerhaft"
 dumpe2fs -h "$DIR/daten.ext4" 2>/dev/null | grep -E "Block count|Filesystem volume name"
 BLOCKS=$(dumpe2fs -h "$DIR/daten.ext4" 2>/dev/null | awk '/^Block count/ {print $3}')
-[ "$BLOCKS" -gt 1500000 ] || fail "Datenpartition nicht vergrößert ($BLOCKS Blöcke)"
+[ "$BLOCKS" -gt 1200000 ] || fail "Datenpartition nicht vergrößert ($BLOCKS Blöcke)"
 debugfs -R "ls -l /system" "$DIR/daten.ext4" 2>/dev/null | head
 rm -f "$DIR/daten.ext4"
 
