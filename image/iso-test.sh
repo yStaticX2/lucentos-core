@@ -59,6 +59,7 @@ echo "== 1. Von CD starten, auf die Platte installieren"
 start "$DIR/serial-1.log" -cdrom "$ISO" -drive "file=$ZIEL,format=raw,if=virtio"
 shot 1-cd-live
 grep -aq "lucent-shell: " "$DIR/serial-1.log" || fail "Desktop startet nicht von CD"
+mon "sendkey ret"; sleep 2  # Fenster „wurde aktualisiert“ schließen
 mon "sendkey meta_l"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
 # lucent-install liste; lucent-install auf vda --ja
 tippe l u c e n t slash i n s t a l l spc l i s t e ret
