@@ -110,6 +110,7 @@ impl Wifi {
         m.u16(nl::ATTR_REASON_CODE, 3);
         if w.nl.request(&m).is_ok() {
             log(&format!("{}: alte Verbindung getrennt", w.ifc.name));
+            w.wait_disconnect();
         }
         Ok(w)
     }
@@ -380,6 +381,12 @@ impl Wifi {
                     None => State::Connecting { bss, since },
                 };
             }
+            Err(e) if e.contains("in progress") || e.contains("busy") => {
+                // Kernel noch mit der vorigen Verbindung beschäftigt: gleich noch einmal
+                log(&format!("{}: Verbinden: {e} – neuer Versuch", self.ifc.name));
+                self.to_idle();
+                self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+            }
             Err(e) => {
                 log(&format!("{}: Verbinden: {e}", self.ifc.name));
                 self.error = Some(format!("Verbinden fehlgeschlagen ({e})"));
@@ -395,8 +402,39 @@ impl Wifi {
         let mut m = Msg::genl(self.nl.family, nl::CMD_DISCONNECT, nl::NLM_F_REQUEST);
         m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
         m.u16(nl::ATTR_REASON_CODE, 3);
-        let _ = self.nl.request(&m);
+        let ok = self.nl.request(&m).is_ok();
         self.to_idle();
+        if ok {
+            self.wait_disconnect();
+        }
+    }
+
+    /// Trennen geschieht im Kernel nebenläufig: auf die Bestätigung warten (höchstens 1,5 s),
+    /// sonst scheitert ein sofortiges neues Verbinden.
+    fn wait_disconnect(&mut self) {
+        let until = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+            if left <= 0 {
+                return;
+            }
+            let mut p = [lsys::PollFd::new(self.ev.fd)];
+            let _ = lsys::poll(&mut p, left);
+            for ev in self.ev.events() {
+                let a = ev.attrs();
+                if nl::get_u32(&a, nl::ATTR_IFINDEX) != Some(self.ifc.index as u32) {
+                    continue;
+                }
+                match ev.cmd {
+                    nl::CMD_DISCONNECT => return,
+                    nl::CMD_NEW_SCAN_RESULTS => {
+                        self.scanning = false;
+                        self.fetch_scan();
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Manuell getrennt: nicht sofort automatisch neu verbinden
