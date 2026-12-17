@@ -25,6 +25,7 @@ const ACCENTS: [&str; 10] = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#FF375F", "#FF453
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Look,
+    Wallpaper,
     Bar,
     Windows,
     Display,
@@ -37,8 +38,9 @@ enum Page {
     About,
 }
 
-const PAGES: [(Page, &str); 11] = [
+const PAGES: [(Page, &str); 12] = [
     (Page::Look, "Darstellung"),
+    (Page::Wallpaper, "Hintergrund"),
     (Page::Display, "Bildschirm"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
@@ -343,7 +345,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw },
             ]
         }
-        Page::Apps => Vec::new(),
+        Page::Apps | Page::Wallpaper => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -427,6 +429,9 @@ enum Hit {
     Field(usize),
     Button,
     Act(usize),
+    /// Hintergrund (Index in Gallery::cells), Galerie-Kategorie
+    Wall(u16),
+    GalCat(u8),
 }
 
 /// Zeichenfläche in logischen Pixeln: rechnet bei Bildschirmskalierung auf physische um,
@@ -521,6 +526,7 @@ struct App {
     msg: Option<(String, bool)>,
     mods: Mods,
     layout: Layout,
+    gal: Gallery,
 }
 
 impl App {
@@ -566,6 +572,7 @@ impl App {
             msg: None,
             mods: Mods::default(),
             layout,
+            gal: Gallery::new(),
         }
     }
 
@@ -646,6 +653,12 @@ impl App {
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
         self.actions.clear();
+        if self.page == Page::Wallpaper {
+            let end = self.draw_wallpapers(&mut cv, x0, cw, y, &pal);
+            self.content_h = end + self.scroll + 16.0;
+            cv.reset_clip();
+            return;
+        }
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Network => self.network_groups(),
@@ -871,6 +884,9 @@ impl App {
                     }
                     self.msg = None;
                     self.focus_field = None;
+                    if p == Page::Wallpaper {
+                        self.open_wallpapers();
+                    }
                     if p == Page::Network {
                         net_command("scan");
                     }
@@ -889,6 +905,12 @@ impl App {
                 }
             }
             Hit::Seg(k, v) | Hit::Swatch(k, v) => self.set(k, v),
+            Hit::Wall(i) => self.click_wallpaper(i as usize),
+            Hit::GalCat(c) => {
+                if c as usize != self.gal.cat || self.gal.error.is_some() {
+                    self.load_gallery(c as usize);
+                }
+            }
             Hit::Switch(k) => {
                 let v = if self.settings.bool(k) { "false" } else { "true" };
                 self.set(k, v);
@@ -1843,6 +1865,7 @@ fn main() {
             Some("sound") => Page::Sound,
             Some("network") => Page::Network,
             Some("apps") => Page::Apps,
+            Some("hintergrund") => Page::Wallpaper,
             Some("power") => Page::Power,
             Some("account") => Page::Account,
             Some("about") => Page::About,
@@ -1853,8 +1876,21 @@ fn main() {
         if page == Page::About {
             app.disks = list_disks();
         }
+        if page == Page::Wallpaper {
+            app.open_wallpapers();
+            // Mit LUCENT_GALERIE=1 auf die Online-Galerie warten (braucht Netz)
+            let wait = std::env::var("LUCENT_GALERIE").is_ok();
+            let t = std::time::Instant::now();
+            while wait && app.gallery_busy() && t.elapsed().as_secs() < 60 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                app.poll_gallery();
+            }
+            app.poll_gallery();
+        }
         app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let (pw, ph) = ((W as f32 * app.k).round() as i32, (H as f32 * app.k).round() as i32);
+        // LUCENT_HOEHE: höhere Vorschau (um lange Seiten ganz zu sehen)
+        let hh = std::env::var("LUCENT_HOEHE").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
+        let (pw, ph) = ((W as f32 * app.k).round() as i32, (hh as f32 * app.k).round() as i32);
         let mut img = Image::new(pw, ph);
         // Für die Vorschau ohne Compositor: dunkler Hintergrund statt Glas
         img.canvas().clear(Color::rgb(0x18, 0x18, 0x1C));
@@ -1885,6 +1921,9 @@ fn run() -> Result<(), String> {
             app.wifi_action(Action::WifiConnect(ssid.clone(), true));
         }
     }
+    if args.get(1).map(String::as_str) == Some("hintergrund") {
+        app.click(Hit::Nav(Page::Wallpaper));
+    }
     if args.get(1).map(String::as_str) == Some("apps") {
         app.click(Hit::Nav(Page::Apps));
         if let Some(t) = args.get(2) {
@@ -1904,7 +1943,8 @@ fn run() -> Result<(), String> {
     loop {
         let mut extra = vec![lsys::PollFd::new(notify)];
         extra.extend(app.job_fds());
-        let events = win.wait(-1, &mut extra)?;
+        let events = win.wait(if app.gallery_busy() { 100 } else { -1 }, &mut extra)?;
+        app.poll_gallery();
         if extra.len() > 1 {
             app.pump_job();
         }
@@ -2023,5 +2063,466 @@ pub mod web {
                 self.0.dirty = true;
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- Hintergrund
+
+/// Online-Galerie: ausgezeichnete Bilder von Wikimedia Commons (frei lizenziert)
+const GAL_CATS: [(&str, &str); 6] = [
+    ("Landschaften", "Featured_pictures_of_landscapes"),
+    ("Berge", "Featured_pictures_of_mountains"),
+    ("Seen", "Featured_pictures_of_lakes"),
+    ("Abendrot", "Featured_pictures_of_sunsets"),
+    ("Wälder", "Featured_pictures_of_forests"),
+    ("Weltraum", "Featured_pictures_of_astronomy"),
+];
+const THUMB: (i32, i32) = (320, 180);
+const CELL_W: f32 = 148.0;
+
+#[derive(Clone)]
+struct GalItem {
+    title: String,
+    thumb: String,
+    full: String,
+    artist: String,
+    license: String,
+}
+
+enum GalMsg {
+    List(usize, Result<Vec<GalItem>, String>),
+    Thumb(String, Image),
+    /// Hintergrundarbeit fertig (Liste samt Vorschaubildern, eigene Bilder)
+    Done,
+    Saved(Result<String, String>),
+}
+
+#[derive(Clone)]
+enum WallCell {
+    Builtin(&'static str),
+    Local(String),
+    Online(usize),
+}
+
+struct Gallery {
+    cat: usize,
+    items: Vec<GalItem>,
+    loading: bool,
+    error: Option<String>,
+    local: Vec<String>,
+    thumbs: std::collections::HashMap<String, Image>,
+    cells: Vec<WallCell>,
+    downloading: Option<usize>,
+    pending: usize,
+    tx: std::sync::mpsc::Sender<GalMsg>,
+    rx: std::sync::mpsc::Receiver<GalMsg>,
+}
+
+impl Gallery {
+    fn new() -> Gallery {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Gallery { cat: 0, items: Vec::new(), loading: false, error: None, local: Vec::new(), thumbs: Default::default(), cells: Vec::new(), downloading: None, pending: 0, tx, rx }
+    }
+}
+
+fn pictures_dir() -> String {
+    format!("{}/Bilder", std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into()))
+}
+
+/// Eigene Bilder: ~/Bilder/Hintergründe und ~/Bilder (neueste zuerst)
+fn local_wallpapers() -> Vec<String> {
+    let base = pictures_dir();
+    let mut v: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for dir in [format!("{base}/Hintergründe"), base.clone()] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+                let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                v.push((t, p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().map(|(_, p)| p).take(24).collect()
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Adresse desselben Vorschaubilds in anderer Breite („…/330px-Name.jpg“ → „…/1920px-Name.jpg“)
+fn thumb_at(url: &str, width: u32) -> Option<String> {
+    let px = url.rfind("px-")?;
+    let slash = url[..px].rfind('/')?;
+    url[slash + 1..px].bytes().all(|b| b.is_ascii_digit()).then(|| format!("{}{width}{}", &url[..=slash], &url[px..]))
+}
+
+/// Antwort der Commons-API in Bilder übersetzen (nur JPEGs, größer als `target` Pixel breit)
+fn parse_gallery(text: &str, target: u32) -> Result<Vec<GalItem>, String> {
+    use lucent_ui::json::Json;
+    let j = Json::parse(text)?;
+    let Some(Json::Obj(pages)) = j.get("query").and_then(|q| q.get("pages")) else { return Err("Keine Bilder gefunden".into()) };
+    let mut items = Vec::new();
+    for (_, p) in pages {
+        let Some(ii) = p.get("imageinfo").and_then(|i| i.arr().first()) else { continue };
+        let w = match ii.get("width") {
+            Some(Json::Num(n)) => *n as u32,
+            _ => 0,
+        };
+        let (Some(thumb), Some("image/jpeg")) = (ii.str("thumburl"), ii.str("mime")) else { continue };
+        if w <= target {
+            continue;
+        }
+        let Some(full) = thumb_at(thumb, target) else { continue };
+        let meta = |k: &str| ii.get("extmetadata").and_then(|m| m.get(k)).and_then(|m| m.str("value")).map(strip_tags).unwrap_or_default();
+        let title = p.str("title").unwrap_or("").trim_start_matches("File:").to_string();
+        items.push(GalItem { full, thumb: thumb.to_string(), artist: meta("Artist"), license: meta("LicenseShortName"), title });
+    }
+    items.sort_by(|a, b| a.title.cmp(&b.title));
+    items.truncate(48);
+    if items.is_empty() {
+        return Err("Keine passenden Bilder gefunden".into());
+    }
+    Ok(items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod gal_net {
+    use super::*;
+    use std::io::Read;
+    use std::sync::mpsc::Sender;
+
+    const AGENT: (&str, &str) = ("user-agent", "LucentOS/0.1 (Hintergrund-Galerie)");
+
+    fn fetch(url: &str) -> Result<Vec<u8>, String> {
+        let roots = lucent_crypto::x509::Roots::load(&std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| lucent_fetch::ROOTS.into()));
+        let (_, mut b) = lucent_fetch::get_with(url, &roots, &[AGENT])?;
+        let mut d = Vec::new();
+        b.read_to_end(&mut d).map_err(|e| e.to_string())?;
+        Ok(d)
+    }
+
+    fn thumb_of(img: &Image) -> Image {
+        lucent_ui::wallpaper::cover(img, THUMB.0, THUMB.1)
+    }
+
+    /// Bildschirmbreite → Breite des Downloads (Standardgrößen von Wikimedia)
+    pub fn target_width() -> u32 {
+        let mut w = 1920;
+        if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+            for e in rd.flatten() {
+                if let Some(mw) = std::fs::read_to_string(e.path().join("modes")).ok().and_then(|m| m.lines().next().and_then(|l| l.split('x').next()).and_then(|v| v.parse::<u32>().ok())) {
+                    w = w.max(mw);
+                }
+            }
+        }
+        // Wikimedia liefert nur feste Breiten schnell aus
+        if w > 1920 {
+            3840
+        } else {
+            1920
+        }
+    }
+
+    pub fn list(cat: usize, tx: Sender<GalMsg>) {
+        std::thread::spawn(move || {
+            let url = format!(
+                "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=categorymembers&gcmtitle=Category:{}&gcmtype=file&gcmlimit=120&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=320&iiextmetadatafilter=Artist%7CLicenseShortName",
+                GAL_CATS[cat].1
+            );
+            let r = fetch(&url).and_then(|d| parse_gallery(&String::from_utf8_lossy(&d), target_width()));
+            let items = r.as_ref().map(|v| v.clone()).unwrap_or_default();
+            let _ = tx.send(GalMsg::List(cat, r));
+            for it in items {
+                if let Ok(img) = fetch(&it.thumb).and_then(|d| lucent_ui::jpeg::decode(&d)) {
+                    if tx.send(GalMsg::Thumb(it.thumb.clone(), thumb_of(&img))).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(GalMsg::Done);
+        });
+    }
+
+    pub fn local_thumbs(paths: Vec<String>, tx: Sender<GalMsg>) {
+        std::thread::spawn(move || {
+            for p in paths {
+                if let Ok(img) = lucent_ui::wallpaper::load_file(&p) {
+                    let _ = tx.send(GalMsg::Thumb(p, thumb_of(&img)));
+                }
+            }
+            let _ = tx.send(GalMsg::Done);
+        });
+    }
+
+    /// Bild in ~/Bilder/Hintergründe speichern, mit Urheber und Lizenz daneben
+    pub fn download(item: GalItem, tx: Sender<GalMsg>) {
+        std::thread::spawn(move || {
+            let r = (|| -> Result<String, String> {
+                let d = fetch(&item.full)?;
+                lucent_ui::jpeg::decode(&d).map_err(|e| format!("Bild unlesbar: {e}"))?;
+                let dir = format!("{}/Hintergründe", pictures_dir());
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let stem: String = item.title.rsplit_once('.').map(|(s, _)| s).unwrap_or(&item.title).chars().map(|c| if c.is_alphanumeric() || " -_,".contains(c) { c } else { '_' }).take(80).collect();
+                let path = format!("{dir}/{stem}.jpg");
+                std::fs::write(&path, &d).map_err(|e| e.to_string())?;
+                let credit = format!(
+                    "{}\nUrheber: {}\nLizenz: {}\nQuelle: https://commons.wikimedia.org/wiki/File:{}\n",
+                    item.title,
+                    item.artist,
+                    item.license,
+                    item.title.replace(' ', "_")
+                );
+                let _ = std::fs::write(format!("{dir}/{stem}.txt"), credit);
+                Ok(path)
+            })();
+            let _ = tx.send(GalMsg::Saved(r));
+        });
+    }
+}
+
+impl App {
+    /// Seite „Hintergrund“ betreten: Vorschaubilder vorbereiten, Galerie laden
+    fn open_wallpapers(&mut self) {
+        let g = &mut self.gal;
+        for (name, _) in lucent_ui::wallpaper::BUILTIN {
+            if !g.thumbs.contains_key(*name) {
+                g.thumbs.insert(name.to_string(), lucent_ui::wallpaper::builtin(name, THUMB.0, THUMB.1));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            g.local = local_wallpapers();
+            let missing: Vec<String> = g.local.iter().filter(|p| !g.thumbs.contains_key(*p)).cloned().collect();
+            if !missing.is_empty() {
+                g.pending += 1;
+                gal_net::local_thumbs(missing, g.tx.clone());
+            }
+            if g.items.is_empty() && !g.loading {
+                self.load_gallery(self.gal.cat);
+            }
+        }
+    }
+
+    fn load_gallery(&mut self, cat: usize) {
+        let g = &mut self.gal;
+        g.cat = cat;
+        g.items.clear();
+        g.error = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            g.loading = true;
+            g.pending += 1;
+            gal_net::list(cat, g.tx.clone());
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            g.error = Some("Die Online-Galerie gibt es nur auf dem Gerät.".into());
+        }
+        self.dirty = true;
+    }
+
+    fn gallery_busy(&self) -> bool {
+        self.gal.pending > 0
+    }
+
+    fn poll_gallery(&mut self) {
+        while let Ok(m) = self.gal.rx.try_recv() {
+            self.dirty = true;
+            match m {
+                GalMsg::List(cat, r) => {
+                    if cat == self.gal.cat {
+                        self.gal.loading = false;
+                        match r {
+                            Ok(items) => self.gal.items = items,
+                            Err(e) => self.gal.error = Some(e),
+                        }
+                    }
+                }
+                GalMsg::Thumb(k, img) => {
+                    self.gal.thumbs.insert(k, img);
+                }
+                GalMsg::Done => self.gal.pending = self.gal.pending.saturating_sub(1),
+                GalMsg::Saved(r) => {
+                    self.gal.pending = self.gal.pending.saturating_sub(1);
+                    self.gal.downloading = None;
+                    match r {
+                        Ok(path) => {
+                            self.set("appearance.wallpaper", &path);
+                            self.gal.local.retain(|p| *p != path);
+                            self.gal.local.insert(0, path.clone());
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                self.gal.pending += 1;
+                                gal_net::local_thumbs(vec![path], self.gal.tx.clone());
+                            }
+                            self.msg = Some(("Hintergrund gespeichert in ~/Bilder/Hintergründe".into(), true));
+                        }
+                        Err(e) => self.msg = Some((format!("Download fehlgeschlagen: {e}"), false)),
+                    }
+                }
+            }
+        }
+    }
+
+    fn click_wallpaper(&mut self, i: usize) {
+        let Some(cell) = self.gal.cells.get(i).cloned() else { return };
+        match cell {
+            WallCell::Builtin(n) => self.set("appearance.wallpaper", n),
+            WallCell::Local(p) => self.set("appearance.wallpaper", &p),
+            WallCell::Online(i) => {
+                if self.gal.downloading.is_some() {
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(it) = self.gal.items.get(i).cloned() {
+                    self.gal.downloading = Some(i);
+                    self.gal.pending += 1;
+                    gal_net::download(it, self.gal.tx.clone());
+                }
+                let _ = i;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Ein Raster aus Vorschaubildern; gibt die Höhe zurück
+    #[allow(clippy::too_many_arguments)]
+    fn wall_grid(&mut self, cv: &mut Sc, x0: f32, cw: f32, y: f32, cells: Vec<(WallCell, String, String)>, pal: &Palette) -> f32 {
+        let gap = 14.0;
+        let cols = ((cw + gap) / (CELL_W + gap)).floor().max(1.0) as usize;
+        let cellw = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
+        let cellh = cellw * 9.0 / 16.0;
+        let rowh = cellh + 36.0;
+        let cur = self.settings.get("appearance.wallpaper").to_string();
+        let n = cells.len();
+        for (k, (cell, label, key)) in cells.into_iter().enumerate() {
+            let (cx, cy) = (x0 + (k % cols) as f32 * (cellw + gap), y + (k / cols) as f32 * rowh);
+            let idx = self.gal.cells.len();
+            let selected = match &cell {
+                WallCell::Builtin(n) => cur == *n,
+                WallCell::Local(p) => cur == *p,
+                WallCell::Online(_) => false,
+            };
+            let busy = matches!(cell, WallCell::Online(i) if self.gal.downloading == Some(i));
+            self.gal.cells.push(cell);
+            let r = Rect::new(cx as i32, cy as i32, cellw as i32, cellh as i32);
+            if selected {
+                cv.fill_rrect_f(cx - 3.0, cy - 3.0, cellw + 6.0, cellh + 6.0, 11.0, &Paint::Solid(pal.accent), true);
+            }
+            match self.gal.thumbs.get(&key) {
+                Some(img) => {
+                    let pr = cv.r(r);
+                    cv.cv.draw_image_scaled(img, pr, 1.0);
+                }
+                None => cv.fill_rrect_f(cx, cy, cellw, cellh, 8.0, &Paint::Solid(pal.hover), true),
+            }
+            if self.hover == Some(Hit::Wall(idx as u16)) || busy {
+                cv.fill_rect(r, Color::BLACK.with_alpha(if busy { 0.45 } else { 0.15 }));
+            }
+            if busy {
+                let t = "Lädt …";
+                let tw = self.measure(t, 12.5, true);
+                self.text(cv, cx + (cellw - tw) / 2.0, cy + cellh / 2.0 + 4.0, t, 12.5, Color::WHITE, true);
+            }
+            let l = self.regular.as_ref().map(|f| f.ellipsize(&label, 11.5, cellw)).unwrap_or(label);
+            self.text(cv, cx, cy + cellh + 18.0, &l, 11.5, pal.text_dim, false);
+            self.hits.push((r, Hit::Wall(idx as u16)));
+        }
+        n.div_ceil(cols) as f32 * rowh
+    }
+
+    fn draw_wallpapers(&mut self, cv: &mut Sc, x0: f32, cw: f32, mut y: f32, pal: &Palette) -> f32 {
+        self.gal.cells.clear();
+        let section = |app: &Self, cv: &mut Sc, y: f32, t: &str| app.text(cv, x0 + 4.0, y + 24.0, t, 13.0, pal.text_dim, true);
+        section(self, cv, y, "Eingebaut");
+        y += 36.0;
+        let cells = lucent_ui::wallpaper::BUILTIN.iter().map(|(id, name)| (WallCell::Builtin(id), name.to_string(), id.to_string())).collect();
+        y += self.wall_grid(cv, x0, cw, y, cells, pal);
+        if !self.gal.local.is_empty() {
+            section(self, cv, y, "Eigene Bilder");
+            y += 36.0;
+            let cells = self
+                .gal
+                .local
+                .iter()
+                .map(|p| {
+                    let name = p.rsplit('/').next().unwrap_or(p).to_string();
+                    (WallCell::Local(p.clone()), name, p.clone())
+                })
+                .collect();
+            y += self.wall_grid(cv, x0, cw, y, cells, pal);
+        }
+        section(self, cv, y, "Galerie – Wikimedia Commons");
+        y += 36.0;
+        // Kategorien
+        let mut x = x0;
+        for (i, (name, _)) in GAL_CATS.iter().enumerate() {
+            let bw = self.measure(name, 12.5, false) + 22.0;
+            if x + bw > x0 + cw {
+                x = x0;
+                y += 34.0;
+            }
+            let on = i == self.gal.cat;
+            let hov = self.hover == Some(Hit::GalCat(i as u8));
+            let c = if on { pal.accent } else if hov { pal.hover } else { pal.card };
+            cv.fill_rrect_f(x, y, bw, 28.0, 14.0, &Paint::Solid(c), true);
+            self.text(cv, x + 11.0, y + 18.5, name, 12.5, if on { Color::WHITE } else { pal.text }, on);
+            self.hits.push((Rect::new(x as i32, y as i32, bw as i32, 28), Hit::GalCat(i as u8)));
+            x += bw + 8.0;
+        }
+        y += 44.0;
+        if self.gal.loading {
+            self.text(cv, x0 + 4.0, y + 14.0, "Lädt die Galerie …", 13.0, pal.text_dim, false);
+            y += 30.0;
+        } else if let Some(e) = self.gal.error.clone() {
+            self.text(cv, x0 + 4.0, y + 14.0, &e, 13.0, pal.text_dim, false);
+            y += 30.0;
+        } else {
+            let cells = self
+                .gal
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    let who = if it.artist.is_empty() { it.license.clone() } else { format!("{} · {}", it.artist, it.license) };
+                    (WallCell::Online(i), who, it.thumb.clone())
+                })
+                .collect();
+            y += self.wall_grid(cv, x0, cw, y, cells, pal);
+        }
+        let note = "Bilder: ausgezeichnete Fotos von Wikimedia Commons unter freien Lizenzen. Urheber und Lizenz stehen beim Bild und in der .txt-Datei neben dem gespeicherten Bild.";
+        let lines = match &self.regular {
+            Some(f) => {
+                let mut out = vec![String::new()];
+                for wd in note.split(' ') {
+                    let cand = if out.last().unwrap().is_empty() { wd.to_string() } else { format!("{} {wd}", out.last().unwrap()) };
+                    if f.measure(&cand, 11.5) > cw && !out.last().unwrap().is_empty() {
+                        out.push(wd.to_string());
+                    } else {
+                        *out.last_mut().unwrap() = cand;
+                    }
+                }
+                out
+            }
+            None => vec![note.to_string()],
+        };
+        for l in lines {
+            self.text(cv, x0 + 4.0, y + 14.0, &l, 11.5, pal.text_dim, false);
+            y += 17.0;
+        }
+        y + 10.0
     }
 }

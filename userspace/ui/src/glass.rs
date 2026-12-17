@@ -232,7 +232,7 @@ fn grain(cv: &mut Canvas, r: Rect, radius: f32, amount: f32) {
 /// spart Speicherplatz und passt sich jeder Auflösung an.
 pub fn aurora(w: i32, h: i32) -> Image {
     // (Mitte x, Mitte y, Radius x, Radius y, Farbe) – wie die CSS-Verläufe der Vorschau.
-    let blobs: [(f32, f32, f32, f32, Color); 6] = [
+    let blobs = [
         (0.22, 0.30, 0.45, 0.60, Color::rgba(10, 132, 255, 0.95)),
         (0.62, 0.22, 0.40, 0.50, Color::rgba(120, 80, 235, 0.90)),
         (0.85, 0.78, 0.40, 0.50, Color::rgba(255, 55, 110, 0.75)),
@@ -240,11 +240,14 @@ pub fn aurora(w: i32, h: i32) -> Image {
         (0.95, 0.05, 0.22, 0.26, Color::rgba(255, 159, 10, 0.45)),
         (0.05, 0.95, 0.26, 0.30, Color::rgba(191, 90, 242, 0.45)),
     ];
+    gradient_blobs(w, h, Color::rgb(11, 11, 26), Color::rgb(18, 10, 36), &blobs)
+}
+
+/// Weiche Farbflecken auf einem Verlauf (Grundlage aller eingebauten Hintergründe)
+pub fn gradient_blobs(w: i32, h: i32, c0: Color, c1: Color, blobs: &[(f32, f32, f32, f32, Color)]) -> Image {
     // Auf einem Achtel der Auflösung rechnen, dann weich hochskalieren.
     let (sw, sh) = ((w / 8).max(2), (h / 8).max(2));
     let mut small = vec![[0f32; 3]; (sw * sh) as usize];
-    let c0 = Color::rgb(11, 11, 26);
-    let c1 = Color::rgb(18, 10, 36);
     for y in 0..sh {
         for x in 0..sw {
             let u = (x as f32 + 0.5) / sw as f32;

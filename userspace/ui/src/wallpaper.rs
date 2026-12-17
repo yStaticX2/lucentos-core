@@ -1,0 +1,120 @@
+//! Hintergrundbilder: eingebaute Motive (berechnet, in jeder Auflösung scharf) und eigene
+//! Bilder (PNG oder JPEG). Einstellung `appearance.wallpaper`: Name eines Motivs oder Pfad.
+
+use crate::canvas::{Color, Image, Rect};
+use crate::glass;
+
+/// (Kennung, Anzeigename)
+pub const BUILTIN: &[(&str, &str)] = &[
+    ("aurora", "Aurora"),
+    ("ozean", "Ozean"),
+    ("abendrot", "Abendrot"),
+    ("wald", "Wald"),
+    ("nebel", "Nebel"),
+    ("graphit", "Graphit"),
+    ("lagune", "Lagune"),
+    ("glut", "Glut"),
+];
+
+fn c(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::rgba(r, g, b, a)
+}
+
+/// Eingebautes Motiv berechnen (unbekannter Name → Aurora)
+pub fn builtin(name: &str, w: i32, h: i32) -> Image {
+    let rgb = Color::rgb;
+    match name {
+        "ozean" => glass::gradient_blobs(w, h, rgb(4, 14, 32), rgb(6, 24, 48), &[
+            (0.20, 0.25, 0.55, 0.60, c(0, 122, 255, 0.85)),
+            (0.75, 0.30, 0.45, 0.55, c(48, 176, 199, 0.75)),
+            (0.55, 0.85, 0.55, 0.45, c(10, 60, 160, 0.80)),
+            (0.95, 0.90, 0.30, 0.35, c(100, 210, 255, 0.45)),
+        ]),
+        "abendrot" => glass::gradient_blobs(w, h, rgb(30, 10, 30), rgb(60, 16, 24), &[
+            (0.25, 0.20, 0.50, 0.50, c(255, 120, 60, 0.85)),
+            (0.70, 0.35, 0.45, 0.55, c(255, 55, 95, 0.80)),
+            (0.40, 0.90, 0.55, 0.45, c(120, 40, 160, 0.80)),
+            (0.95, 0.05, 0.30, 0.30, c(255, 204, 0, 0.55)),
+        ]),
+        "wald" => glass::gradient_blobs(w, h, rgb(6, 20, 14), rgb(10, 28, 22), &[
+            (0.25, 0.30, 0.50, 0.55, c(48, 209, 88, 0.70)),
+            (0.75, 0.25, 0.45, 0.50, c(0, 140, 110, 0.75)),
+            (0.55, 0.90, 0.55, 0.45, c(20, 90, 60, 0.85)),
+            (0.05, 0.95, 0.30, 0.30, c(200, 230, 120, 0.35)),
+        ]),
+        "nebel" => glass::gradient_blobs(w, h, rgb(214, 220, 232), rgb(236, 230, 240), &[
+            (0.20, 0.30, 0.55, 0.60, c(150, 190, 255, 0.70)),
+            (0.75, 0.25, 0.45, 0.55, c(220, 180, 255, 0.65)),
+            (0.60, 0.90, 0.55, 0.45, c(255, 200, 210, 0.60)),
+        ]),
+        "graphit" => glass::gradient_blobs(w, h, rgb(14, 14, 16), rgb(26, 26, 30), &[
+            (0.25, 0.25, 0.55, 0.60, c(90, 90, 100, 0.55)),
+            (0.80, 0.80, 0.50, 0.50, c(60, 60, 72, 0.60)),
+            (0.90, 0.10, 0.25, 0.30, c(10, 132, 255, 0.25)),
+        ]),
+        "lagune" => glass::gradient_blobs(w, h, rgb(6, 26, 34), rgb(10, 34, 40), &[
+            (0.20, 0.25, 0.50, 0.55, c(100, 210, 255, 0.80)),
+            (0.70, 0.30, 0.45, 0.55, c(48, 209, 160, 0.75)),
+            (0.45, 0.90, 0.55, 0.45, c(0, 122, 255, 0.65)),
+            (0.95, 0.85, 0.30, 0.35, c(255, 214, 10, 0.35)),
+        ]),
+        "glut" => glass::gradient_blobs(w, h, rgb(20, 6, 6), rgb(36, 8, 10), &[
+            (0.25, 0.30, 0.50, 0.55, c(255, 69, 58, 0.80)),
+            (0.75, 0.25, 0.45, 0.50, c(255, 159, 10, 0.70)),
+            (0.55, 0.90, 0.55, 0.45, c(160, 20, 60, 0.80)),
+        ]),
+        _ => glass::aurora(w, h),
+    }
+}
+
+/// Bilddatei lesen (PNG oder JPEG)
+pub fn load_file(path: &str) -> Result<Image, String> {
+    let d = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    if crate::jpeg::is_jpeg(&d) {
+        crate::jpeg::decode(&d)
+    } else {
+        crate::png::decode(&d).ok_or_else(|| "kein lesbares PNG oder JPEG".into())
+    }
+}
+
+/// Bild füllend (Seitenverhältnis bleibt, Überstand wird abgeschnitten) auf w×h bringen
+pub fn cover(img: &Image, w: i32, h: i32) -> Image {
+    let mut out = Image::new(w, h);
+    let k = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
+    // Stark verkleinern: erst grob halbieren, damit bilinear nicht flimmert
+    let mut src = std::borrow::Cow::Borrowed(img);
+    let (nw, nh) = (img.w as f32 * k, img.h as f32 * k);
+    while src.w as f32 / 2.0 >= nw && src.h as f32 / 2.0 >= nh && src.w > 2 && src.h > 2 {
+        src = std::borrow::Cow::Owned(halve(&src));
+    }
+    let k = (w as f32 / src.w as f32).max(h as f32 / src.h as f32);
+    let (dw, dh) = ((src.w as f32 * k).ceil() as i32, (src.h as f32 * k).ceil() as i32);
+    let dst = Rect::new((w - dw) / 2, (h - dh) / 2, dw, dh);
+    out.canvas().draw_image_scaled(&src, dst, 1.0);
+    out
+}
+
+fn halve(img: &Image) -> Image {
+    let (w, h) = (img.w / 2, img.h / 2);
+    let mut out = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let p = |dx: i32, dy: i32| img.px[((2 * y + dy) * img.w + 2 * x + dx) as usize];
+            let (a, b, c, d) = (p(0, 0), p(1, 0), p(0, 1), p(1, 1));
+            let ch = |s: u32| (((a >> s) & 255) + ((b >> s) & 255) + ((c >> s) & 255) + ((d >> s) & 255) + 2) / 4;
+            out.px[(y * w + x) as usize] = ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+        }
+    }
+    out
+}
+
+/// Hintergrund für die Einstellung (Motiv oder Datei; bei Fehlern Aurora)
+pub fn render(spec: &str, w: i32, h: i32) -> Image {
+    if spec.starts_with('/') {
+        match load_file(spec) {
+            Ok(img) => return cover(&img, w, h),
+            Err(e) => eprintln!("Hintergrund {spec}: {e}"),
+        }
+    }
+    builtin(spec, w, h)
+}

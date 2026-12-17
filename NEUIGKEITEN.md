@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 17.12.2026
+- Neu: Hintergrund-Galerie (Einstellungen → Hintergrund) – acht eingebaute Motive, eigene Bilder aus „Bilder“ und eine Online-Galerie mit ausgezeichneten Naturfotos von Wikimedia Commons (Landschaften, Berge, Seen, Abendrot, Wälder, Weltraum). Ein Klick lädt das Bild in Bildschirmauflösung nach „Bilder/Hintergründe“ und setzt es sofort; Urheber und Lizenz stehen daneben
 - Neu: Steam – im Startmenü „Steam“ anklicken. Beim ersten Mal richtet ein Terminal alles ein (fragt nach deinem Passwort), danach startet Steam in einem eigenen Fenster; Spiele laufen auf der Grafikkarte, auch Windows-Spiele über Proton
 - „Dateien“ und „Claude“ stehen jetzt auch im Startmenü und in der Leiste
 - Neu: Claude als Assistent im System – App „Claude“ (Super+C) oder einfach in der Suche (Super+Leertaste) eine Frage tippen und „Claude fragen“ wählen. Claude kann Einstellungen ändern (z. B. helles Design), Apps und Ordner öffnen und Systeminfos nachsehen. Beim ersten Start fragt die App nach deinem API-Schlüssel von console.anthropic.com

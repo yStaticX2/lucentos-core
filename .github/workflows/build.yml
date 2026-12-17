@@ -107,6 +107,8 @@ jobs:
             HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-$p.png $p work/fonts
           done
           HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-look-150.png look work/fonts 1.5
+          # Hintergrund-Seite samt Online-Galerie (Wikimedia Commons); ohne Netz bleibt die Galerie leer
+          HOME=$RUNNER_TEMP LUCENT_GALERIE=1 LUCENT_HOEHE=1400 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/einstellungen-hintergrund.png hintergrund work/fonts || true
           cargo build --release -p lucent-assist --manifest-path userspace/Cargo.toml
           userspace/target/release/lucent-assist --preview out/preview/assistent.png work/fonts
           userspace/target/release/lucent-assist --preview out/preview/assistent-schluessel.png work/fonts schluessel

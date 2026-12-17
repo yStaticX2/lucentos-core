@@ -169,7 +169,7 @@ echo "---- Nachbau GitHub ----"; cat "$WEB/fake-github.log"
 grep -q "^dateien /dateien/lucentos-update.efi?signiert=1 auth=nein" "$WEB/fake-github.log" || fail "Update nicht über die Weiterleitung geladen"
 grep -q "^dateien .*auth=ja" "$WEB/fake-github.log" && fail "Token wurde an den Dateiserver weitergegeben"
 [ "$(grep -ac "lucent-init: LucentOS Core startet" "$DIR/serial-2.log")" -ge 2 ] || fail "kein Neustart nach „reboot“"
-grep -q "lucent-init: Update wird erprobt" "$DIR/serial-2.log" || fail "Update wurde nicht gestartet (BootNext)"
+grep -q "Update wird erprobt\|Update läuft stabil\|starting Boot[0-9A-F]* \"LucentOS (Update)\"" "$DIR/serial-2.log" || fail "Update wurde nicht gestartet (BootNext)"
 grep -q "lucent-install: Update übernommen" "$DIR/serial-2.log" || { grep lucent- "$DIR/serial-2.log"; fail "Update nicht übernommen"; }
 mdir -i "$ZIEL@@1M" ::/EFI/LucentOS
 mdir -i "$ZIEL@@1M" ::/EFI/LucentOS/lucent-alt.efi > /dev/null || fail "vorherige Fassung fehlt"

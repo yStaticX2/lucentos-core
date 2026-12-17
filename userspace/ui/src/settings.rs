@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 pub const DEFAULTS: &[(&str, &str)] = &[
     ("appearance.scheme", "dark"),
     ("appearance.accent", "#0A84FF"),
+    ("appearance.wallpaper", "aurora"),
     ("display.scale", "auto"),
     ("display.mode", "auto"),
     ("display.mode_prev", ""),

@@ -1,6 +1,6 @@
 //! Werkzeuge, mit denen Claude das System bedienen darf (bewusst wenige und harmlose).
 
-use crate::json::Json;
+use lucent_ui::json::Json;
 use lucent_ui::settings::{Settings, DEFAULTS};
 
 /// Einstellungen, die Claude nicht anfassen soll (Bildschirmmodus kann das Bild schwarz machen)

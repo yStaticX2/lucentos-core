@@ -23,7 +23,12 @@ impl Json {
             _ => None,
         }
     }
-    #[cfg(test)]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
     pub fn arr(&self) -> &[Json] {
         match self {
             Json::Arr(v) => v,

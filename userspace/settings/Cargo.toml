@@ -8,3 +8,7 @@ description = "Einstellungen von LucentOS Core"
 lsys = { path = "../sys" }
 lucent-ui = { path = "../ui" }
 lucent-wayland = { path = "../wayland" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lucent-fetch = { path = "../fetch" }
+lucent-crypto = { path = "../crypto" }

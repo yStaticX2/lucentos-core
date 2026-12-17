@@ -96,6 +96,8 @@ name = "lucent-settings"
 version = "0.1.0"
 dependencies = [
  "lsys",
+ "lucent-crypto",
+ "lucent-fetch",
  "lucent-ui",
  "lucent-wayland",
 ]

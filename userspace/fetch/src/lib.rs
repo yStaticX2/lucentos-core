@@ -187,8 +187,18 @@ pub fn get_with(url: &str, roots: &Roots, headers: &[(&str, &str)]) -> Result<(U
         let host = if (u.https && u.port == 443) || (!u.https && u.port == 80) { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
         let mut extra = String::new();
         let mut accept = "*/*";
+        let mut agent = "lucent-fetch/0.1";
+        // Programmkennung gilt auch nach Weiterleitungen (enthält nichts Geheimes)
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("user-agent") {
+                agent = v;
+            }
+        }
         if (u.host.clone(), u.port, u.https) == first {
             for (k, v) in headers {
+                if k.eq_ignore_ascii_case("user-agent") {
+                    continue;
+                }
                 if k.eq_ignore_ascii_case("accept") {
                     accept = v;
                 } else {
@@ -196,7 +206,7 @@ pub fn get_with(url: &str, roots: &Roots, headers: &[(&str, &str)]) -> Result<(U
                 }
             }
         }
-        write!(c, "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: lucent-fetch/0.1\r\nAccept: {accept}\r\n{extra}Connection: close\r\n\r\n", u.path).map_err(|e| e.to_string())?;
+        write!(c, "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\nAccept: {accept}\r\n{extra}Connection: close\r\n\r\n", u.path).map_err(|e| e.to_string())?;
         let mut r = BufReader::with_capacity(64 * 1024, c);
         let mut line = String::new();
         r.read_line(&mut line).map_err(|e| format!("{}: {e}", u.host))?;

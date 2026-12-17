@@ -20,10 +20,13 @@ pub mod icons;
 pub mod keymap;
 pub mod path;
 pub mod inflate;
+pub mod jpeg;
+pub mod json;
 pub mod png;
 pub mod raster;
 pub mod settings;
 pub mod textedit;
+pub mod wallpaper;
 pub mod theme;
 pub mod time;
 

@@ -1,6 +1,6 @@
 //! Anbindung an die Claude-Schnittstelle (Messages API, gestreamt über Server-Sent Events).
 
-use crate::json::Json;
+use lucent_ui::json::Json;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub const MODEL: &str = "claude-opus-5-5";

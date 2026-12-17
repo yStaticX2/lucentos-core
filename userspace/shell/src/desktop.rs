@@ -163,6 +163,8 @@ pub struct Desktop {
     wallpaper: Image,
     /// Weichgezeichnetes Hintergrundbild für Glas (mit den Werten, für die es gilt)
     wall_blur: Option<(Image, [u32; 3])>,
+    /// Einstellung, aus der `wallpaper` stammt
+    wall_spec: String,
     cursor_hot: (i32, i32),
     /// Vorberechnete Schattenmasken (Breite, Höhe, Radius, Unschärfe) → (Maske, Rand)
     shadows: Vec<([u32; 4], std::rc::Rc<(Vec<u8>, i32)>)>,
@@ -252,6 +254,7 @@ impl Desktop {
     pub fn new(w: i32, h: i32, font_dir: &str) -> Desktop {
         let settings = Settings::load();
         let s = scale_for(&settings, h);
+        let wall_spec = settings.get("appearance.wallpaper").to_string();
         let mut d = Desktop {
             w,
             h,
@@ -261,7 +264,8 @@ impl Desktop {
             settings,
             fonts: Fonts::load(font_dir),
             icons: IconCache::new(),
-            wallpaper: glass::aurora(w, h),
+            wallpaper: lucent_ui::wallpaper::render(&wall_spec, w, h),
+            wall_spec,
             wall_blur: None,
             cursor_hot: (1, 1),
             shadows: Vec::new(),
@@ -347,6 +351,13 @@ impl Desktop {
         self.settings = Settings::load();
         self.pal = Palette::from_settings(&self.settings);
         self.layout = Layout::parse(self.settings.get("input.keyboard"));
+        // Neues Hintergrundbild
+        let spec = self.settings.get("appearance.wallpaper").to_string();
+        if spec != self.wall_spec {
+            self.wallpaper = lucent_ui::wallpaper::render(&spec, self.w, self.h);
+            self.wall_blur = None;
+            self.wall_spec = spec;
+        }
         self.s = scale_for(&self.settings, self.h);
         self.relayout();
         self.damage_all();

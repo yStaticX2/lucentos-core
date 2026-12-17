@@ -8,11 +8,10 @@
 //! `lucent-assist --preview bild.png [schriftordner]` zeichnet das Fenster als PNG.
 
 mod api;
-mod json;
 mod tools;
 
 use api::Ev;
-use json::Json;
+use lucent_ui::json::Json;
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::icons::{Icon, IconCache};
