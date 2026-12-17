@@ -68,7 +68,14 @@ start() { # $1 = Protokoll, dann Platten
   done
 }
 stop() { mon "quit" || true; wait "$QPID" 2>/dev/null || true; }
-fail() { echo "FEHLER: $1" >&2; exit 1; }
+fail() {
+  echo "FEHLER: $1" >&2
+  for f in "$DIR"/serial-*.log; do
+    echo "---- $f (Auszug) ----"
+    grep -a "lucent-\|Linux version\|Command line\|EFI stub\|BdsDxe\|reboot\|Neustart" "$f" | tail -60
+  done
+  exit 1
+}
 
 echo "== 1. Live-System, Installation auf die zweite Platte"
 start "$DIR/serial-1.log" "$LIVE" "$ZIEL"
@@ -132,6 +139,7 @@ for _ in $(seq 1 $(( WAIT * 2 + 120 ))); do sleep 1; grep -q "lucent-install: Up
 shot 2-nach-update
 stop
 kill "$HPID" 2>/dev/null || true
+[ "$(grep -ac "lucent-init: LucentOS Core startet" "$DIR/serial-2.log")" -ge 2 ] || fail "kein Neustart nach „reboot“"
 grep -q "lucent-init: Update wird erprobt" "$DIR/serial-2.log" || fail "Update wurde nicht gestartet (BootNext)"
 grep -q "lucent-install: Update übernommen" "$DIR/serial-2.log" || { grep lucent- "$DIR/serial-2.log"; fail "Update nicht übernommen"; }
 mdir -i "$ZIEL@@1M" ::/EFI/LucentOS

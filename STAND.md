@@ -44,12 +44,24 @@
 - App-Verwaltung in den Einstellungen (Seite „Apps“): Arch-Container einrichten, offizielle
   Pakete suchen, installieren und entfernen mit dem Systempasswort (`lucent-box suche`,
   `installieren`, `entfernen`); AUR bewusst nur im Terminal (`lucent-box yay`)
-- WLAN: eigener WPA2-Personal-Client in `lucent-net` (nl80211, Vier-Wege-Handshake,
-  SHA-1/PBKDF2/PRF, AES Key Wrap), offene Netze, gespeicherte Netze (nur root lesbar) mit
+- WLAN: eigener WPA2- und WPA3-Personal-Client in `lucent-net` (nl80211, Vier-Wege-Handshake,
+  SHA-1/PBKDF2/PRF, AES Key Wrap; WPA3: SAE mit P-256 „Hunting and Pecking“, AES-CMAC,
+  KDF-SHA256, PMF mit IGTK), offene Netze, gespeicherte Netze (nur root lesbar) mit
   automatischem Verbinden, Seite „Netzwerk“ in den Einstellungen, Klick aufs Symbol in der
   Leiste öffnet sie. Treiber + Firmware: Intel AX200/AX210/BE200, MediaTek MT7921/7922/7925,
   Realtek RTL8852BE/CE/8922AE. In CI gegen hostapd geprüft (mac80211_hwsim, eigener
-  Netzwerk-Namensraum): Suche, falsches Passwort, Verbinden, DHCP, Ping, Neustart, offenes Netz
+  Netzwerk-Namensraum): Suche, falsches Passwort, Verbinden, DHCP, Ping, Neustart, offenes Netz,
+  WPA3 (falsches/richtiges Passwort, DHCP, Ping)
+- Updates (Einstellungen → Über LucentOS → Updates, oder `lucent-install aktualisieren [QUELLE]`):
+  Quelle USB-Stick (FAT32 mit `lucentos-update.efi` + `.sig`) oder http(s)-Adresse. Der Kernel
+  muss mit dem Update-Schlüssel signiert sein (ECDSA P-256, öffentlicher Teil in
+  /etc/lucent/update-key). Er wird als `lucent-neu.efi` abgelegt und nur einmal gestartet
+  (UEFI BootNext). Läuft der Desktop nach 40 s, übernimmt lucent-init ihn
+  (`lucent-install bestaetigen`, alte Fassung bleibt als `lucent-alt.efi`); sonst startet beim
+  nächsten Mal automatisch wieder die alte Fassung. „Zurück“ holt die vorherige Fassung.
+  CI signiert jedes Image; echte Updates brauchen das Geheimnis UPDATE_SIGNING_KEY
+  (sonst Wegwerf-Schlüssel nur für den Test). In CI per QEMU geprüft (falsche Signatur
+  abgelehnt, Update gestartet und übernommen)
 - Installer `lucent-install` (Einstellungen → Über LucentOS): legt GPT, EFI-Partition (FAT32,
   eigener Formatierer) und Datenpartition (ext4-Vorlage, wächst online) an, kopiert den Kernel,
   übernimmt Einstellungen, Passwort, WLAN, Dateien und Apps und setzt einen eigenen
@@ -61,8 +73,9 @@
 ## Als Nächstes
 1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
    Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
-2. WLAN-Ausbau: WPA3 (SAE), Netze mit PMF-Pflicht, versteckte Netze; Test auf echter Hardware
-3. Updates (neuen Kernel auf die EFI-Partition, Rückfall auf die alte Fassung)
+2. WLAN: versteckte Netze, WPA3 mit H2E (für 6 GHz), WPA2 mit PMF-Pflicht; Test auf echter Hardware
+3. Update-Schlüssel als GitHub-Geheimnis hinterlegen (UPDATE_SIGNING_KEY), dann Updates aus
+   der Vorabversion „test“ direkt per Adresse
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)
    - eigenes Werkzeug `lucent-box`: Arch-Bootstrap nach /data/arch laden, Signatur prüfen,
      pacman-key einrichten, yay aus dem AUR bauen

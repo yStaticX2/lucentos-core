@@ -496,6 +496,8 @@ impl Wifi {
                     err = Some("Passwort falsch".into());
                 }
             }
+            // Confirm abgelehnt: das Passwort stimmt nicht
+            (2, _) => err = Some("Passwort falsch".into()),
             (_, 77) => err = Some("WPA3: Gruppe vom Zugangspunkt nicht unterstützt".into()),
             (_, st) => err = Some(format!("WPA3-Anmeldung abgelehnt (Status {st})")),
         }
