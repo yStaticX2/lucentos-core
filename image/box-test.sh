@@ -144,7 +144,10 @@ if [ -e /dev/fuse ]; then
   lucent-box icloud-einhaengen || fehler "icloud-einhaengen"
   ls -la "$HOME/iCloud" || true
   [ "$(cat "$HOME/iCloud/test.txt" 2>/dev/null)" = "hallo aus der Wolke" ] || { fehler "iCloud-Ordner nicht lesbar"; cat "$HOME/.cache/lucent/icloud.log"; }
-  echo neu > "$HOME/iCloud/neu.txt" && sleep 2 && [ -e "$HOME/icloud-quelle/neu.txt" ] || fehler "in iCloud schreiben"
+  # rclone schreibt (Cache „full“) nach ~5 s zurück
+  echo neu > "$HOME/iCloud/neu.txt" || fehler "in iCloud schreiben"
+  for _ in $(seq 1 20); do [ -e "$HOME/icloud-quelle/neu.txt" ] && break; sleep 1; done
+  [ -e "$HOME/icloud-quelle/neu.txt" ] || fehler "iCloud schreibt nicht zurück"
   lucent-box icloud-einhaengen || fehler "zweites Einhängen (sollte nichts tun)"
   PID=$(readlink "$HOME/iCloud" | cut -d/ -f3); kill "$PID" 2>/dev/null; sleep 2
   rm -rf "$HOME/iCloud" "$HOME/icloud-quelle" "$HOME/.config/rclone"
