@@ -125,6 +125,31 @@ lucent-box entfernen gnome-calculator | tail -2
 grep -qs "package = gnome-calculator" "$APPS"/*.app && fehler "gnome-calculator nach dem Entfernen noch im Startmenü"
 cat "$OUT/settings.log"
 
+# ---- Bluetooth: der CI-Rechner hat keinen Adapter – die Antwort muss das sagen
+echo "== Bluetooth"
+lucent-box bt status | tee "$OUT/bt.log"
+grep -q "^adapter=0" "$OUT/bt.log" || fehler "bt status ohne Adapter"
+
+# ---- iCloud-Mechanik: rclone im Container hängt per FUSE ein, das System liest über
+# den Link ~/iCloud (/proc/<rclone>/root/…). Statt iCloud ein lokaler Ordner als „icloud“.
+echo "== iCloud Drive (Einhängen über rclone, Ersatz-Remote)"
+if [ -e /dev/fuse ]; then
+  lucent-box pacman -S --noconfirm --needed rclone fuse3 > "$OUT/rclone.log" 2>&1 || { fehler "rclone installieren"; tail -20 "$OUT/rclone.log"; }
+  lucent-box icloud-einhaengen 2>&1 | grep -q "nicht eingerichtet" || fehler "icloud-einhaengen ohne Einrichtung"
+  mkdir -p "$HOME/.config/rclone" "$HOME/icloud-quelle"
+  echo "hallo aus der Wolke" > "$HOME/icloud-quelle/test.txt"
+  printf '[icloud]\ntype = alias\nremote = %s/icloud-quelle\n' "$HOME" > "$HOME/.config/rclone/rclone.conf"
+  lucent-box icloud-einhaengen || fehler "icloud-einhaengen"
+  ls -la "$HOME/iCloud" || true
+  [ "$(cat "$HOME/iCloud/test.txt" 2>/dev/null)" = "hallo aus der Wolke" ] || { fehler "iCloud-Ordner nicht lesbar"; cat "$HOME/.cache/lucent/icloud.log"; }
+  echo neu > "$HOME/iCloud/neu.txt" && sleep 2 && [ -e "$HOME/icloud-quelle/neu.txt" ] || fehler "in iCloud schreiben"
+  lucent-box icloud-einhaengen || fehler "zweites Einhängen (sollte nichts tun)"
+  PID=$(readlink "$HOME/iCloud" | cut -d/ -f3); kill "$PID" 2>/dev/null; sleep 2
+  rm -rf "$HOME/iCloud" "$HOME/icloud-quelle" "$HOME/.config/rclone"
+else
+  echo "(kein /dev/fuse auf diesem Rechner – übersprungen)"
+fi
+
 kill -0 $SPID 2>/dev/null || fehler "Compositor abgestürzt"
 cmd quit
 sleep 1

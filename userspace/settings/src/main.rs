@@ -32,13 +32,14 @@ enum Page {
     Input,
     Sound,
     Network,
+    Bluetooth,
     Apps,
     Account,
     Power,
     About,
 }
 
-const PAGES: [(Page, &str); 12] = [
+const PAGES: [(Page, &str); 13] = [
     (Page::Look, "Darstellung"),
     (Page::Wallpaper, "Hintergrund"),
     (Page::Display, "Bildschirm"),
@@ -47,6 +48,7 @@ const PAGES: [(Page, &str); 12] = [
     (Page::Input, "Maus & Tastatur"),
     (Page::Sound, "Ton"),
     (Page::Network, "Netzwerk"),
+    (Page::Bluetooth, "Bluetooth"),
     (Page::Apps, "Apps"),
     (Page::Account, "Konto"),
     (Page::Power, "Energie"),
@@ -141,6 +143,13 @@ struct Pkg {
 
 #[derive(Clone)]
 enum Action {
+    /// Bluetooth (Adresse des Geräts)
+    BtPower(bool),
+    BtScan,
+    BtPair(String),
+    BtConnect(String),
+    BtDisconnect(String),
+    BtRemove(String),
     WifiScan,
     /// SSID, Passwort nötig
     WifiConnect(String, bool),
@@ -345,7 +354,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw },
             ]
         }
-        Page::Apps | Page::Wallpaper => Vec::new(),
+        Page::Apps | Page::Wallpaper | Page::Bluetooth => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -527,6 +536,7 @@ struct App {
     mods: Mods,
     layout: Layout,
     gal: Gallery,
+    bt: Bt,
 }
 
 impl App {
@@ -573,6 +583,7 @@ impl App {
             mods: Mods::default(),
             layout,
             gal: Gallery::new(),
+            bt: Bt::default(),
         }
     }
 
@@ -662,6 +673,7 @@ impl App {
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Network => self.network_groups(),
+            Page::Bluetooth => self.bt_groups(),
             Page::Display => self.display_groups(),
             Page::Sound => self.sound_groups(),
             Page::About => {
@@ -887,6 +899,9 @@ impl App {
                     if p == Page::Wallpaper {
                         self.open_wallpapers();
                     }
+                    if p == Page::Bluetooth {
+                        self.bt_run(vec!["status".into()], "Lädt …".into());
+                    }
                     if p == Page::Network {
                         net_command("scan");
                     }
@@ -930,6 +945,7 @@ impl App {
             }
             Hit::Button => self.save_password(),
             Hit::Act(i) => match self.actions.get(i).cloned() {
+                Some(a @ (Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_))) => self.bt_action(a),
                 Some(a @ (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
                 Some(Action::DiskPick(d)) => {
                     self.install_target = Some(d);
@@ -1388,7 +1404,7 @@ impl App {
         }
         if let Some(j) = &self.job {
             let what = match &j.action {
-                Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => String::new(),
+                Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => String::new(),
                 Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::Reboot => String::new(),
                 Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit | Action::SetMode(_) => String::new(),
                 Action::AppsUpdate => "Apps werden aktualisiert".to_string(),
@@ -1529,7 +1545,7 @@ impl App {
                 }
                 c.arg("suche").args(terms);
             }
-            Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) => return,
+            Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => return,
             Action::Install(p) | Action::Remove(p) => {
                 c.arg(if matches!(a, Action::Install(_)) { "installieren" } else { "entfernen" }).arg(p);
                 needs_pw = self.has_pw == Some(true);
@@ -1645,7 +1661,7 @@ impl App {
             j.last.trim_start_matches("lucent-box: ").trim_start_matches("lucent-install: ").trim_start_matches("fehler=").to_string()
         };
         self.status = Some(match (&j.action, ok) {
-            (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_), _) => (String::new(), ok),
+            (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_), _) => (String::new(), ok),
             (Action::Search, true) => {
                 self.results = parse_search(&j.out);
                 if self.results.is_empty() {
@@ -1866,6 +1882,7 @@ fn main() {
             Some("network") => Page::Network,
             Some("apps") => Page::Apps,
             Some("hintergrund") => Page::Wallpaper,
+            Some("bluetooth") => Page::Bluetooth,
             Some("power") => Page::Power,
             Some("account") => Page::Account,
             Some("about") => Page::About,
@@ -1875,6 +1892,11 @@ fn main() {
         app.page = page;
         if page == Page::About {
             app.disks = list_disks();
+        }
+        // Vorschau: LUCENT_BT=Ausgabe von `lucent-box bt status` (\n und \t als Text)
+        if page == Page::Bluetooth {
+            let demo = std::env::var("LUCENT_BT").unwrap_or_else(|_| "adapter=0".into()).replace("\\n", "\n").replace("\\t", "\t");
+            parse_bt(&demo, &mut app.bt);
         }
         if page == Page::Wallpaper {
             app.open_wallpapers();
@@ -1921,6 +1943,9 @@ fn run() -> Result<(), String> {
             app.wifi_action(Action::WifiConnect(ssid.clone(), true));
         }
     }
+    if args.get(1).map(String::as_str) == Some("bluetooth") {
+        app.click(Hit::Nav(Page::Bluetooth));
+    }
     if args.get(1).map(String::as_str) == Some("hintergrund") {
         app.click(Hit::Nav(Page::Wallpaper));
     }
@@ -1943,8 +1968,9 @@ fn run() -> Result<(), String> {
     loop {
         let mut extra = vec![lsys::PollFd::new(notify)];
         extra.extend(app.job_fds());
-        let events = win.wait(if app.gallery_busy() { 100 } else { -1 }, &mut extra)?;
+        let events = win.wait(if app.gallery_busy() || app.bt_busy() { 100 } else { -1 }, &mut extra)?;
         app.poll_gallery();
+        app.poll_bt();
         if extra.len() > 1 {
             app.pump_job();
         }
@@ -2524,5 +2550,175 @@ impl App {
             y += 17.0;
         }
         y + 10.0
+    }
+}
+
+// ---------------------------------------------------------------- Bluetooth
+
+#[derive(Clone, Debug)]
+struct BtDev {
+    mac: String,
+    name: String,
+    paired: bool,
+    connected: bool,
+}
+
+#[derive(Default)]
+struct Bt {
+    /// None = noch nie abgefragt
+    adapter: Option<bool>,
+    powered: bool,
+    devices: Vec<BtDev>,
+    /// Was gerade läuft („Suche …“, „Verbinde mit …“)
+    busy: Option<String>,
+    error: Option<String>,
+    rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+}
+
+fn parse_bt(out: &str, bt: &mut Bt) {
+    bt.devices.clear();
+    for l in out.lines() {
+        if let Some(v) = l.strip_prefix("adapter=") {
+            bt.adapter = Some(v == "1");
+        } else if let Some(v) = l.strip_prefix("strom=") {
+            bt.powered = v == "1";
+        } else if let Some(v) = l.strip_prefix("geraet=") {
+            let f: Vec<&str> = v.splitn(4, '\t').collect();
+            if f.len() == 4 {
+                bt.devices.push(BtDev { mac: f[0].into(), paired: f[1] == "1", connected: f[2] == "1", name: f[3].into() });
+            }
+        }
+    }
+    bt.devices.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
+impl App {
+    /// `lucent-box bt …` im Hintergrund
+    fn bt_run(&mut self, args: Vec<String>, label: String) {
+        if self.bt.rx.is_some() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let bin = box_bin();
+            std::thread::spawn(move || {
+                let r = Command::new(bin).arg("bt").args(&args).stdin(Stdio::null()).output();
+                let _ = tx.send(match r {
+                    Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+                    Ok(o) => {
+                        let e = String::from_utf8_lossy(&o.stderr).into_owned();
+                        Err(e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Fehler").trim_start_matches("lucent-box: ").to_string())
+                    }
+                    Err(e) => Err(e.to_string()),
+                });
+            });
+            self.bt.rx = Some(rx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = args;
+        self.bt.busy = Some(label);
+        self.bt.error = None;
+        self.dirty = true;
+    }
+
+    fn bt_busy(&self) -> bool {
+        self.bt.rx.is_some()
+    }
+
+    fn poll_bt(&mut self) {
+        let Some(rx) = &self.bt.rx else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        self.bt.rx = None;
+        self.bt.busy = None;
+        match r {
+            Ok(out) => parse_bt(&out, &mut self.bt),
+            Err(e) => {
+                self.bt.error = Some(e);
+                if self.bt.adapter.is_none() {
+                    self.bt.adapter = Some(true);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn bt_action(&mut self, a: Action) {
+        let (args, label): (Vec<&str>, String) = match &a {
+            Action::BtPower(on) => (vec![if *on { "an" } else { "aus" }], if *on { "Schalte ein …" } else { "Schalte aus …" }.into()),
+            Action::BtScan => (vec!["suchen"], "Suche Geräte (10 Sekunden) …".into()),
+            Action::BtPair(m) => (vec!["koppeln", m], "Kopple … (am Gerät den Kopplungsmodus einschalten)".into()),
+            Action::BtConnect(m) => (vec!["verbinden", m], "Verbinde …".into()),
+            Action::BtDisconnect(m) => (vec!["trennen", m], "Trenne …".into()),
+            Action::BtRemove(m) => (vec!["entfernen", m], "Entferne …".into()),
+            _ => return,
+        };
+        let args = args.into_iter().map(String::from).collect();
+        self.bt_run(args, label);
+    }
+
+    fn bt_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let mut groups = Vec::new();
+        let mut rows = Vec::new();
+        match self.bt.adapter {
+            None => rows.push(row("Bluetooth", Text(self.bt.busy.clone().unwrap_or_else(|| "Lädt …".into())))),
+            Some(false) => rows.push(row("Bluetooth", Text("Kein Bluetooth-Adapter gefunden".into()))),
+            Some(true) => {
+                let i = self.add_action(Action::BtPower(!self.bt.powered));
+                let state = if self.bt.powered { "Eingeschaltet" } else { "Ausgeschaltet" };
+                rows.push(row2("Bluetooth", state, Act(if self.bt.powered { "Ausschalten" } else { "Einschalten" }.into(), i)));
+                if let Some(b) = &self.bt.busy {
+                    rows.push(row("Status", Text(b.clone())));
+                } else {
+                    let i = self.add_action(Action::BtScan);
+                    rows.push(row("Geräte in der Nähe", Act("Suchen".into(), i)));
+                }
+                if let Some(e) = &self.bt.error {
+                    rows.push(row2("Fehler", e.clone(), Text(String::new())));
+                }
+            }
+        }
+        groups.push(Group { title: "Bluetooth", rows });
+        if self.bt.adapter != Some(true) {
+            return groups;
+        }
+        let devs = self.bt.devices.clone();
+        let mine: Vec<Row> = devs
+            .iter()
+            .filter(|d| d.paired)
+            .map(|d| {
+                let (sub, act) = if d.connected { ("Verbunden", Action::BtDisconnect(d.mac.clone())) } else { ("Nicht verbunden", Action::BtConnect(d.mac.clone())) };
+                let label = if d.connected { "Trennen" } else { "Verbinden" };
+                let i = self.add_action(act);
+                row2(d.name.clone(), sub, Act(label.into(), i))
+            })
+            .collect();
+        if !mine.is_empty() {
+            groups.push(Group { title: "Meine Geräte", rows: mine });
+        }
+        let near: Vec<Row> = devs
+            .iter()
+            .filter(|d| !d.paired)
+            .map(|d| {
+                let i = self.add_action(Action::BtPair(d.mac.clone()));
+                row2(d.name.clone(), d.mac.clone(), Act("Koppeln".into(), i))
+            })
+            .collect();
+        if !near.is_empty() {
+            groups.push(Group { title: "In der Nähe", rows: near });
+        }
+        let forget: Vec<Row> = devs
+            .iter()
+            .filter(|d| d.paired)
+            .map(|d| {
+                let i = self.add_action(Action::BtRemove(d.mac.clone()));
+                row(d.name.clone(), Act("Entfernen".into(), i))
+            })
+            .collect();
+        if !forget.is_empty() {
+            groups.push(Group { title: "Gekoppelte Geräte entfernen", rows: forget });
+        }
+        groups
     }
 }

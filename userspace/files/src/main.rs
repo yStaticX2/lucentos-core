@@ -135,6 +135,8 @@ struct App {
     clip_out: Option<String>,
     want_paste: bool,
     status: Option<(String, bool)>,
+    /// Nach dem Einhängen gleich in iCloud Drive wechseln
+    icloud_pending: bool,
     dirty: bool,
     view_h: f32,
 }
@@ -162,10 +164,8 @@ impl App {
                 places.push(Place { name: d.into(), path: h.join(d), icon });
             }
         }
-        // iCloud Drive (über rclone eingehängt, siehe ANLEITUNG-ICLOUD.md)
-        if h.join("iCloud").is_dir() {
-            places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud });
-        }
+        // iCloud Drive (rclone im Arch-Container, `lucent-box icloud`); immer da, damit man es findet
+        places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud });
         places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash });
         let mut a = App {
             k: 1.0,
@@ -194,6 +194,7 @@ impl App {
             clip_out: None,
             want_paste: false,
             status: None,
+            icloud_pending: false,
             dirty: true,
             view_h: H as f32,
         };
@@ -256,6 +257,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// iCloud Drive: einhängen, wenn eingerichtet, sonst die Einrichtung im Terminal starten
+    fn open_icloud(&mut self) {
+        let conf = std::fs::read_to_string(home().join(".config/rclone/rclone.conf")).unwrap_or_default();
+        if conf.lines().any(|l| l.trim() == "[icloud]") {
+            self.icloud_pending = true;
+            self.start(Job::icloud());
+        } else {
+            match std::process::Command::new("/bin/lucent-box").arg("icloud").stdin(std::process::Stdio::null()).spawn() {
+                Ok(mut c) => {
+                    // Aufräumen, sobald das Terminal zu ist
+                    std::thread::spawn(move || c.wait());
+                    self.status = Some(("iCloud wird im Terminal eingerichtet – danach hier nochmal auf „iCloud Drive“ klicken".into(), true));
+                }
+                Err(e) => self.status = Some((format!("lucent-box: {e}"), false)),
+            }
+            self.dirty = true;
+        }
+    }
+
     fn start(&mut self, j: Job) {
         if self.job.is_some() {
             return;
@@ -270,6 +290,9 @@ impl App {
         let Some(j) = &self.job else { return };
         if let Some(res) = j.done() {
             self.job = None;
+            if std::mem::take(&mut self.icloud_pending) && res.is_ok() && home().join("iCloud").is_dir() {
+                self.go(home().join("iCloud"), true);
+            }
             self.status = Some(match res {
                 Ok(m) => (m, true),
                 Err(m) => (m, false),
@@ -620,7 +643,11 @@ impl App {
         match h {
             Hit::Place(i) => {
                 let p = self.places[i].path.clone();
-                self.go(p, true);
+                if p == home().join("iCloud") && !p.is_dir() {
+                    self.open_icloud();
+                } else {
+                    self.go(p, true);
+                }
             }
             Hit::Back => {
                 if let Some(p) = self.history.pop() {

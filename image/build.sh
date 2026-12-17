@@ -125,7 +125,7 @@ if [ ! -d "$FW/amdgpu" ]; then
     https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git "$FW"
 fi
 # Nur die benötigten Ordner/Dateien holen (Grafik und WLAN)
-( cd "$FW" && git sparse-checkout set --no-cone '/amdgpu/' '/iwlwifi-*' '/intel/iwlwifi/' '/mediatek/WIFI_*MT79*' '/mediatek/mt7925/' '/rtw89/rtw8852b*' '/rtw89/rtw8852c*' '/rtw89/rtw8922a*' '/WHENCE' )
+( cd "$FW" && git sparse-checkout set --no-cone '/amdgpu/' '/iwlwifi-*' '/intel/iwlwifi/' '/mediatek/WIFI_*MT79*' '/mediatek/mt7925/' '/rtw89/rtw8852b*' '/rtw89/rtw8852c*' '/rtw89/rtw8922a*' '/intel/ibt-*' '/ibt-*' '/mediatek/BT_RAM_CODE_MT79*' '/mediatek/mt7925/BT_RAM_CODE_MT7925*' '/rtl_bt/rtl8852*' '/rtl_bt/rtl8922*' '/rtl_bt/rtl8761*' '/WHENCE' )
 mkdir -p "$RFS/lib/firmware/amdgpu"
 for pat in 'gc_12_0_*' 'psp_14_0_2*' 'psp_14_0_3*' 'smu_14_0_2*' 'smu_14_0_3*' 'dcn_4_0_1*' 'sdma_7_0_*' 'vcn_5_0_0*' \
            'gc_10_3_6*' 'psp_13_0_5*' 'dcn_3_1_5*' 'sdma_5_2_6*' 'vcn_3_1_2*'; do
@@ -149,6 +149,21 @@ for f in "$FW"/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin "$FW"/mediatek/
 done
 for f in "$FW"/rtw89/rtw8852b_fw*.bin "$FW"/rtw89/rtw8852c_fw*.bin "$FW"/rtw89/rtw8922a_fw*.bin; do
   [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/rtw89/"
+done
+# Bluetooth-Firmware zu denselben Funkchips: Intel (AX200 = ibt-20-*, AX210 = ibt-0041-0041,
+# BE200 = ibt-0291-0291), MediaTek, Realtek (auch USB-Sticks mit RTL8761)
+mkdir -p "$RFS/lib/firmware/intel" "$RFS/lib/firmware/rtl_bt" "$RFS/lib/firmware/mediatek/mt7925"
+find "$FW" -not -path '*/.git/*' \( -name 'ibt-20-*' -o -name 'ibt-0041-0041*' -o -name 'ibt-0291-0291*' -o -name 'ibt-0040-*' \) | while read -r f; do
+  case "$f" in */intel/*) cp -L "$f" "$RFS/lib/firmware/intel/" ;; *) cp -L "$f" "$RFS/lib/firmware/" ;; esac
+done
+for f in "$FW"/mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin "$FW"/mediatek/BT_RAM_CODE_MT7922_1_1_hdr.bin; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/mediatek/"
+done
+for f in "$FW"/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/mediatek/mt7925/"
+done
+for f in "$FW"/rtl_bt/rtl8852b* "$FW"/rtl_bt/rtl8852c* "$FW"/rtl_bt/rtl8922a* "$FW"/rtl_bt/rtl8761b*; do
+  [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/rtl_bt/"
 done
 # Funkregeln je Land (cfg80211 liest regulatory.db; Signaturprüfung ist aus)
 [ -e /lib/firmware/regulatory.db ] && cp -L /lib/firmware/regulatory.db "$RFS/lib/firmware/" || echo "WARNUNG: regulatory.db fehlt"
@@ -211,11 +226,11 @@ make -s "${KMAKE[@]}" CC="$KCC" "$KDEFCONFIG"
 env "${KMAKE[@]}" ./scripts/kconfig/merge_config.sh -m .config "$WORK/lucent-full.config" > /dev/null
 make -s "${KMAKE[@]}" CC="$KCC" olddefconfig
 # Prüfen, ob wichtige Optionen wirklich gesetzt sind (Abhängigkeiten können sie verwerfen).
-REQ="CONFIG_CFG80211 CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME CONFIG_EXT4_FS CONFIG_VFAT_FS"
+REQ="CONFIG_FUSE_FS CONFIG_CFG80211 CONFIG_USER_NS CONFIG_SECURITY_LANDLOCK CONFIG_EFI_STUB CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_USB_HID CONFIG_BLK_DEV_NVME CONFIG_EXT4_FS CONFIG_VFAT_FS"
 if [ "$LARCH" = arm64 ]; then
   REQ="$REQ CONFIG_SERIAL_AMBA_PL011_CONSOLE CONFIG_VIRTIO_INPUT CONFIG_VIRTIO_BLK CONFIG_VIRTIO_NET"
 else
-  REQ="$REQ CONFIG_MAC80211 CONFIG_IWLWIFI CONFIG_MT7921E CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS"
+  REQ="$REQ CONFIG_BT_HCIBTUSB CONFIG_BT_HIDP CONFIG_UHID CONFIG_MAC80211 CONFIG_IWLWIFI CONFIG_MT7921E CONFIG_DRM_AMDGPU CONFIG_DRM_BOCHS"
 fi
 for opt in $REQ; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }

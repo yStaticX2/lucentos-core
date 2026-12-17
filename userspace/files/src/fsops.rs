@@ -110,6 +110,20 @@ impl Job {
         self.rx.try_recv().ok()
     }
 
+    /// iCloud Drive einhängen (lucent-box startet rclone im Container)
+    pub fn icloud() -> Job {
+        Job::spawn("Verbinde mit iCloud Drive …".into(), || {
+            let out = std::process::Command::new("/bin/lucent-box").arg("icloud-einhaengen").stdin(std::process::Stdio::null()).output().map_err(|e| format!("lucent-box: {e}"))?;
+            if out.status.success() {
+                Ok("iCloud Drive verbunden".into())
+            } else {
+                let e = String::from_utf8_lossy(&out.stderr);
+                let e = e.lines().last().unwrap_or("unbekannter Fehler").trim_start_matches("lucent-box: ");
+                Err(format!("iCloud: {e}"))
+            }
+        })
+    }
+
     pub fn extract(p: PathBuf) -> Job {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Job::spawn(format!("Entpacke „{name}“"), move || match pack::archive::unpack(&p) {

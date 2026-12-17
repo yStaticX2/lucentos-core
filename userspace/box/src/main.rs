@@ -597,6 +597,319 @@ fn steam_setup(u: &User) {
     export_apps("/", INSIDE_APPS);
 }
 
+// ---------------------------------------------------------------- iCloud Drive
+//
+// rclone (Backend „iclouddrive“) läuft im Container und hängt iCloud Drive per FUSE in
+// ~/.cache/lucent/icloud ein. Der Container hat einen eigenen Mount-Namespace; das System
+// erreicht den Ordner über /proc/<rclone>/root/…, dorthin zeigt der Link ~/iCloud.
+
+const ICLOUD_MNT: &str = ".cache/lucent/icloud";
+
+fn icloud_configured(u: &User) -> bool {
+    std::fs::read_to_string(format!("{}/.config/rclone/rclone.conf", u.home)).map(|c| c.lines().any(|l| l.trim() == "[icloud]")).unwrap_or(false)
+}
+
+/// Läuft das Einhängen schon? (Link ~/iCloud zeigt auf einen lebenden rclone-Prozess)
+fn icloud_mounted(u: &User) -> bool {
+    let Ok(t) = std::fs::read_link(format!("{}/iCloud", u.home)) else { return false };
+    let t = t.to_string_lossy().into_owned();
+    let Some(pid) = t.strip_prefix("/proc/").and_then(|r| r.split('/').next()) else { return false };
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let mi = std::fs::read_to_string(format!("/proc/{pid}/mountinfo")).unwrap_or_default();
+    comm.trim() == "rclone" && mi.lines().any(|l| l.contains(ICLOUD_MNT) && l.contains("fuse"))
+}
+
+/// rclone im Container starten und ~/iCloud darauf zeigen lassen (läuft im Container)
+fn icloud_mount(u: &User) -> Result<(), String> {
+    if icloud_mounted(u) {
+        return Ok(());
+    }
+    if !Path::new("/dev/fuse").exists() {
+        return Err("Dem System fehlt FUSE (/dev/fuse) – nach dem nächsten Update vorhanden".into());
+    }
+    let mnt = format!("{}/{ICLOUD_MNT}", u.home);
+    let _ = std::fs::create_dir_all(&mnt);
+    for d in [".cache", ".cache/lucent"] {
+        let _ = std::os::unix::fs::chown(format!("{}/{d}", u.home), Some(u.uid), Some(u.gid));
+    }
+    let _ = std::os::unix::fs::chown(&mnt, Some(u.uid), Some(u.gid));
+    let log = std::fs::File::create(format!("{}/.cache/lucent/icloud.log", u.home)).map_err(|e| e.to_string())?;
+    let _ = std::os::unix::fs::chown(&format!("{}/.cache/lucent/icloud.log", u.home), Some(u.uid), Some(u.gid));
+    let mut c = Command::new("/usr/bin/rclone");
+    c.args(["mount", "icloud:", &mnt, "--vfs-cache-mode", "full", "--dir-cache-time", "30s", "--poll-interval", "0", "--volname", "iCloud Drive"]);
+    c.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+    as_user(&mut c, u);
+    unsafe {
+        c.pre_exec(|| {
+            let _ = lsys::setsid();
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().map_err(|e| format!("rclone: {e}"))?;
+    let pid = child.id();
+    for _ in 0..300 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(Some(_)) = child.try_wait() {
+            let l = std::fs::read_to_string(format!("{}/.cache/lucent/icloud.log", u.home)).unwrap_or_default();
+            let last: Vec<&str> = l.lines().rev().take(3).collect();
+            return Err(format!("rclone hat sich beendet: {}", last.into_iter().rev().collect::<Vec<_>>().join(" / ")));
+        }
+        let mi = std::fs::read_to_string(format!("/proc/{pid}/mountinfo")).unwrap_or_default();
+        if mi.lines().any(|l| l.contains(ICLOUD_MNT) && l.contains("fuse")) {
+            let link = format!("{}/iCloud", u.home);
+            // Ein alter leerer Ordner oder Link macht Platz
+            match std::fs::symlink_metadata(&link) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    let _ = std::fs::remove_file(&link);
+                }
+                Ok(m) if m.is_dir() => {
+                    if std::fs::remove_dir(&link).is_err() {
+                        return Err("~/iCloud ist ein Ordner mit Inhalt – bitte umbenennen".into());
+                    }
+                }
+                _ => {}
+            }
+            std::os::unix::fs::symlink(format!("/proc/{pid}/root{mnt}"), &link).map_err(|e| e.to_string())?;
+            let _ = std::os::unix::fs::lchown(&link, Some(u.uid), Some(u.gid));
+            return Ok(());
+        }
+    }
+    Err("iCloud antwortet nicht (Zeitüberschreitung)".into())
+}
+
+/// iCloud Drive einrichten (im Terminal: Apple-ID, Passwort, Bestätigungscode)
+fn icloud_setup(u: &User) {
+    if !Path::new("/usr/bin/rclone").exists() || !Path::new("/usr/bin/fusermount3").exists() {
+        say("rclone und FUSE installieren");
+        eprintln!("    (sudo fragt nach deinem Passwort – dasselbe wie beim Sperrbildschirm)");
+        let mut c = Command::new("sudo");
+        c.args(["pacman", "-Syu", "--needed", "--noconfirm", "rclone", "fuse3"]);
+        as_user(&mut c, u);
+        if !run(&mut c).success() {
+            die("Installation fehlgeschlagen");
+        }
+    }
+    if !icloud_configured(u) {
+        say("Bei iCloud anmelden");
+        eprintln!(
+            "    Vorher am iPhone/Mac prüfen (Einstellungen → [dein Name] → iCloud):
+                   • „Erweiterter Datenschutz“ muss AUS sein
+                   • „Auf iCloud-Daten im Web zugreifen“ muss AN sein
+                 rclone fragt gleich nach Apple-ID und Passwort, danach nach dem
+                 sechsstelligen Code, der auf deinen Apple-Geräten erscheint.
+                 Bei allen anderen Fragen einfach Enter drücken.
+"
+        );
+        let mut c = Command::new("/usr/bin/rclone");
+        c.args(["config", "create", "icloud", "iclouddrive", "--all"]);
+        as_user(&mut c, u);
+        if !run(&mut c).success() || !icloud_configured(u) {
+            die("Anmeldung nicht abgeschlossen – später nochmal: lucent-box icloud");
+        }
+    }
+    say("iCloud Drive einhängen");
+    match icloud_mount(u) {
+        Ok(()) => say("Fertig – iCloud Drive steht jetzt in „Dateien“ links in der Seitenleiste."),
+        Err(e) => die(&e),
+    }
+}
+
+// ---------------------------------------------------------------- Bluetooth
+//
+// BlueZ (bluetoothd am System-D-Bus) läuft im Container als root; die Kernel-Treiber
+// liefern Eingabegeräte über uhid/hidp nach /dev/input, Ton geht über PipeWire.
+// `lucent-box bt …` ist die Schnittstelle für die Einstellungen.
+
+fn bt_adapter() -> bool {
+    std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false)
+}
+
+fn proc_running(name: &str) -> bool {
+    std::fs::read_dir("/proc").map(|rd| rd.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).map(|c| c.trim() == name).unwrap_or(false))).unwrap_or(false)
+}
+
+fn spawn_root_daemon(prog: &str, args: &[&str]) -> bool {
+    let mut c = Command::new(prog);
+    c.args(args).env_clear().env("PATH", "/usr/bin").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            let _ = lsys::setsid();
+            Ok(())
+        });
+    }
+    c.spawn().is_ok()
+}
+
+/// BlueZ installieren (einmalig) und die Dienste starten (läuft im Container)
+fn bt_services() -> Result<(), String> {
+    if !Path::new("/usr/bin/bluetoothctl").exists() {
+        say("Bluetooth einrichten: bluez installieren");
+        let pk = ["bluez", "bluez-utils", "pipewire-audio"];
+        let ok = root_cmd(&[&["pacman", "-S", "--noconfirm", "--needed"][..], &pk].concat()) || root_cmd(&[&["pacman", "-Syu", "--noconfirm", "--needed"][..], &pk].concat());
+        if !ok {
+            return Err("bluez ließ sich nicht installieren (Internet?)".into());
+        }
+    }
+    let sock = "/run/dbus/system_bus_socket";
+    if std::os::unix::net::UnixStream::connect(sock).is_err() {
+        let _ = std::fs::create_dir_all("/run/dbus");
+        let _ = std::fs::remove_file(sock);
+        if !Path::new("/etc/machine-id").exists() {
+            root_cmd(&["dbus-uuidgen", "--ensure=/etc/machine-id"]);
+        }
+        spawn_root_daemon("/usr/bin/dbus-daemon", &["--system", "--nofork", "--nopidfile"]);
+        for _ in 0..50 {
+            if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    if !proc_running("bluetoothd") {
+        spawn_root_daemon("/usr/lib/bluetooth/bluetoothd", &["-n"]);
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if bt_ctl(&["show"]).0 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bluetoothctl ausführen: (Erfolg, Ausgabe ohne Farbcodes)
+fn bt_ctl(args: &[&str]) -> (bool, String) {
+    let out = Command::new("/usr/bin/bluetoothctl").args(args).env_clear().env("PATH", "/usr/bin").stdin(std::process::Stdio::null()).output();
+    let Ok(o) = out else { return (false, String::new()) };
+    let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+    t.push_str(&String::from_utf8_lossy(&o.stderr));
+    // ANSI-Farben und Prompt-Reste entfernen
+    let mut clean = String::new();
+    let mut esc = false;
+    for ch in t.chars() {
+        match ch {
+            '\x1b' => esc = true,
+            c if esc => {
+                if c.is_ascii_alphabetic() {
+                    esc = false;
+                }
+            }
+            '\x01' | '\x02' | '\r' => {}
+            c => clean.push(c),
+        }
+    }
+    let ok = o.status.success() && !clean.contains("not available") && !clean.contains("Failed") && !clean.contains("No default controller");
+    (ok, clean)
+}
+
+/// Bluetooth-Funk freigeben, falls per rfkill gesperrt (nur die Software-Sperre)
+fn bt_unblock() {
+    let Ok(rd) = std::fs::read_dir("/sys/class/rfkill") else { return };
+    for e in rd.flatten() {
+        if std::fs::read_to_string(e.path().join("type")).map(|t| t.trim() == "bluetooth").unwrap_or(false) {
+            let _ = std::fs::write(e.path().join("soft"), "0");
+        }
+    }
+}
+
+fn bt_macs(filter: &str) -> Vec<(String, String)> {
+    let args: Vec<&str> = if filter.is_empty() { vec!["devices"] } else { vec!["devices", filter] };
+    bt_ctl(&args)
+        .1
+        .lines()
+        .filter_map(|l| {
+            let r = l.trim().strip_prefix("Device ")?;
+            let (mac, name) = r.split_once(' ').unwrap_or((r, ""));
+            (mac.len() == 17).then(|| (mac.to_string(), name.trim().to_string()))
+        })
+        .collect()
+}
+
+fn valid_mac(m: &str) -> bool {
+    m.len() == 17 && m.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
+}
+
+/// Zustand für die Einstellungen ausgeben
+fn bt_status() {
+    let (_, show) = bt_ctl(&["show"]);
+    println!("strom={}", if show.lines().any(|l| l.trim() == "Powered: yes") { 1 } else { 0 });
+    let paired = bt_macs("Paired");
+    let connected = bt_macs("Connected");
+    for (mac, name) in bt_macs("") {
+        let p = paired.iter().any(|d| d.0 == mac);
+        let c = connected.iter().any(|d| d.0 == mac);
+        // Namenlose Geräte (nur Adresse) sind beim Suchen nur Rauschen
+        if !p && (name.is_empty() || name.replace('-', ":") == mac) {
+            continue;
+        }
+        println!("geraet={mac}\t{}\t{}\t{name}", p as u8, c as u8);
+    }
+}
+
+fn bt_command(rest: &[String]) {
+    if !bt_adapter() {
+        println!("adapter=0");
+        return;
+    }
+    if let Err(e) = bt_services() {
+        die(&e);
+    }
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    let mac = rest.get(1).map(String::as_str).unwrap_or("");
+    if !matches!(sub, "status" | "an" | "aus" | "suchen") && !valid_mac(mac) {
+        die("ungültige Geräteadresse");
+    }
+    let fail = |what: &str, out: &str| -> ! {
+        let why = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        die(&format!("{what} fehlgeschlagen{}", if why.is_empty() { String::new() } else { format!(": {why}") }));
+    };
+    match sub {
+        "status" => {}
+        "an" | "aus" => {
+            if sub == "an" {
+                bt_unblock();
+            }
+            let (ok, out) = bt_ctl(&["power", if sub == "an" { "on" } else { "off" }]);
+            if !ok {
+                fail("Schalten", &out);
+            }
+        }
+        "suchen" => {
+            bt_unblock();
+            bt_ctl(&["power", "on"]);
+            bt_ctl(&["--timeout", "10", "scan", "on"]);
+        }
+        "koppeln" => {
+            bt_ctl(&["power", "on"]);
+            let (ok, out) = bt_ctl(&["--agent", "NoInputNoOutput", "--timeout", "30", "pair", mac]);
+            if !ok && !out.contains("AlreadyExists") {
+                fail("Koppeln", &out);
+            }
+            bt_ctl(&["trust", mac]);
+            let (ok, out) = bt_ctl(&["--timeout", "20", "connect", mac]);
+            if !ok {
+                fail("Verbinden", &out);
+            }
+        }
+        "verbinden" => {
+            bt_ctl(&["power", "on"]);
+            let (ok, out) = bt_ctl(&["--timeout", "20", "connect", mac]);
+            if !ok {
+                fail("Verbinden", &out);
+            }
+        }
+        "trennen" => {
+            bt_ctl(&["disconnect", mac]);
+        }
+        "entfernen" => {
+            bt_ctl(&["remove", mac]);
+        }
+        _ => die("bt: status | an | aus | suchen | koppeln MAC | verbinden MAC | trennen MAC | entfernen MAC"),
+    }
+    println!("adapter=1");
+    bt_status();
+}
+
 /// Steam in einem Xwayland-Fenster starten und warten, bis es beendet ist
 fn steam_run(u: &User, args: &[String]) -> i32 {
     let n = (1..32).find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists()).unwrap_or(9);
@@ -637,7 +950,9 @@ fn help() {
          \x20 lucent-box run PROGRAMM…     Programm aus dem Container starten\n\
          \x20 lucent-box shell             Kommandozeile im Container\n\
          \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\
-         \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\n\
+         \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\
+         \x20 lucent-box icloud           iCloud Drive einrichten (Anmeldung im Terminal)\n\
+         \x20 lucent-box bt status        Bluetooth (an, aus, suchen, koppeln/verbinden/trennen/entfernen MAC)\n\n\
          Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
          \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
          \x20 lucent-box installieren PAKET…\n\
@@ -676,8 +991,47 @@ fn main() {
         let e = t.exec();
         die(&format!("Terminal: {e}"));
     }
+    // iCloud einrichten aus „Dateien“: auch das braucht ein Terminal
+    if cmd == "icloud" && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let mut t = Command::new("/bin/lucent-term");
+        t.args(["-e", "/bin/lucent-box", "icloud"]).uid(u.uid).gid(u.gid);
+        let e = t.exec();
+        die(&format!("Terminal: {e}"));
+    }
     match cmd.as_str() {
         "einrichten" | "setup" => setup(root, apps, &u),
+        "icloud" => {
+            if !ready(root) {
+                say("Zuerst wird der Arch-Container eingerichtet (einmalig, ~1 GB)");
+                let st = Command::new("/bin/lucent-box").arg("einrichten").uid(u.uid).status();
+                if !st.map(|s| s.success()).unwrap_or(false) {
+                    die("Einrichten fehlgeschlagen");
+                }
+            }
+            enter(root, apps);
+            sync_password(&u);
+            icloud_setup(&u);
+        }
+        "bt" => {
+            if !ready(root) {
+                die("Bluetooth braucht den Arch-Container (Einstellungen → Apps → Einrichten)");
+            }
+            enter(root, apps);
+            bt_command(&rest);
+        }
+        // Aus „Dateien“: still einhängen, wenn schon eingerichtet
+        "icloud-einhaengen" => {
+            if icloud_mounted(&u) {
+                return;
+            }
+            if !ready(root) || !icloud_configured(&u) {
+                die("iCloud ist noch nicht eingerichtet");
+            }
+            enter(root, apps);
+            if let Err(e) = icloud_mount(&u) {
+                die(&e);
+            }
+        }
         "apps" => {
             if !ready(root) {
                 die("noch nicht eingerichtet (lucent-box einrichten)");
