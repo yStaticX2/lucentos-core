@@ -42,7 +42,7 @@ pub(crate) fn klog(msg: &str) {
         let _ = writeln!(f, "lucent-install: {msg}");
     }
     if Path::new("/etc/lucent/debug").exists() {
-        if let Ok(mut f) = OpenOptions::new().write(true).custom_flags(0o4000 | 0o400).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {
+        if let Ok(mut f) = OpenOptions::new().write(true).custom_flags(0o400).open(if cfg!(target_arch = "aarch64") { "/dev/ttyAMA0" } else { "/dev/ttyS0" }) {
             let _ = writeln!(f, "lucent-install: {msg}\r");
         }
     }
