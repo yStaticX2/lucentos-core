@@ -125,6 +125,18 @@ struct App {
     focused: bool,
     view_offset: usize, // Zeilen nach oben gescrollt
     repeat: Option<(u16, Instant)>,
+    pointer: (f32, f32),
+    /// Markierung: (Anker, Ende) als (absolute Zeile, Spalte); absolute Zeile zählt ab dem
+    /// ältesten Verlaufseintrag
+    sel: Option<((usize, usize), (usize, usize))>,
+    selecting: bool,
+    last_click: Option<(Instant, (usize, usize), u8)>,
+    clip_out: Option<String>,
+    want_paste: bool,
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || "-_./~:@%+=?&#".contains(c)
 }
 
 impl App {
@@ -139,6 +151,129 @@ impl App {
         self.term.dirty = true;
     }
 
+    /// Zeile `abs` (Verlauf + Bildschirm)
+    fn line(&self, abs: usize) -> &[vt::Cell] {
+        let t = &self.term;
+        let sb = t.scrollback.len();
+        if abs < sb {
+            &t.scrollback[abs]
+        } else {
+            let y = (abs - sb).min(t.rows - 1);
+            &t.cells[y * t.cols..(y + 1) * t.cols]
+        }
+    }
+
+    /// Zelle unter dem Zeiger als (absolute Zeile, Spalte)
+    fn cell_at(&self, x: f32, y: f32) -> (usize, usize) {
+        let t = &self.term;
+        let sb = t.scrollback.len();
+        let off = self.view_offset.min(sb);
+        let row = ((y - self.pad) / self.ch).floor().clamp(0.0, (t.rows - 1) as f32) as usize;
+        let col = ((x - self.pad) / self.cw + 0.5).floor().clamp(0.0, t.cols as f32) as usize;
+        (sb - off + row, col)
+    }
+
+    fn sel_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = self.sel?;
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        (s != e).then_some((s, e))
+    }
+
+    fn selected_text(&self) -> String {
+        let Some(((l0, c0), (l1, c1))) = self.sel_range() else { return String::new() };
+        let mut out = String::new();
+        for l in l0..=l1 {
+            let line = self.line(l);
+            let a = if l == l0 { c0 } else { 0 };
+            let b = if l == l1 { c1.min(line.len()) } else { line.len() };
+            let s: String = line[a.min(b)..b].iter().map(|c| c.ch).collect();
+            out.push_str(s.trim_end());
+            if l != l1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn mouse_press(&mut self, button: u32) {
+        let at = self.cell_at(self.pointer.0, self.pointer.1);
+        if button == 0x111 {
+            // Rechtsklick: Markierung kopieren, sonst einfügen
+            if self.sel_range().is_some() {
+                self.clip_out = Some(self.selected_text());
+                self.sel = None;
+            } else {
+                self.want_paste = true;
+            }
+            self.term.dirty = true;
+            return;
+        }
+        if button == 0x112 {
+            self.want_paste = true;
+            return;
+        }
+        let now = Instant::now();
+        let clicks = match self.last_click {
+            Some((t, p, n)) if now.duration_since(t).as_millis() < 450 && p.0 == at.0 && p.1.abs_diff(at.1) <= 1 => n % 3 + 1,
+            _ => 1,
+        };
+        self.last_click = Some((now, at, clicks));
+        let line: Vec<char> = self.line(at.0).iter().map(|c| c.ch).collect();
+        match clicks {
+            2 => {
+                let mut a = at.1.min(line.len().saturating_sub(1));
+                let mut b = a;
+                if line.get(a).is_some_and(|&c| is_word(c)) {
+                    while a > 0 && is_word(line[a - 1]) {
+                        a -= 1;
+                    }
+                    while b < line.len() && is_word(line[b]) {
+                        b += 1;
+                    }
+                } else {
+                    b += 1;
+                }
+                self.sel = Some(((at.0, a), (at.0, b)));
+            }
+            3 => self.sel = Some(((at.0, 0), (at.0, line.len()))),
+            _ => {
+                self.sel = if self.mods.shift { self.sel.map(|(a, _)| (a, at)) } else { Some((at, at)) };
+                self.selecting = true;
+            }
+        }
+        self.term.dirty = true;
+    }
+
+    fn mouse_motion(&mut self, x: f32, y: f32) {
+        self.pointer = (x, y);
+        if self.selecting {
+            let at = self.cell_at(x, y);
+            if let Some((a, b)) = self.sel {
+                if b != at {
+                    self.sel = Some((a, at));
+                    self.term.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Text einfügen (mit „bracketed paste“, wenn das Programm es wünscht)
+    fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let body = text.replace("\r\n", "\r").replace('\n', "\r").replace('\x1b', "");
+        self.view_offset = 0;
+        self.sel = None;
+        if self.term.bracketed_paste {
+            self.pty.write(b"\x1b[200~");
+            self.pty.write(body.as_bytes());
+            self.pty.write(b"\x1b[201~");
+        } else {
+            self.pty.write(body.as_bytes());
+        }
+    }
+
     fn grid_for(&self, w: i32, h: i32) -> (usize, usize) {
         let cols = ((w as f32 - 2.0 * self.pad) / self.cw).floor().max(2.0) as usize;
         let rows = ((h as f32 - 2.0 * self.pad) / self.ch).floor().max(2.0) as usize;
@@ -149,6 +284,7 @@ impl App {
         let mut cv = Canvas::new(px, w, h, w);
         // Leicht durchscheinend: der Compositor legt sein Glas darunter.
         cv.clear(BG.with_alpha(0.84));
+        let sel = self.sel_range();
         let Some(font) = &self.font else { return };
         let t = &self.term;
         let asc = font.ascent(self.size);
@@ -164,6 +300,17 @@ impl App {
                 &t.cells[y * t.cols..(y + 1) * t.cols]
             };
             let y = self.pad + row as f32 * self.ch;
+            // Markierung dieser Zeile hinterlegen
+            if let Some(((l0, c0), (l1, c1))) = sel {
+                let abs = sb - off + row;
+                if abs >= l0 && abs <= l1 {
+                    let a = if abs == l0 { c0 } else { 0 };
+                    let b = if abs == l1 { c1 } else { t.cols };
+                    if b > a {
+                        cv.fill_rect(Rect::new((self.pad + a as f32 * self.cw) as i32, y as i32, ((b - a) as f32 * self.cw).ceil() as i32, self.ch.ceil() as i32), ACCENT.with_alpha(0.4));
+                    }
+                }
+            }
             for (col, cell) in line.iter().enumerate() {
                 let x = self.pad + col as f32 * self.cw;
                 let (mut fg, mut bg) = (color(cell.fg, FG), color(cell.bg, BG));
@@ -264,6 +411,36 @@ impl App {
     }
 
     fn press(&mut self, code: u16) {
+        let key = keymap::translate(self.layout, code, &self.mods);
+        let ctrl = self.mods.ctrl && !self.mods.altgr;
+        match key {
+            // Strg+Umschalt+C, oder Strg+C bei Markierung: kopieren
+            Key::Char(c) if ctrl && c.eq_ignore_ascii_case(&'c') && (self.mods.shift || self.sel_range().is_some()) => {
+                if self.sel_range().is_some() {
+                    self.clip_out = Some(self.selected_text());
+                    self.sel = None;
+                    self.term.dirty = true;
+                }
+                return;
+            }
+            // Strg+Umschalt+V und Umschalt+Einfg: einfügen
+            Key::Char(c) if ctrl && self.mods.shift && c.eq_ignore_ascii_case(&'v') => {
+                self.want_paste = true;
+                return;
+            }
+            Key::Insert if self.mods.shift => {
+                self.want_paste = true;
+                return;
+            }
+            // Strg+Umschalt+A: alles markieren
+            Key::Char(c) if ctrl && self.mods.shift && c.eq_ignore_ascii_case(&'a') => {
+                let end = self.term.scrollback.len() + self.term.cy;
+                self.sel = Some(((0, 0), (end, self.term.cols)));
+                self.term.dirty = true;
+                return;
+            }
+            _ => {}
+        }
         // Umschalt+Bild↑/↓: im Verlauf blättern
         if self.mods.shift && (code == 104 || code == 109) {
             let page = self.term.rows / 2;
@@ -273,6 +450,10 @@ impl App {
         }
         if let Some(b) = self.key_bytes(code) {
             self.view_offset = 0;
+            if self.sel.is_some() {
+                self.sel = None;
+                self.term.dirty = true;
+            }
             self.pty.write(&b);
         }
     }
@@ -315,6 +496,12 @@ fn run() -> Result<(), String> {
         focused: true,
         view_offset: 0,
         repeat: None,
+        pointer: (0.0, 0.0),
+        sel: None,
+        selecting: false,
+        last_click: None,
+        clip_out: None,
+        want_paste: false,
     };
     let repeat_delay = Duration::from_millis(settings.num("input.repeat_delay", 300.0) as u64);
     let repeat_every = Duration::from_millis((1000.0 / settings.num("input.repeat_rate", 30.0).max(1.0)) as u64);
@@ -333,7 +520,16 @@ fn run() -> Result<(), String> {
             loop {
                 match lsys::read(app.pty.master, &mut buf) {
                     Ok(0) => return Ok(()),
-                    Ok(n) => app.term.feed(&buf[..n]),
+                    Ok(n) => {
+                        // Neue Zeilen im Verlauf verschieben die Markierung mit
+                        let before = app.term.scrollback.len();
+                        app.term.feed(&buf[..n]);
+                        let after = app.term.scrollback.len();
+                        if after == before && before >= 2000 && app.sel.is_some() {
+                            // Verlauf voll: alte Zeilen fallen weg, Markierung stimmt nicht mehr
+                            app.sel = None;
+                        }
+                    }
                     Err(e) if e == lsys::Errno::EAGAIN => break,
                     Err(_) => return Ok(()), // Shell beendet
                 }
@@ -383,8 +579,22 @@ fn run() -> Result<(), String> {
                     app.term.dirty = true;
                 }
                 Event::Scale(s) => app.set_scale(s),
+                Event::Motion(x, y) => app.mouse_motion(x, y),
+                Event::Button(b, true) => app.mouse_press(b),
+                Event::Button(0x110, false) => app.selecting = false,
                 Event::Frame => {}
                 _ => {}
+            }
+        }
+
+        if let Some(t) = app.clip_out.take() {
+            if !t.is_empty() {
+                win.set_clipboard(&t);
+            }
+        }
+        if std::mem::take(&mut app.want_paste) {
+            if let Some(t) = win.clipboard() {
+                app.paste(&t);
             }
         }
 

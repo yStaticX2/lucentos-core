@@ -69,7 +69,21 @@ pub struct Window {
     viewport: u32,
     frac: u32,
     dest_set: (i32, i32),
+    /// Zwischenablage (wl_data_device)
+    data_mgr: u32,
+    data_dev: u32,
+    /// Angebote des Compositors: (Objekt, Text möglich?)
+    offers: Vec<(u32, bool)>,
+    /// Aktuelle Auswahl eines anderen Programms
+    selection: Option<u32>,
+    /// Eigene Quelle und ihr Text
+    source: u32,
+    clip_text: String,
+    /// Seriennummer der letzten Taste/des letzten Klicks (für set_selection)
+    serial: u32,
 }
+
+const TEXT_MIMES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"];
 
 fn socket_path() -> String {
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
@@ -127,6 +141,13 @@ impl Window {
             viewport: 0,
             frac: 0,
             dest_set: (0, 0),
+            data_mgr: 0,
+            data_dev: 0,
+            offers: Vec::new(),
+            selection: None,
+            source: 0,
+            clip_text: String::new(),
+            serial: 0,
         };
 
         // Registry abfragen und mit einem Sync auf die vollständige Liste warten.
@@ -196,6 +217,11 @@ impl Window {
             win.conn.send(win.seat, seat::REQ_GET_POINTER, Args::new().u(win.pointer));
             win.keyboard = win.new_id();
             win.conn.send(win.seat, seat::REQ_GET_KEYBOARD, Args::new().u(win.keyboard));
+            if let Ok(dm) = bind(&mut win, "wl_data_device_manager", 3) {
+                win.data_mgr = dm;
+                win.data_dev = win.new_id();
+                win.conn.send(dm, 1, Args::new().u(win.data_dev).u(win.seat));
+            }
         }
         win.conn.send(win.surface, surface::REQ_COMMIT, Args::new());
         win.conn.flush();
@@ -301,6 +327,56 @@ impl Window {
             let _ = r.u();
             let _ = r.u();
             eprintln!("Wayland-Fehler: {}", r.s());
+        } else if self.data_dev != 0 && m.obj == self.data_dev {
+            match m.op {
+                // data_offer: neues Angebot
+                0 => {
+                    let id = r.u();
+                    self.offers.push((id, false));
+                }
+                // selection
+                5 => {
+                    let id = r.u();
+                    // alte Angebote (außer dem neuen) verwerfen
+                    let keep = if id == 0 { None } else { Some(id) };
+                    for (o, _) in self.offers.iter().filter(|(o, _)| Some(*o) != keep) {
+                        self.conn.send(*o, 2, Args::new());
+                    }
+                    self.offers.retain(|(o, _)| Some(*o) == keep);
+                    self.selection = keep;
+                }
+                _ => {}
+            }
+        } else if let Some(o) = self.offers.iter_mut().find(|(o, _)| *o == m.obj) {
+            if m.op == 0 {
+                let mime = r.s();
+                if TEXT_MIMES.contains(&mime.as_str()) {
+                    o.1 = true;
+                }
+            }
+        } else if self.source != 0 && m.obj == self.source {
+            match m.op {
+                // send: Text in die Pipe schreiben
+                1 => {
+                    let _ = r.s();
+                    if let Some(fd) = self.conn.take_fd() {
+                        let mut d = self.clip_text.as_bytes();
+                        while !d.is_empty() {
+                            match lsys::write(fd, d) {
+                                Ok(n) if n > 0 => d = &d[n..],
+                                _ => break,
+                            }
+                        }
+                        lsys::close(fd);
+                    }
+                }
+                // cancelled: ein anderes Programm hat kopiert
+                2 => {
+                    self.conn.send(self.source, 1, Args::new());
+                    self.source = 0;
+                }
+                _ => {}
+            }
         } else if let Some(b) = self.bufs.iter_mut().find(|b| b.id == m.obj) {
             if m.op == buffer::EV_RELEASE {
                 b.busy = false;
@@ -331,7 +407,7 @@ impl Window {
                     self.events.push(Event::Motion(x, y));
                 }
                 pointer::EV_BUTTON => {
-                    let _ = r.u();
+                    self.serial = r.u();
                     let _ = r.u();
                     let b = r.u();
                     let s = r.u();
@@ -358,7 +434,7 @@ impl Window {
                     }
                 }
                 keyboard::EV_KEY => {
-                    let _ = r.u();
+                    self.serial = r.u();
                     let _ = r.u();
                     let key = r.u();
                     let state = r.u();
@@ -415,6 +491,62 @@ impl Window {
         self.buf_w = w;
         self.buf_h = h;
         true
+    }
+
+    /// Text in die Zwischenablage legen (für alle Programme)
+    pub fn set_clipboard(&mut self, text: &str) {
+        self.clip_text = text.to_string();
+        if self.data_dev == 0 {
+            return;
+        }
+        if self.source != 0 {
+            self.conn.send(self.source, 1, Args::new());
+        }
+        self.source = self.new_id();
+        self.conn.send(self.data_mgr, 0, Args::new().u(self.source));
+        for m in TEXT_MIMES {
+            self.conn.send(self.source, 0, Args::new().s(m));
+        }
+        self.conn.send(self.data_dev, 1, Args::new().u(self.source).u(self.serial));
+        self.conn.flush();
+    }
+
+    /// Text aus der Zwischenablage (eigener oder von einem anderen Programm)
+    pub fn clipboard(&mut self) -> Option<String> {
+        if self.source != 0 || self.data_dev == 0 {
+            return (!self.clip_text.is_empty()).then(|| self.clip_text.clone());
+        }
+        let offer = self.selection?;
+        if !self.offers.iter().any(|&(o, t)| o == offer && t) {
+            return None;
+        }
+        let (rd, wr) = lsys::pipe().ok()?;
+        self.conn.send_fds(offer, 1, Args::new().s(TEXT_MIMES[0]), &[wr]);
+        // flush schließt `wr` nach dem Senden
+        self.conn.flush();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let start = std::time::Instant::now();
+        loop {
+            let left = 800i32 - start.elapsed().as_millis() as i32;
+            if left <= 0 {
+                break;
+            }
+            let mut p = [lsys::PollFd::new(rd)];
+            let _ = lsys::poll(&mut p, left);
+            if !(p[0].readable() || p[0].hangup()) {
+                continue;
+            }
+            match lsys::read(rd, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+            if out.len() > 16 << 20 {
+                break;
+            }
+        }
+        lsys::close(rd);
+        Some(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Bereit zum Zeichnen? (konfiguriert und kein Bild unterwegs)

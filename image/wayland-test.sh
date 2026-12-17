@@ -47,6 +47,19 @@ cmd shot fremd-foot
 sleep 1
 kill $FOOT 2>/dev/null
 
+echo "== Zwischenablage (eigene Apps, beide Richtungen über den Compositor)"
+CLIP_BIN="$(dirname "$SHELL_BIN")/lucent-settings"
+HOME="$XDG_RUNTIME_DIR" "$CLIP_BIN" --zwischenablage setze "Grüße aus LucentOS ✓" > "$OUT/clip-setze.log" 2>&1 &
+CS=$!
+sleep 2
+GOT="$(HOME="$XDG_RUNTIME_DIR" "$CLIP_BIN" --zwischenablage lies 2> "$OUT/clip-lies.log")"
+wait $CS 2>/dev/null
+if [ "$GOT" = "Grüße aus LucentOS ✓" ]; then
+  echo "Zwischenablage: ok"
+else
+  echo "FEHLER: Zwischenablage liefert „$GOT“"; cat "$OUT/clip-setze.log" "$OUT/clip-lies.log"; clipfail=1
+fi
+
 echo "== gtk4-demo"
 gtk4-demo > "$OUT/gtk4-demo.log" 2>&1 &
 DEMO=$!
@@ -144,5 +157,9 @@ echo "---- Protokoll rund um den Klick (gtk4-widget-factory) ----"
 grep -n -E 'wl_pointer@[0-9]+\.(enter|button)|xdg_popup|get_popup|xdg_positioner|grab' "$OUT/gtk4-widget-factory.log" | head -40
 if [ $ok -ne 0 ]; then
   echo "FEHLER: Der Compositor ist abgestürzt." >&2
+  exit 1
+fi
+if [ "${clipfail:-0}" -ne 0 ]; then
+  echo "FEHLER: Die Zwischenablage funktioniert nicht." >&2
   exit 1
 fi

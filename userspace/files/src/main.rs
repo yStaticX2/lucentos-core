@@ -15,6 +15,7 @@ use lucent_ui::font::{Font, Fonts};
 use lucent_ui::icons::{Icon, IconCache};
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_ui::settings::Settings;
+use lucent_ui::textedit::{Caret, Out};
 use lucent_ui::theme::Palette;
 use lucent_wayland::client::{Event, Window};
 use std::path::{Path, PathBuf};
@@ -86,6 +87,18 @@ struct Edit {
     /// None = neuer Ordner, sonst Index in `entries`
     target: Option<usize>,
     text: String,
+    caret: Caret,
+}
+
+impl Edit {
+    /// Name ohne Endung vormarkieren (wie üblich beim Umbenennen)
+    fn new(target: Option<usize>, text: String) -> Edit {
+        let end = match text.rfind('.') {
+            Some(p) if p > 0 && target.is_some() => p,
+            _ => text.len(),
+        };
+        Edit { target, caret: Caret { pos: end, anchor: 0 }, text }
+    }
 }
 
 #[derive(Clone)]
@@ -118,6 +131,9 @@ struct App {
     edit: Option<Edit>,
     clip: Option<Clip>,
     job: Option<Job>,
+    /// Zwischenablage (Text) – die Hauptschleife reicht es ans Fenster weiter
+    clip_out: Option<String>,
+    want_paste: bool,
     status: Option<(String, bool)>,
     dirty: bool,
     view_h: f32,
@@ -175,6 +191,8 @@ impl App {
             edit: None,
             clip: None,
             job: None,
+            clip_out: None,
+            want_paste: false,
             status: None,
             dirty: true,
             view_h: H as f32,
@@ -550,12 +568,19 @@ impl App {
             None => false,
         };
         if editing {
-            let text = self.edit.as_ref().map(|e| e.text.clone()).unwrap_or_default();
+            let (text, c) = self.edit.as_ref().map(|e| (e.text.clone(), e.caret)).unwrap_or_default();
             let fr = Rect::new(x as i32 + 28, y as i32 + 4, (size_x - x - 40.0) as i32, ROW_H as i32 - 8);
             cv.fill_rrect(fr, 6.0, pal.window_solid);
             cv.stroke_rrect(fr, 6.0, pal.accent);
-            let end = self.text(cv, x + 34.0, y + 22.0, &text, 13.0, pal.text, false);
-            cv.fill_rect(Rect::new(end as i32 + 1, y as i32 + 10, 2, 15), pal.accent);
+            let tx = x + 34.0;
+            if c.has_sel() {
+                let (a, b) = c.range();
+                let (xa, xb) = (tx + self.measure(&text[..a.min(text.len())], 13.0), tx + self.measure(&text[..b.min(text.len())], 13.0));
+                cv.fill_rrect(Rect::new(xa as i32, y as i32 + 8, (xb - xa).max(1.0) as i32, 19), 3.0, pal.accent.with_alpha(0.35));
+            }
+            self.text(cv, tx, y + 22.0, &text, 13.0, pal.text, false);
+            let cx = tx + self.measure(&text[..c.pos.min(text.len())], 13.0);
+            cv.fill_rect(Rect::new(cx as i32, y as i32 + 10, 2, 15), pal.accent);
         } else {
             let t = self.fit(&name, 13.0, size_x - x - 50.0);
             self.text(cv, x + 34.0, y + 22.0, &t, 13.0, if cut { fg.mul_alpha(0.5) } else { fg }, false);
@@ -609,7 +634,7 @@ impl App {
             }
             Hit::NewFolder => {
                 self.selected.clear();
-                self.edit = Some(Edit { target: None, text: pack::archive::free_name(&self.cwd, "Neuer Ordner").file_name().unwrap().to_string_lossy().into_owned() });
+                self.edit = Some(Edit::new(None, pack::archive::free_name(&self.cwd, "Neuer Ordner").file_name().unwrap().to_string_lossy().into_owned()));
                 self.scroll = 0.0;
             }
             Hit::Paste => self.paste(),
@@ -621,7 +646,7 @@ impl App {
             }
             Hit::Rename => {
                 if let Some(&i) = self.selected.first() {
-                    self.edit = Some(Edit { target: Some(i), text: self.entries[i].name.clone() });
+                    self.edit = Some(Edit::new(Some(i), self.entries[i].name.clone()));
                 }
             }
             Hit::Trash => self.trash(),
@@ -678,11 +703,11 @@ impl App {
             match key {
                 Key::Enter => self.commit_edit(),
                 Key::Escape => self.edit = None,
-                Key::Backspace => {
-                    ed.text.pop();
-                }
-                Key::Char(c) if !self.mods.ctrl && ed.text.len() < 250 => ed.text.push(c),
-                _ => {}
+                _ => match ed.caret.key(&mut ed.text, key, &self.mods, 250, false) {
+                    Out::Copy(t) | Out::Cut(t) => self.clip_out = Some(t),
+                    Out::Paste => self.want_paste = true,
+                    _ => {}
+                },
             }
             return;
         }
@@ -698,6 +723,7 @@ impl App {
                 let v = self.sel_paths();
                 if !v.is_empty() {
                     self.status = Some((format!("{} kopiert – mit Strg+V einfügen", count(v.len())), true));
+                    self.clip_out = Some(v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
                     self.clip = Some(Clip::Copy(v));
                 }
             }
@@ -711,11 +737,11 @@ impl App {
             Key::Char('v') | Key::Char('V') if self.mods.ctrl => self.paste(),
             Key::Char('n') | Key::Char('N') if self.mods.ctrl && self.mods.shift => {
                 self.selected.clear();
-                self.edit = Some(Edit { target: None, text: "Neuer Ordner".into() });
+                self.edit = Some(Edit::new(None, "Neuer Ordner".into()));
             }
             Key::F(2) => {
                 if let Some(i) = cur {
-                    self.edit = Some(Edit { target: Some(i), text: self.entries[i].name.clone() });
+                    self.edit = Some(Edit::new(Some(i), self.entries[i].name.clone()));
                 }
             }
             Key::Delete => self.trash(),
@@ -845,6 +871,15 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
                 Event::Key(code, pressed) => app.key(code as u16, pressed),
                 Event::Focus(false) => app.mods = Mods::default(),
                 _ => {}
+            }
+        }
+        if let Some(t) = app.clip_out.take() {
+            win.set_clipboard(&t);
+        }
+        if std::mem::take(&mut app.want_paste) {
+            if let (Some(t), Some(ed)) = (win.clipboard(), app.edit.as_mut()) {
+                ed.caret.insert(&mut ed.text, &t, 250);
+                app.dirty = true;
             }
         }
         if app.dirty && win.can_draw() {

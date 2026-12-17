@@ -23,6 +23,7 @@ pub mod inflate;
 pub mod png;
 pub mod raster;
 pub mod settings;
+pub mod textedit;
 pub mod theme;
 pub mod time;
 

@@ -60,6 +60,7 @@ pub mod nr {
     pub const LISTEN: usize = 50;
     pub const SETSOCKOPT: usize = 54;
     pub const GETSOCKOPT: usize = 55;
+    pub const PIPE2: usize = 293;
     pub const WAIT4: usize = 61;
     pub const KILL: usize = 62;
     pub const FCNTL: usize = 72;
@@ -133,6 +134,7 @@ pub mod nr {
     pub const RECVFROM: usize = 207;
     pub const SETSOCKOPT: usize = 208;
     pub const GETSOCKOPT: usize = 209;
+    pub const PIPE2: usize = 59;
     pub const SENDMSG: usize = 211;
     pub const RECVMSG: usize = 212;
     pub const MUNMAP: usize = 215;
@@ -249,6 +251,12 @@ pub fn close(fd: i32) {
 }
 pub fn read(fd: i32, buf: &mut [u8]) -> Result<usize> {
     unsafe { syscall(nr::READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) }
+}
+/// Pipe (lesen, schreiben), mit O_CLOEXEC
+pub fn pipe() -> Result<(i32, i32)> {
+    let mut f = [0i32; 2];
+    unsafe { syscall(nr::PIPE2, f.as_mut_ptr() as usize, O_CLOEXEC, 0) }?;
+    Ok((f[0], f[1]))
 }
 pub fn write(fd: i32, buf: &[u8]) -> Result<usize> {
     unsafe { syscall(nr::WRITE, fd as usize, buf.as_ptr() as usize, buf.len()) }

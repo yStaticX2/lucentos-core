@@ -8,6 +8,7 @@
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::settings::Settings;
+use lucent_ui::textedit::{Caret, MouseSel, Out};
 use lucent_ui::theme::Palette;
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_wayland::client::{Event, Window};
@@ -505,6 +506,15 @@ struct App {
     installed: Vec<(String, String)>,
     status: Option<(String, bool)>,
     focus_field: Option<usize>,
+    /// Schreibmarke/Markierung im fokussierten Feld (gehört zu `caret_field`)
+    caret: Caret,
+    caret_field: Option<usize>,
+    msel: MouseSel,
+    /// Textanfang (x) und „Passwortfeld?“ je Feld, beim Zeichnen gemerkt
+    field_geo: [(f32, f32, bool); 9],
+    /// Für die Zwischenablage (die Hauptschleife reicht es ans Fenster weiter)
+    clip_out: Option<String>,
+    want_paste: bool,
     msg: Option<(String, bool)>,
     mods: Mods,
     layout: Layout,
@@ -544,6 +554,12 @@ impl App {
             installed: Vec::new(),
             status: None,
             focus_field: None,
+            caret: Caret::default(),
+            caret_field: None,
+            msel: MouseSel::default(),
+            field_geo: [(0.0, 0.0, false); 9],
+            clip_out: None,
+            want_paste: false,
             msg: None,
             mods: Mods::default(),
             layout,
@@ -743,12 +759,21 @@ impl App {
                 if focused {
                     cv.stroke_rrect(Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), 8.0, 2.0, &Paint::Solid(pal.accent), true);
                 }
-                let n = self.fields[*i].chars().count().min(26);
+                self.sync_caret();
+                self.field_geo[*i] = (x + 10.0, cy, true);
+                let t = &self.fields[*i];
+                let n = t.chars().count().min(26);
+                let idx = |b: usize| t[..b.min(t.len())].chars().count().min(26) as f32;
+                if focused && self.caret.has_sel() {
+                    let (a, b) = self.caret.range();
+                    let (xa, xb) = (x + 10.0 + idx(a) * 8.5, x + 10.0 + idx(b) * 8.5);
+                    cv.fill_rrect_f(xa, cy - 9.0, xb - xa, 18.0, 4.0, &Paint::Solid(pal.accent.with_alpha(0.35)), true);
+                }
                 for k in 0..n {
                     cv.fill_circle(x + 14.0 + k as f32 * 8.5, cy, 3.0, pal.text);
                 }
                 if focused {
-                    let cx = x + 10.0 + n as f32 * 8.5;
+                    let cx = x + 10.0 + idx(self.caret.pos) * 8.5;
                     cv.fill_rect(Rect::new(cx as i32, (cy - 8.0) as i32, 2, 16), pal.accent);
                 }
                 self.hits.push((Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), Hit::Field(*i)));
@@ -776,13 +801,29 @@ impl App {
                     cv.stroke_rrect(Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), 8.0, 2.0, &Paint::Solid(pal.accent), true);
                 }
                 let t = self.fields[*i].clone();
+                self.sync_caret();
                 if t.is_empty() && !focused {
                     self.text(cv, x + 10.0, cy + 4.5, placeholder, 13.0, pal.text_dim, false);
+                    self.field_geo[*i] = (x + 10.0, cy, false);
                 } else {
-                    let tw = self.text(cv, x + 10.0, cy + 4.5, &t, 13.0, pal.text, false);
-                    if focused {
-                        cv.fill_rect(Rect::new((x + 11.0 + tw) as i32, (cy - 8.0) as i32, 2, 16), pal.accent);
+                    // Langer Text: so verschieben, dass die Schreibmarke sichtbar bleibt
+                    let c = if focused { self.caret } else { Caret::at_end(&t) };
+                    let cx = self.measure(&t[..c.pos.min(t.len())], 13.0, false);
+                    let shift = (cx - (fw - 24.0)).max(0.0);
+                    let tx = x + 10.0 - shift;
+                    self.field_geo[*i] = (tx, cy, false);
+                    cv.set_clip(Rect::new((x + 4.0) as i32, (cy - fh / 2.0) as i32, (fw - 8.0) as i32, fh as i32));
+                    if focused && c.has_sel() {
+                        let (a, b) = c.range();
+                        let xa = tx + self.measure(&t[..a], 13.0, false);
+                        let xb = tx + self.measure(&t[..b], 13.0, false);
+                        cv.fill_rrect_f(xa, cy - 9.0, xb - xa, 18.0, 4.0, &Paint::Solid(pal.accent.with_alpha(0.35)), true);
                     }
+                    self.text(cv, tx, cy + 4.5, &t, 13.0, pal.text, false);
+                    if focused {
+                        cv.fill_rect(Rect::new((tx + cx) as i32, (cy - 8.0) as i32, 2, 16), pal.accent);
+                    }
+                    cv.reset_clip();
                 }
                 self.hits.push((Rect::new(x as i32, (cy - fh / 2.0) as i32, fw as i32, fh as i32), Hit::Field(*i)));
             }
@@ -855,6 +896,11 @@ impl App {
             }
             Hit::Field(i) => {
                 self.focus_field = Some(i);
+                self.sync_caret();
+                let idx = self.field_index_at(i, self.pointer.0);
+                let t = self.fields[i].clone();
+                let shift = self.mods.shift;
+                self.msel.press(&mut self.caret, &t, idx, shift);
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
@@ -937,10 +983,21 @@ impl App {
             (_, true) => vec![0, 1, 2],
             _ => vec![1, 2],
         };
-        match keymap::translate(self.layout, code, &self.mods) {
-            Key::Char(c) if !self.mods.ctrl && self.fields[i].len() < 200 => self.fields[i].push(c),
-            Key::Backspace => {
-                self.fields[i].pop();
+        self.sync_caret();
+        let key = keymap::translate(self.layout, code, &self.mods);
+        match key {
+            Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Home | Key::End | Key::Insert => {
+                let secret = self.field_geo[i].2;
+                let mods = self.mods;
+                let mut c = self.caret;
+                match c.key(&mut self.fields[i], key, &mods, 200, secret) {
+                    Out::Ignored => return,
+                    Out::Copy(t) => self.clip_out = Some(t),
+                    Out::Cut(t) => self.clip_out = Some(t),
+                    Out::Paste => self.want_paste = true,
+                    Out::Moved | Out::Changed => {}
+                }
+                self.caret = c;
             }
             Key::Tab | Key::Down => {
                 let p = order.iter().position(|&x| x == i).unwrap_or(0);
@@ -1642,8 +1699,50 @@ impl App {
         }
     }
 
+    /// Fokus gewechselt? Dann Schreibmarke ans Ende
+    fn sync_caret(&mut self) {
+        if self.caret_field != self.focus_field {
+            self.caret_field = self.focus_field;
+            self.caret = self.focus_field.map(|i| Caret::at_end(&self.fields[i])).unwrap_or_default();
+        }
+        if let Some(i) = self.focus_field {
+            self.caret.fix(&self.fields[i]);
+        }
+    }
+
+    /// Byte-Position im Feld `i` an der x-Koordinate
+    fn field_index_at(&self, i: usize, x: f32) -> usize {
+        let (x0, _, secret) = self.field_geo[i];
+        let t = &self.fields[i];
+        if secret {
+            Caret::index_at(t, x - x0, |p| p.chars().count() as f32 * 8.5)
+        } else {
+            Caret::index_at(t, x - x0, |p| self.measure(p, 13.0, false))
+        }
+    }
+
+    /// Text aus der Zwischenablage ins fokussierte Feld
+    fn paste(&mut self, text: &str) {
+        let Some(i) = self.focus_field else { return };
+        self.sync_caret();
+        let mut c = self.caret;
+        c.insert(&mut self.fields[i], text, 200);
+        self.caret = c;
+        self.msg = None;
+        self.dirty = true;
+    }
+
     fn motion(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        if self.msel.dragging() {
+            if let Some(i) = self.focus_field {
+                let idx = self.field_index_at(i, x);
+                if self.msel.drag(&mut self.caret, idx) {
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
         if self.drag.is_some() {
             self.drag_to(x);
             return;
@@ -1662,6 +1761,48 @@ impl App {
             self.scroll = s;
             self.dirty = true;
         }
+    }
+}
+
+fn clip_test(what: &str, text: &str) -> i32 {
+    let mut win = match Window::open("Zwischenablage", "clip-test", 120, 60) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let start = std::time::Instant::now();
+    let mut set = false;
+    while start.elapsed().as_secs() < 6 {
+        let Ok(evs) = win.wait(100, &mut []) else { return 2 };
+        for e in evs {
+            if matches!(e, Event::Configure { .. }) && win.can_draw() {
+                win.draw(|px, _, _| px.fill(0xff20_2020));
+            }
+        }
+        if !win.configured || start.elapsed().as_millis() < 500 {
+            continue;
+        }
+        match what {
+            "setze" if !set => {
+                win.set_clipboard(text);
+                set = true;
+                eprintln!("Zwischenablage gesetzt");
+            }
+            "lies" => {
+                if let Some(t) = win.clipboard() {
+                    println!("{t}");
+                    return 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    if what == "setze" {
+        0
+    } else {
+        1
     }
 }
 
@@ -1685,6 +1826,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // Test der Zwischenablage: `--zwischenablage setze TEXT` / `--zwischenablage lies`
+    if args.len() > 2 && args[1] == "--zwischenablage" {
+        std::process::exit(clip_test(&args[2], args.get(3).map(|s| s.as_str()).unwrap_or("")));
     }
     if args.len() > 2 && args[1] == "--preview" {
         let page = match args.get(3).map(|s| s.as_str()) {
@@ -1790,7 +1935,10 @@ fn run() -> Result<(), String> {
                         app.click(h);
                     }
                 }
-                Event::Button(0x110, false) => app.drag = None,
+                Event::Button(0x110, false) => {
+                    app.drag = None;
+                    app.msel.release();
+                }
                 Event::Scroll(_, dy) => app.scroll_by(dy, vh as f32 / app.k),
                 Event::PointerLeave => {
                     app.drag = None;
@@ -1801,6 +1949,15 @@ fn run() -> Result<(), String> {
                 Event::Key(code, pressed) => app.key(code as u16, pressed),
                 Event::Focus(false) => app.mods = Mods::default(),
                 _ => {}
+            }
+        }
+        // Zwischenablage
+        if let Some(t) = app.clip_out.take() {
+            win.set_clipboard(&t);
+        }
+        if std::mem::take(&mut app.want_paste) {
+            if let Some(t) = win.clipboard() {
+                app.paste(&t);
             }
         }
         if app.dirty && win.can_draw() {
