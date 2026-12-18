@@ -51,7 +51,9 @@ warte() {
 }
 warte
 shot boot
-# Erster Start: Fenster „LucentOS wurde aktualisiert“ mit Enter schließen
+# Erster Start: anmelden (ohne Passwort: Enter), dann Fenster „LucentOS wurde aktualisiert“ schließen
+mon "sendkey ret"
+sleep 3
 mon "sendkey ret"
 sleep 2
 
