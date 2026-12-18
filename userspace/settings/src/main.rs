@@ -1367,7 +1367,7 @@ impl App {
                 u.push(row("Passwort", Field(6)));
             }
             if get("zugang") == "nein" || self.token_edit {
-                u.push(row2("Lesezugang (GitHub-Token)", "Für Updates aus dem privaten Repo – nur Leserechte", Field(8)));
+                u.push(row2("Lesezugang (GitHub-Token)", "Nur nötig bei einem privaten Repo – leer speichern entfernt ihn", Field(8)));
                 let save = self.add_action(Action::TokenSave);
                 let stick = self.add_action(Action::TokenStick);
                 u.push(row("", Act("Speichern".into(), save)));
@@ -1631,13 +1631,8 @@ impl App {
                     }
                     Action::TokenSave => {
                         c.arg("zugang");
+                        // Leeres Feld entfernt den Lesezugang (öffentliches Repo braucht keinen)
                         let t = self.fields[8].trim().to_string();
-                        if t.is_empty() {
-                            self.status = Some(("Bitte zuerst den Token eingeben".into(), false));
-                            self.focus_field = Some(8);
-                            self.dirty = true;
-                            return;
-                        }
                         extra = Some(t);
                     }
                     _ => {
