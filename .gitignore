@@ -6,3 +6,6 @@ image-download/
 mac/build/
 web-vorschau/*.ttf
 web-vorschau/*.wasm
+TOKEN
+*.pem
+lucentos-zugang.txt
