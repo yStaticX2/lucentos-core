@@ -450,11 +450,19 @@ fn export_apps(root: &str, out: &str) {
             }
         }
     }
-    let Ok(rd) = std::fs::read_dir(&src) else { return };
     let owners = desktop_owners(root);
     let mut n = 0;
-    for e in rd.flatten() {
-        let p = e.path();
+    // Pakete aus Arch, dazu Flathub-Apps (Flatpak legt ihre Einträge unter exports/ ab)
+    let mut files: Vec<(std::path::PathBuf, bool)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&src) {
+        files.extend(rd.flatten().map(|e| (e.path(), false)));
+    }
+    for dir in flatpak_export_dirs(root) {
+        if let Ok(rd) = std::fs::read_dir(dir.join("share/applications")) {
+            files.extend(rd.flatten().map(|e| (e.path(), true)));
+        }
+    }
+    for (p, flat) in files {
         if p.extension().is_none_or(|x| x != "desktop") {
             continue;
         }
@@ -462,9 +470,17 @@ fn export_apps(root: &str, out: &str) {
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
         let icon = find_icon(root, &app.2).unwrap_or(app.2.clone());
-        let exec = if id == "steam" { "/bin/lucent-box steam".to_string() } else { format!("/bin/lucent-box run {}", app.1) };
+        let exec = if flat {
+            format!("/bin/lucent-box flathub starten {id}")
+        } else if id == "steam" {
+            "/bin/lucent-box steam".to_string()
+        } else {
+            format!("/bin/lucent-box run {}", app.1)
+        };
         let mut body = format!("name = {}\nexec = {exec}\nicon = {}\nkeywords = {}\n", app.0, icon, app.3);
-        if let Some(pkg) = owners.get(&id) {
+        if flat {
+            body.push_str(&format!("flatpak = {id}\n"));
+        } else if let Some(pkg) = owners.get(&id) {
             body.push_str(&format!("package = {pkg}\n"));
         }
         if std::fs::write(Path::new(out).join(format!("box-{id}.app")), body).is_ok() {
@@ -472,6 +488,98 @@ fn export_apps(root: &str, out: &str) {
         }
     }
     eprintln!("    {n} Apps im Startmenü");
+}
+
+/// Export-Ordner von Flatpak (systemweit und pro Benutzer)
+fn flatpak_export_dirs(root: &str) -> Vec<std::path::PathBuf> {
+    let mut v = vec![Path::new(root).join("var/lib/flatpak/exports")];
+    // /home teilen Container und Grundsystem: immer den echten Pfad nehmen
+    if let Ok(rd) = std::fs::read_dir("/home") {
+        for e in rd.flatten() {
+            v.push(e.path().join(".local/share/flatpak/exports"));
+        }
+    }
+    v.into_iter().filter(|d| d.is_dir()).collect()
+}
+
+fn valid_app_id(id: &str) -> bool {
+    id.split('.').count() >= 2 && id.len() < 256 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
+fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    let ids: Vec<String> = rest.iter().skip(1).cloned().collect();
+    if ids.iter().any(|i| !valid_app_id(i)) {
+        die("ungültige App-ID");
+    }
+    let has_flatpak = Path::new(root).join("usr/bin/flatpak").exists();
+    match sub {
+        "status" => {
+            println!("container={}", if ready(root) { "ja" } else { "nein" });
+            println!("flatpak={}", if has_flatpak { "ja" } else { "nein" });
+            if !has_flatpak {
+                return 0;
+            }
+        }
+        "einrichten" => {
+            if !ready(root) {
+                die("zuerst den Arch-Container einrichten (Einstellungen → Apps)");
+            }
+            authorize();
+        }
+        "installieren" | "entfernen" | "starten" | "aktualisieren" | "liste" => {
+            if !has_flatpak {
+                die("Flathub ist noch nicht eingerichtet");
+            }
+        }
+        _ => die("flathub: einrichten | installieren ID | entfernen ID | aktualisieren | liste | starten ID"),
+    }
+    enter(root, apps);
+    let flat = |args: &[&str]| {
+        let mut c = Command::new("flatpak");
+        c.arg("--user").args(args);
+        as_user(&mut c, u);
+        c
+    };
+    match sub {
+        "einrichten" => {
+            sync_password(u);
+            let mut c = Command::new("pacman");
+            c.args(["-S", "--noconfirm", "--needed", "--noprogressbar", "--color", "never", "flatpak"]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
+            if !run(&mut c).success() {
+                return 1;
+            }
+            let st = run(&mut flat(&["remote-add", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"]));
+            st.code().unwrap_or(1)
+        }
+        "status" | "liste" => {
+            let out = flat(&["list", "--app", "--columns=application"]).output();
+            if let Ok(o) = out {
+                for l in String::from_utf8_lossy(&o.stdout).lines().filter(|l| valid_app_id(l.trim())) {
+                    println!("app={}", l.trim());
+                }
+            }
+            0
+        }
+        "starten" => {
+            let Some(id) = ids.first() else { die("welche App?") };
+            session_services(u);
+            let e = flat(&["run", id]).exec();
+            die(&format!("flatpak: {e}"));
+        }
+        _ => {
+            let mut args: Vec<&str> = match sub {
+                "installieren" => vec!["install", "-y", "--noninteractive", "flathub"],
+                "entfernen" => vec!["uninstall", "-y", "--noninteractive"],
+                _ => vec!["update", "-y", "--noninteractive"],
+            };
+            args.extend(ids.iter().map(String::as_str));
+            let st = run(&mut flat(&args));
+            export_apps("/", INSIDE_APPS);
+            st.code().unwrap_or(1)
+        }
+    }
 }
 
 /// PNG-Symbol im Container suchen; Ergebnis als Pfad im Grundsystem (für die Shell)
@@ -485,6 +593,17 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
     } else {
         for size in ["64x64", "96x96", "128x128", "48x48", "256x256", "512x512", "32x32"] {
             cands.push(format!("/usr/share/icons/hicolor/{size}/apps/{name}.png"));
+        }
+        // Flathub-Apps: Symbole aus den Export-Ordnern (Pfad im Grundsystem)
+        for d in flatpak_export_dirs(root) {
+            for size in ["64x64", "128x128", "96x96", "48x48", "256x256", "512x512"] {
+                let p = d.join(format!("share/icons/hicolor/{size}/apps/{name}.png"));
+                if p.is_file() {
+                    let p = p.to_string_lossy().into_owned();
+                    // Im Container (root "/") liegt das Systemverzeichnis im Grundsystem unter ROOT
+                    return Some(if p.starts_with("/home/") || root != "/" { p } else { format!("{ROOT}{p}") });
+                }
+            }
         }
         cands.push(format!("/usr/share/pixmaps/{name}.png"));
     }
@@ -1044,6 +1163,7 @@ fn main() {
                 die(&e);
             }
         }
+        "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
         "apps" => {
             if !ready(root) {
                 die("noch nicht eingerichtet (lucent-box einrichten)");
