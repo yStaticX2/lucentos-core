@@ -411,6 +411,7 @@ impl Desktop {
                 }
             }
         }
+        self.retile();
     }
 
     /// Uhrzeit und Netzwerkstatus aktualisieren. Gibt die Sekunden bis zur nächsten Minute zurück.
@@ -468,7 +469,25 @@ impl Desktop {
 
     // ------------------------------------------------------------------ Leiste
 
+    /// Stil „Durchgehend“: über die ganze Breite am Rand, transparent (wie macOS)
+    fn bar_full(&self) -> bool {
+        self.settings.get("bar.style") == "full"
+    }
+
+    /// Abstand der Leiste zum Rand (durchgehend: keiner)
+    fn bar_margin(&self) -> i32 {
+        if self.bar_full() {
+            0
+        } else {
+            self.px(self.settings.num("bar.margin", 8.0))
+        }
+    }
+
     fn bar_rect(&self) -> Rect {
+        if self.bar_full() {
+            let h = self.px(self.settings.num("bar.height", 38.0));
+            return Rect::new(0, self.bar_y(), self.w, h);
+        }
         let items = self.bar_items();
         let l = items.first().map(|i| i.rect.x).unwrap_or(0) - self.px(6.0);
         let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + self.px(6.0);
@@ -483,7 +502,7 @@ impl Desktop {
     /// Oberkante der Leiste – beim automatischen Ausblenden aus dem Bild geschoben
     fn bar_y(&self) -> i32 {
         let h = self.px(self.settings.num("bar.height", 38.0));
-        let m = self.px(self.settings.num("bar.margin", 8.0));
+        let m = self.bar_margin();
         let bottom = self.settings.get("bar.position") == "bottom";
         let y = if bottom { self.h - m - h } else { m };
         if !self.autohide() {
@@ -509,7 +528,7 @@ impl Desktop {
             let shown = self.bar_vis.to > 0.5;
             let full = {
                 let h = self.px(self.settings.num("bar.height", 38.0));
-                let m = self.px(self.settings.num("bar.margin", 8.0));
+                let m = self.bar_margin();
                 if bottom {
                     y >= (self.h - h - 2 * m - self.px(12.0)) as f32
                 } else {
@@ -530,7 +549,7 @@ impl Desktop {
     /// Streifen, in dem sich die Leiste bewegt
     fn bar_strip_damage(&mut self) {
         let h = self.px(self.settings.num("bar.height", 38.0));
-        let m = self.px(self.settings.num("bar.margin", 8.0));
+        let m = self.bar_margin();
         let span = h + 2 * m + self.px(40.0);
         let r = if self.settings.get("bar.position") == "bottom" { Rect::new(0, self.h - span, self.w, span) } else { Rect::new(0, 0, self.w, span) };
         self.add_damage(r);
@@ -606,6 +625,47 @@ impl Desktop {
         }
 
         let gap = self.px(2.0);
+        if self.bar_full() {
+            // Links Logo, Arbeitsflächen und Apps; rechts Status und Uhr
+            let right = |k: &BarKind| matches!(k, BarKind::Tray | BarKind::Wifi | BarKind::Volume | BarKind::Clock | BarKind::Search | BarKind::Power);
+            let trim = |mut v: Vec<(BarKind, i32)>| {
+                while v.first().is_some_and(|l| l.0 == BarKind::Sep) {
+                    v.remove(0);
+                }
+                while v.last().is_some_and(|l| l.0 == BarKind::Sep) {
+                    v.pop();
+                }
+                v
+            };
+            // Trennstriche gehören zur Gruppe des vorigen Moduls
+            let mut left = Vec::new();
+            let mut rgt = Vec::new();
+            let mut last_right = false;
+            for k in kinds {
+                let is_r = if k.0 == BarKind::Sep { last_right } else { right(&k.0) };
+                last_right = is_r;
+                if is_r {
+                    rgt.push(k);
+                } else {
+                    left.push(k);
+                }
+            }
+            let (left, rgt) = (trim(left), trim(rgt));
+            let edge = self.px(8.0);
+            let mut out = Vec::new();
+            let mut x = edge;
+            for (kind, w) in left {
+                out.push(BarItem { kind, rect: Rect::new(x, iy, w, ih) });
+                x += w + gap;
+            }
+            let total: i32 = rgt.iter().map(|k| k.1).sum::<i32>() + gap * (rgt.len() as i32 - 1).max(0);
+            let mut x = self.w - edge - total;
+            for (kind, w) in rgt {
+                out.push(BarItem { kind, rect: Rect::new(x, iy, w, ih) });
+                x += w + gap;
+            }
+            return out;
+        }
         let total: i32 = kinds.iter().map(|k| k.1).sum::<i32>() + gap * (kinds.len() as i32 - 1);
         let mut x = (self.w - total) / 2;
         kinds
@@ -624,7 +684,14 @@ impl Desktop {
             return;
         }
         let s = self.s;
-        glass::panel(cv, bar, bar.h as f32 / 2.0, &self.pal, false);
+        if self.bar_full() {
+            // Durchgehend: durchscheinender Streifen mit feiner Linie zum Bild
+            glass::panel(cv, bar, 0.0, &self.pal, false);
+            let line = if self.settings.get("bar.position") == "bottom" { Rect::new(0, bar.y, bar.w, 1) } else { Rect::new(0, bar.bottom() - 1, bar.w, 1) };
+            cv.fill_rect(line, self.pal.fg.with_alpha(0.08));
+        } else {
+            glass::panel(cv, bar, bar.h as f32 / 2.0, &self.pal, false);
+        }
         let items = self.bar_items();
         let focused_app = self.focused().and_then(|id| self.windows.iter().find(|w| w.id == id)).map(|w| w.app_id.clone());
         for (i, it) in items.iter().enumerate() {
@@ -1261,6 +1328,7 @@ impl Desktop {
         });
         self.damage_window(id);
         self.bar_changed();
+        self.retile();
         id
     }
 
@@ -1369,6 +1437,7 @@ impl Desktop {
             self.drag = None;
         }
         self.bar_changed();
+        self.retile();
     }
 
     /// App möchte verschoben werden (xdg_toplevel.move): Ziehen mit dem Zeiger beginnen.
@@ -1482,6 +1551,68 @@ impl Desktop {
         Rect::new(l(a.x, b.x), l(a.y, b.y), l(a.w, b.w).max(1), l(a.h, b.h).max(1))
     }
 
+    fn tiling(&self) -> bool {
+        self.settings.bool("windows.tiling")
+    }
+
+    /// Tiling wie Hyprland („dwindle“): die Fenster der Arbeitsfläche teilen sich den
+    /// Platz; jedes weitere Fenster halbiert den übrigen Platz entlang der längeren Seite.
+    fn retile(&mut self) {
+        if !self.tiling() {
+            return;
+        }
+        let mut ids: Vec<u32> = self.windows.iter().filter(|w| w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max).map(|w| w.id).collect();
+        ids.sort_unstable();
+        let wa = self.work_area();
+        // Abstände aus Einstellungen → Fenster (work_area hat schon 8 px Rand)
+        let out = (self.px(self.settings.num("windows.gaps_out", 12.0)) - self.px(8.0)).max(0);
+        let gin = self.px(self.settings.num("windows.gaps_in", 6.0));
+        let mut rest = wa.inset(out);
+        let n = ids.len();
+        for (i, id) in ids.into_iter().enumerate() {
+            let r = if i + 1 == n {
+                rest
+            } else if rest.w >= rest.h {
+                let half = (rest.w - gin) / 2;
+                let r = Rect::new(rest.x, rest.y, half, rest.h);
+                rest = Rect::new(rest.x + half + gin, rest.y, rest.w - half - gin, rest.h);
+                r
+            } else {
+                let half = (rest.h - gin) / 2;
+                let r = Rect::new(rest.x, rest.y, rest.w, half);
+                rest = Rect::new(rest.x, rest.y + half + gin, rest.w, rest.h - half - gin);
+                r
+            };
+            if self.windows.iter().any(|w| w.id == id && w.frame != r) {
+                self.glide_to(id, r);
+            }
+        }
+    }
+
+    /// Weich in einen neuen Rahmen gleiten
+    fn glide_to(&mut self, id: u32, r: Rect) {
+        if self.drag.is_none() {
+            let now = self.last_input;
+            let d = self.anim_ms(300);
+            let vf = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or_default();
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                w.geo_from = vf;
+                w.geo = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: d, curve: anim::SOFT };
+            }
+            self.add_damage(vf.inset(-self.px(48.0)));
+        }
+        self.set_frame(id, r);
+    }
+
+    /// Super+T: Tiling an/aus (gespeichert)
+    fn toggle_tiling(&mut self, now: u64) {
+        let on = !self.tiling();
+        self.settings.set("windows.tiling", if on { "true" } else { "false" });
+        let _ = self.settings.save();
+        self.notify("settings", if on { "Tiling an" } else { "Tiling aus" }, if on { "Fenster teilen sich den Platz automatisch" } else { "Fenster frei verschiebbar" }, now);
+        self.retile();
+    }
+
     fn toggle_tile(&mut self, t: Tile) {
         if let Some(id) = self.focused() {
             let cur = self.windows.iter().find(|w| w.id == id).map(|w| w.tile);
@@ -1519,6 +1650,7 @@ impl Desktop {
             let f = self.focused();
             self.actions.push(Action::Focus(f));
         }
+        self.retile();
     }
 
     /// Fensterkante unter dem Zeiger (auch knapp außerhalb des Rahmens).
@@ -1686,6 +1818,7 @@ impl Desktop {
         let f = self.focused();
         self.actions.push(Action::Focus(f));
         self.bar_changed();
+        self.retile();
     }
 
     /// Verkleinertes Fenster zurückholen (oder einfach nach vorn)
@@ -1699,6 +1832,7 @@ impl Desktop {
         }
         self.focus(id);
         self.damage_window(id);
+        self.retile();
     }
 
     /// Liegt unter `r` nur das Hintergrundbild (keine anderen Fenster samt Schatten)?
@@ -2482,6 +2616,10 @@ impl Desktop {
                     self.toggle_tile(Tile::Max);
                     return true;
                 }
+                Key::Char('t') if ctrl => {
+                    self.toggle_tiling(now);
+                    return true;
+                }
                 Key::Char(',') => {
                     self.actions.push(Action::Launch("/bin/lucent-settings".into()));
                     return true;
@@ -2641,6 +2779,10 @@ impl Desktop {
                 }
                 Key::Up => {
                     self.toggle_tile(Tile::Max);
+                    return true;
+                }
+                Key::Char('t') | Key::Char('T') => {
+                    self.toggle_tiling(now);
                     return true;
                 }
                 Key::Down => {
@@ -3005,6 +3147,40 @@ mod mac_tests {
         d.settings.set("input.mac", "true");
         d.add_window("Terminal", "terminal", 400, 300, true, 0);
         assert_eq!(keys(&mut d, &[(125, true), (47, true), (47, false), (125, false)]), vec![(29, true), (42, true), (47, true), (47, false), (42, false), (29, false)]);
+    }
+}
+
+#[cfg(test)]
+mod tiling_tests {
+    use super::*;
+
+    #[test]
+    fn fenster_teilen_sich_den_platz() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("windows.tiling", "true");
+        let a = d.add_window("A", "a", 500, 400, true, 0);
+        let fa = d.windows.iter().find(|w| w.id == a).unwrap().frame;
+        assert_eq!(fa, d.work_area().inset((d.px(12.0) - d.px(8.0)).max(0)));
+        let b = d.add_window("B", "b", 500, 400, true, 0);
+        let (fa, fb) = (d.windows.iter().find(|w| w.id == a).unwrap().frame, d.windows.iter().find(|w| w.id == b).unwrap().frame);
+        assert!(fa.right() < fb.x && fa.y == fb.y, "nebeneinander: {fa:?} {fb:?}");
+        let c = d.add_window("C", "c", 500, 400, true, 0);
+        let (fb, fc) = (d.windows.iter().find(|w| w.id == b).unwrap().frame, d.windows.iter().find(|w| w.id == c).unwrap().frame);
+        assert!(fb.bottom() < fc.y && fb.x == fc.x, "rechts untereinander: {fb:?} {fc:?}");
+        d.remove_window(c, 0);
+        let fb = d.windows.iter().find(|w| w.id == b).unwrap().frame;
+        assert_eq!(fb.bottom(), d.work_area().inset((d.px(12.0) - d.px(8.0)).max(0)).bottom());
+    }
+
+    #[test]
+    fn leiste_durchgehend() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("bar.style", "full");
+        let b = d.bar_rect();
+        assert_eq!((b.x, b.y, b.w), (0, 0, 1280));
+        let items = d.bar_items();
+        assert!(items.first().unwrap().rect.x < 40 && items.last().unwrap().rect.right() > 1240);
+        assert!(d.work_area().y >= b.bottom());
     }
 }
 

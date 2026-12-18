@@ -33,6 +33,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.seconds", "false"),
     // Module der Leiste von links nach rechts (sep = Trennstrich)
     ("bar.layout", "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock"),
+    ("bar.style", "island"),
+    ("windows.tiling", "false"),
     // Angeheftete Apps (IDs, Reihenfolge); leer = Vorgaben der Apps, „-“ = keine
     ("bar.pinned", ""),
     ("bar.running", "true"),

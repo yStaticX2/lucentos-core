@@ -131,6 +131,15 @@ fn preview(args: &[String]) {
                 d.key(c, p, 0);
             }
         }
+        "tiling" => {
+            // Tiling wie Hyprland mit durchgehender Leiste oben
+            d.settings.set("bar.style", "full");
+            d.settings.set("windows.tiling", "true");
+            for (t, a, bg) in [("Dateien – Downloads", "files", "lagune"), ("Terminal", "terminal", "ozean"), ("Einstellungen", "settings", "graphit")] {
+                let id = d.add_window(t, a, 760, 480, true, 0);
+                d.set_content(id, lucent_ui::wallpaper::builtin(bg, 760, 480));
+            }
+        }
         "tiles" => {
             // Zwei angedockte Fenster, ein drittes auf Arbeitsfläche 2
             let other = d.add_window("Dateien", "files", 600, 400, true, 0);

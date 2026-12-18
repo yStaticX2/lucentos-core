@@ -309,8 +309,9 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
         Page::Bar => vec![Group {
             title: "Leiste",
             rows: vec![
+                row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row("Höhe", Range("bar.height", 30.0, 48.0, 0, " px")),
+                row("Höhe", Range("bar.height", 24.0, 48.0, 0, " px")),
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
                 row("Automatisch ausblenden", Switch("bar.autohide")),
                 row("Datum anzeigen", Switch("bar.clock_date")),
@@ -318,6 +319,10 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             ],
         }],
         Page::Windows => vec![
+            Group {
+                title: "Anordnung",
+                rows: vec![row2("Tiling (wie Hyprland)", "Fenster teilen sich den Platz automatisch – schnell umschalten mit Super+T (Mac: ⌃⌘T)", Switch("windows.tiling"))],
+            },
             Group {
                 title: "Form",
                 rows: vec![
@@ -1571,8 +1576,9 @@ impl App {
         groups.push(Group {
             title: "Aussehen",
             rows: vec![
+                row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row("Höhe", Range("bar.height", 30.0, 48.0, 0, " px")),
+                row("Höhe", Range("bar.height", 24.0, 48.0, 0, " px")),
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
                 row("Automatisch ausblenden", Switch("bar.autohide")),
             ],
