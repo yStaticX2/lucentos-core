@@ -77,6 +77,15 @@ enum Ctl {
     Act(String, usize),
     /// Mehrere kleine Knöpfe nebeneinander (Beschriftung, Index in App::actions; None = ausgegraut)
     Tools(Vec<(&'static str, Option<usize>)>),
+    /// Farbiges Abzeichen (Text, Art: Ok/Bereit/Fehler)
+    Badge(&'static str, Tone),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Ok,
+    Ready,
+    Bad,
 }
 
 struct Row {
@@ -929,6 +938,19 @@ impl App {
                     x -= 6.0;
                 }
             }
+            Ctl::Badge(t, tone) => {
+                let c = match tone {
+                    Tone::Ok => Color::rgb(0x30, 0xD1, 0x58),
+                    Tone::Ready => pal.accent,
+                    Tone::Bad => Color::rgb(0xFF, 0x45, 0x3A),
+                };
+                let tw = self.measure(t, 12.5, true);
+                let (bw, bh) = (tw + 30.0, 26.0);
+                let x = right - bw;
+                cv.fill_rrect_f(x, cy - bh / 2.0, bw, bh, bh / 2.0, &Paint::Solid(c.mul_alpha(0.2)), true);
+                cv.fill_rrect_f(x + 10.0, cy - 3.5, 7.0, 7.0, 3.5, &Paint::Solid(c), true);
+                self.text(cv, x + 22.0, cy + 4.5, t, 12.5, c, true);
+            }
             Ctl::Text(t) => {
                 let maxw = 330.0;
                 let s = match &self.regular {
@@ -1388,7 +1410,8 @@ impl App {
             }
         }
         if let Some((m, ok)) = self.status.clone() {
-            if !m.is_empty() {
+            // Update-Ergebnisse zeigt der Bereich „Updates“ selbst deutlich an
+            if !m.is_empty() && !(ok && (m.contains("Neustart") || m.contains("aktuell"))) {
                 rows.push(row(if ok { "Fertig" } else { "Fehler" }, Text(m)));
             }
         }
@@ -1396,19 +1419,37 @@ impl App {
         {
             let mut u = Vec::new();
             // Ergebnis der letzten Online-Prüfung (lucent-init prüft alle 6 Stunden)
-            let st = std::fs::read_to_string("/run/lucent/update").unwrap_or_default();
+            // LUCENT_UPDATE: anderer Pfad (Vorschau)
+            let st = std::fs::read_to_string(std::env::var("LUCENT_UPDATE").unwrap_or_else(|_| "/run/lucent/update".into())).unwrap_or_default();
             let get = |k: &str| st.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
             let check = self.add_action(Action::UpdateCheck);
             let box_ready = std::path::Path::new(BOX_ROOT_DONE).exists();
-            match get("stand").as_str() {
-                "neu" => {
-                    let all = self.add_action(Action::UpdateAll);
-                    let sub = if box_ready { "System und Apps aktualisieren, danach neu starten" } else { "Herunterladen, prüfen, danach neu starten" };
-                    u.push(row2(format!("Update verfügbar: {}", get("version")), sub, Act("Aktualisieren".into(), all)));
+            let ready = self.sys_ready || std::path::Path::new("/run/lucent/update-bereit").exists() || std::env::var("LUCENT_UPDATE_BEREIT").is_ok();
+            let ver = get("version");
+            if ready {
+                // Heruntergeladen und geprüft: deutlich zum Neustart auffordern
+                let r = self.add_action(Action::Reboot);
+                let sub = if ver.is_empty() { "Geprüft – wird beim nächsten Neustart installiert".to_string() } else { format!("Version {ver} geprüft – wird beim nächsten Neustart installiert") };
+                u.push(row2("Update heruntergeladen", sub, Badge("Bereit", Tone::Ready)));
+                u.push(row2("Neustart zum Installieren", "Läuft es nicht, startet wieder die jetzige Fassung", Act("Jetzt neu starten".into(), r)));
+            } else {
+                match get("stand").as_str() {
+                    "neu" => {
+                        let all = self.add_action(Action::UpdateAll);
+                        let sub = if box_ready { "System und Apps aktualisieren, danach neu starten" } else { "Herunterladen, prüfen, danach neu starten" };
+                        u.push(row2(format!("Update verfügbar: {ver}"), format!("Installiert: {}", os_version()), Badge("Neu", Tone::Ready)));
+                        u.push(row2("Update installieren", sub, Act("Herunterladen".into(), all)));
+                    }
+                    "aktuell" => {
+                        u.push(row2("LucentOS ist aktuell", format!("Installiert: {}", os_version()), Badge("Aktuell", Tone::Ok)));
+                        u.push(row2("Nach Updates suchen", checked_ago(&get("geprueft")), Act("Jetzt prüfen".into(), check)));
+                    }
+                    "fehler" => {
+                        u.push(row2("Prüfen fehlgeschlagen", get("fehler"), Badge("Fehler", Tone::Bad)));
+                        u.push(row("Nach Updates suchen", Act("Erneut prüfen".into(), check)));
+                    }
+                    _ => u.push(row2("Noch nicht geprüft", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
                 }
-                "aktuell" => u.push(row2("LucentOS ist aktuell", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
-                "fehler" => u.push(row2("Prüfen fehlgeschlagen", get("fehler"), Act("Erneut prüfen".into(), check))),
-                _ => u.push(row2("Noch nicht geprüft", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
             }
             if box_ready {
                 let apps = self.add_action(Action::AppsUpdate);
@@ -1431,7 +1472,7 @@ impl App {
             u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
             let back = self.add_action(Action::Rollback);
             u.push(row2("Vorherige Fassung", "Falls nach einem Update etwas nicht stimmt", Act("Zurück".into(), back)));
-            if self.status.as_ref().is_some_and(|(m, ok)| *ok && m.contains("Neustart")) {
+            if !ready && self.status.as_ref().is_some_and(|(m, ok)| *ok && m.contains("Neustart")) {
                 let r = self.add_action(Action::Reboot);
                 u.push(row("", Act("Jetzt neu starten".into(), r)));
             }
@@ -3149,6 +3190,19 @@ impl Store {
             }
         });
     }
+}
+
+/// „Zuletzt geprüft: vor 5 Minuten“ aus Unix-Sekunden
+fn checked_ago(secs: &str) -> String {
+    let Ok(t) = secs.parse::<u64>() else { return String::new() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(t);
+    let d = now.saturating_sub(t);
+    let when = match d {
+        0..=59 => "gerade eben".to_string(),
+        60..=3599 => format!("vor {} Min.", d / 60),
+        _ => format!("vor {} Std.", d / 3600),
+    };
+    format!("Zuletzt geprüft: {when}")
 }
 
 /// Im Browser (wasm) gibt es keinen Store

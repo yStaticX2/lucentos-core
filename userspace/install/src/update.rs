@@ -162,6 +162,9 @@ pub fn apply(source: Option<&str>) {
     let n = efi::set_entry(&opt, UPDATE_DESC).unwrap_or_else(|e| die(&format!("Starteintrag: {e}")));
     efi::boot_next(n).unwrap_or_else(|e| die(&format!("BootNext: {e}")));
     crate::klog(&format!("Update bereit (Boot{n:04X})"));
+    // Für die Einstellungen: Update liegt bereit (bis zum Neustart, /run ist flüchtig)
+    let _ = std::fs::create_dir_all("/run/lucent");
+    let _ = std::fs::write("/run/lucent/update-bereit", "1\n");
     println!("bereit");
 }
 

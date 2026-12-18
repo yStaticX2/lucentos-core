@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Updates deutlicher: grünes „Aktuell“, wenn nichts Neues da ist (mit Zeit der letzten Prüfung), und blaues „Bereit“ mit „Jetzt neu starten“, sobald ein Update heruntergeladen und geprüft ist – auch nach dem Schließen der Einstellungen
 - Neue App „Store“: Apps von Flathub suchen und mit einem Klick installieren, öffnen, entfernen oder aktualisieren. Unter „Arch-Pakete“ gibt es im selben Fenster auch alle Programme aus Arch Linux
 - Lesezugang: leer speichern entfernt den Token (bei einem öffentlichen Repo nicht nötig)
 - Leiste frei anpassbar (Einstellungen → Leiste): Module umsortieren, entfernen oder hinzufügen (neu: Suche und Energie als eigene Knöpfe), Apps in der Leiste selbst wählen und sortieren oder ganz weglassen, geöffnete Apps wahlweise ausblenden
