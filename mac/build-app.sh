@@ -11,7 +11,10 @@ if [ -z "$IMG" ]; then
   echo "== System-Image laden (Vorabversion „test“)"
   rm -f "$WORK/lucentos-core-arm64.img.xz" "$WORK/lucentos-core-arm64.img"
   gh release download test -R yStaticX2/lucentos-core -p lucentos-core-arm64.img.xz -D "$WORK"
-  xz -d "$WORK/lucentos-core-arm64.img.xz"
+  # xz gibt es auf dem Mac nicht von Haus aus – Python kann es
+  python3 -c 'import lzma,shutil,sys; shutil.copyfileobj(lzma.open(sys.argv[1]), open(sys.argv[2],"wb"), 1<<20)' \
+    "$WORK/lucentos-core-arm64.img.xz" "$WORK/lucentos-core-arm64.img"
+  rm -f "$WORK/lucentos-core-arm64.img.xz"
   IMG="$WORK/lucentos-core-arm64.img"
 fi
 APP="$DEST/LucentOS.app"
