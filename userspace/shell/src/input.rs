@@ -62,6 +62,9 @@ struct Device {
     dy: f32,
     sx: f32,
     sy: f32,
+    /// Feine Scrollwerte (1/120 Raste), z. B. vom Mac-Trackpad in der Mac-App
+    hx: f32,
+    hy: f32,
     ax: Option<i32>,
     ay: Option<i32>,
     // Touchpad
@@ -204,6 +207,9 @@ fn open_device(path: &str) -> Option<Device> {
         Kind::Tablet
     } else if has_keys {
         Kind::Keyboard
+    } else if bit(&evbits, EV_REL) && (bit(&relbits, REL_WHEEL) || bit(&relbits, REL_HWHEEL)) {
+        // Nur Scrollrad (manche virtuelle Zeiger melden es als eigenes Gerät)
+        Kind::Mouse
     } else {
         Kind::Other
     };
@@ -232,6 +238,8 @@ fn open_device(path: &str) -> Option<Device> {
         dx: 0.0,
         dy: 0.0,
         sx: 0.0,
+        hx: 0.0,
+        hy: 0.0,
         sy: 0.0,
         ax: None,
         ay: None,
@@ -294,7 +302,8 @@ impl Device {
                 REL_Y => self.dy += value as f32,
                 REL_WHEEL => self.sy -= value as f32,
                 REL_HWHEEL => self.sx += value as f32,
-                REL_WHEEL_HI_RES | REL_HWHEEL_HI_RES => {} // grobe Werte genügen
+                REL_WHEEL_HI_RES => self.hy -= value as f32 / 120.0,
+                REL_HWHEEL_HI_RES => self.hx += value as f32 / 120.0,
                 _ => {}
             },
             (EV_ABS, _) => match code {
@@ -305,6 +314,15 @@ impl Device {
             },
             (EV_SYN, _) => self.flush(speed, natural, out),
             _ => {}
+        }
+    }
+
+    /// Scrollrad: feine Werte bevorzugen (weicher), sonst ganze Rasten
+    fn push_scroll(&self, natural: bool, out: &mut Vec<Event>) {
+        let (x, y) = if self.hx != 0.0 || self.hy != 0.0 { (self.hx, self.hy) } else { (self.sx, self.sy) };
+        if x != 0.0 || y != 0.0 {
+            let f = if natural { -1.0 } else { 1.0 } * scroll_factor();
+            out.push(Event::Scroll(x * f, y * f));
         }
     }
 
@@ -320,12 +338,11 @@ impl Device {
                     let (dx, dy) = accelerate(self.dx, self.dy, speed);
                     out.push(Event::Motion(dx, dy));
                 }
-                if self.sx != 0.0 || self.sy != 0.0 {
-                    let f = if natural { -1.0 } else { 1.0 } * scroll_factor();
-                    out.push(Event::Scroll(self.sx * f, self.sy * f));
-                }
+                self.push_scroll(natural, out);
             }
             Kind::Tablet => {
+                // Tablets mit Scrollrad (USB-Zeiger der Mac-App, Mac-Trackpad)
+                self.push_scroll(natural, out);
                 if let (Some(x), Some(y)) = (self.ax, self.ay) {
                     let nx = (x - self.abs_x.0) as f32 / (self.abs_x.1 - self.abs_x.0).max(1) as f32;
                     let ny = (y - self.abs_y.0) as f32 / (self.abs_y.1 - self.abs_y.0).max(1) as f32;
@@ -358,6 +375,8 @@ impl Device {
         self.dy = 0.0;
         self.sx = 0.0;
         self.sy = 0.0;
+        self.hx = 0.0;
+        self.hy = 0.0;
         if self.kind != Kind::Touchpad {
             self.ax = None;
             self.ay = None;
