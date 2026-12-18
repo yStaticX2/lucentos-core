@@ -1,7 +1,7 @@
 name: ARM64 bauen
 
 # ARM64-Fassung (Vorschau auf Apple-Silicon-Macs): auf x86 übersetzt, in QEMU emuliert getestet.
-# Läuft jede Nacht (spart Actions-Minuten gegenüber jedem Push) und von Hand.
+# Läuft nur von Hand (spart Actions-Minuten im privaten Repo).
 on:
   workflow_dispatch:
 
