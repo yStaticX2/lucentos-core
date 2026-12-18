@@ -1667,6 +1667,8 @@ impl Server {
         let keep = [wl_theirs, wm_theirs, self.x.listen];
         unsafe {
             c.pre_exec(move || {
+                // Die Shell ignoriert SIGCHLD; Xwayland muss auf xkbcomp warten können
+                lsys::default_signal(lsys::SIGCHLD);
                 // Diese drei erbt Xwayland (alle anderen bleiben „close-on-exec“)
                 for fd in keep {
                     let _ = lsys::fcntl(fd, lsys::F_SETFD, 0);
