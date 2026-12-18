@@ -92,7 +92,7 @@ jobs:
         run: |
           mkdir -p out/preview
           cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
-          for s in desktop search calc menu windows lock notify tiles wechsler tiling; do
+          for s in desktop search calc menu windows lock notify tiles wechsler tiling login; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           # Leistung: ein Fenster über 300 Bilder ziehen (Ziel: deutlich unter 6 ms für 165 Hz)

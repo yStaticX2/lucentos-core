@@ -35,6 +35,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.layout", "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock"),
     ("bar.style", "island"),
     ("windows.tiling", "false"),
+    ("session.login", "true"),
     // Angeheftete Apps (IDs, Reihenfolge); leer = Vorgaben der Apps, „-“ = keine
     ("bar.pinned", ""),
     ("bar.running", "true"),

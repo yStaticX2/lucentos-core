@@ -556,6 +556,45 @@ impl News {
         }
         (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items })
     }
+
+    /// Alle Abschnitte: (Überschrift, Punkte)
+    pub fn sections(text: &str) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for l in text.lines() {
+            let t = l.trim();
+            if let Some(h) = t.strip_prefix("## ") {
+                out.push((h.trim().to_string(), Vec::new()));
+            } else if let Some(p) = t.strip_prefix("- ") {
+                if out.is_empty() {
+                    out.push((String::new(), Vec::new()));
+                }
+                out.last_mut().unwrap().1.push(p.trim().to_string());
+            } else if !t.is_empty() && !t.starts_with('#') {
+                if let Some(last) = out.last_mut().and_then(|s| s.1.last_mut()) {
+                    last.push(' ');
+                    last.push_str(t);
+                }
+            }
+        }
+        out
+    }
+
+    /// Nur Punkte, die noch nicht gezeigt wurden (aus allen Abschnitten)
+    pub fn parse_unseen(build: &str, version: &str, text: &str, seen: &[String]) -> Option<News> {
+        let mut title = String::new();
+        let mut items = Vec::new();
+        for (t, its) in Self::sections(text) {
+            for i in its {
+                if !seen.contains(&i) {
+                    if title.is_empty() {
+                        title = t.clone();
+                    }
+                    items.push(i);
+                }
+            }
+        }
+        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items })
+    }
 }
 
 impl Desktop {

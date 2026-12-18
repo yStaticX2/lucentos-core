@@ -2347,7 +2347,11 @@ impl Desktop {
     }
 
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
-        if self.lock.is_some() {
+        if let Some(l) = &self.lock {
+            // Ohne Passwort: Klick meldet an
+            if pressed && !l.has_pw && !l.leaving {
+                self.actions.push(Action::Unlock(String::new()));
+            }
             return;
         }
         if self.switcher_open() {
@@ -3069,6 +3073,14 @@ impl Desktop {
     }
 
     /// Für die Vorschau: Sperrbildschirm mit eingetipptem Passwort.
+    /// Für die Vorschau: Anmeldung ohne Passwort
+    pub fn preview_login(&mut self) {
+        self.lock(false, 0, false);
+        if let Some(l) = &mut self.lock {
+            l.user = "lucent".into();
+        }
+    }
+
     pub fn preview_lock(&mut self) {
         self.lock(true, 0, false);
         if let Some(l) = &mut self.lock {
@@ -3302,6 +3314,25 @@ mod tiling_tests {
         assert!(d.grabbing_popups());
         d.set_popup_grab(p, false);
         assert!(!d.grabbing_popups());
+    }
+
+    #[test]
+    fn nur_neue_punkte() {
+        let text = "## 19.12.2026\n- Neu A\n- Neu B\n\n## 18.12.2026\n- Alt C\n- Alt D\n";
+        let seen = vec!["Alt C".to_string(), "Alt D".to_string(), "Neu B".to_string()];
+        let n = News::parse_unseen("2", "v", text, &seen).unwrap();
+        assert_eq!(n.items, vec!["Neu A".to_string()]);
+        assert_eq!(n.title, "19.12.2026");
+        let all: Vec<String> = ["Neu A", "Neu B", "Alt C", "Alt D"].iter().map(|s| s.to_string()).collect();
+        assert!(News::parse_unseen("2", "v", text, &all).is_none());
+    }
+
+    #[test]
+    fn anmelden_ohne_passwort_per_klick() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.lock(false, 0, false);
+        d.button(0x110, true, 10);
+        assert!(d.actions.iter().any(|a| matches!(a, Action::Unlock(p) if p.is_empty())));
     }
 
     #[test]

@@ -100,6 +100,7 @@ fn preview(args: &[String]) {
             }
         }
         "lock" => d.preview_lock(),
+        "login" => d.preview_login(),
         "notify" => d.preview_notes(),
         "windows" => {
             for (t, a, ww, hh) in [("Einstellungen", "settings", 660, 520), ("Terminal", "terminal", 640, 400)] {
@@ -231,8 +232,12 @@ fn run() -> Result<(), String> {
     // Ausnahme: Neustart nur für einen neuen Bildschirmmodus in dieser Sitzung (Marke in /run,
     // nach einem echten Neustart also nie) – sonst ließe sich „Behalten“ nicht rechtzeitig klicken.
     let switched = std::fs::remove_file(mode_marker()).is_ok();
-    if !switched && init_request("haspass").as_deref() == Some("yes") {
-        desk.lock(true, now_ms(), false);
+    // Anmeldebildschirm beim Start – auch ohne Passwort (abschaltbar), mit Passwort immer
+    if !switched {
+        let has = init_request("haspass").as_deref() == Some("yes");
+        if has || desk.settings.bool("session.login") {
+            desk.lock(has, now_ms(), false);
+        }
     }
     // Zeigerform: (Form, Stil, Größe) des gerade gezeigten Bildes
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
@@ -408,7 +413,16 @@ fn run() -> Result<(), String> {
                 if let Some(d) = std::path::Path::new(&p).parent() {
                     let _ = std::fs::create_dir_all(d);
                 }
-                let _ = std::fs::write(&p, format!("{build}\n"));
+                // Gesehene Punkte merken: beim nächsten Update nur noch das Neue zeigen
+                let text = std::fs::read_to_string("/usr/share/lucent/neuigkeiten.txt").unwrap_or_default();
+                let mut out = format!("{build}\n");
+                for (_, items) in desktop::News::sections(&text) {
+                    for i in items {
+                        out.push_str(&i);
+                        out.push('\n');
+                    }
+                }
+                let _ = std::fs::write(&p, out);
             }
             Action::ModeKeep => {
                 desk.settings.set("display.confirm", "0");
@@ -693,11 +707,17 @@ fn pending_news() -> Option<desktop::News> {
     let build = field("BUILD_ID=")?;
     let version = field("VERSION=").unwrap_or_default();
     let seen = std::fs::read_to_string(news_seen_path()).unwrap_or_default();
-    if seen.trim() == build {
+    let mut lines = seen.lines();
+    if lines.next().map(str::trim) == Some(build.as_str()) {
         return None;
     }
+    let seen_items: Vec<String> = lines.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     let text = std::fs::read_to_string("/usr/share/lucent/neuigkeiten.txt").ok()?;
-    desktop::News::parse(&build, &version, &text)
+    if seen_items.is_empty() {
+        // Noch nichts gemerkt (älterer Stand): wie bisher den neuesten Abschnitt
+        return desktop::News::parse(&build, &version, &text);
+    }
+    desktop::News::parse_unseen(&build, &version, &text, &seen_items)
 }
 
 /// `lucent-shell --bench 2560x1440 [schriftordner] [glas]`: Fenster ziehen und je Bild messen

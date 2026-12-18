@@ -380,7 +380,11 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Some(false) => "Kein Passwort – Sperren ohne Abfrage",
                 None => "Passwortdienst nicht erreichbar",
             };
-            let rows = vec![row("Benutzer", Text(std::env::var("USER").unwrap_or_else(|_| "lucent".into()))), row("Status", Text(status.into()))];
+            let rows = vec![
+                row("Benutzer", Text(std::env::var("USER").unwrap_or_else(|_| "lucent".into()))),
+                row("Status", Text(status.into())),
+                row2("Anmeldebildschirm beim Start", "Auch ohne Passwort – dann reicht Eingabetaste oder ein Klick", Switch("session.login")),
+            ];
             let mut pw = Vec::new();
             if has_pw == Some(true) {
                 pw.push(row("Aktuelles Passwort", Field(0)));

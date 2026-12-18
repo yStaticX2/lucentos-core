@@ -120,7 +120,7 @@ impl Lock {
         let midy = fy + fh / 2.0;
         if self.pw.is_empty() {
             if let Some(f) = fonts.ui() {
-                let hint = if self.has_pw { "Passwort eingeben" } else { "Eingabetaste zum Entsperren" };
+                let hint = if self.has_pw { "Passwort eingeben" } else { "Zum Anmelden klicken" };
                 let hs = 14.0 * s;
                 f.draw(cv, cx + dx - f.measure(hint, hs) / 2.0, midy + hs * 0.36, hint, hs, Color::WHITE.mul_alpha(0.55 * op));
             }
