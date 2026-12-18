@@ -28,7 +28,7 @@ done
 
 FIFO="$XDG_RUNTIME_DIR/cmd"
 mkfifo "$FIFO"
-"$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
+LUCENT_XWAYLAND=Xwayland "$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
 SPID=$!
 exec 3> "$FIFO"
 cmd() { echo "$*" >&3; }
@@ -87,6 +87,32 @@ cmd key 1
 sleep 1
 kill $WF 2>/dev/null
 sleep 1
+
+# X11 ohne Kasten (rootless): Xwayland startet beim ersten X-Programm, jedes X-Fenster
+# wird ein eigenes Fenster der Shell
+x11fail=0
+if command -v Xwayland > /dev/null; then
+  echo "== X11 rootless"
+  XD="$(grep -o 'X11 bereit auf :[0-9]*' "$OUT/shell.log" | grep -o ':[0-9]*' | head -1)"
+  if [ -z "$XD" ]; then
+    echo "FEHLER: Shell bietet kein X11 an"; x11fail=1
+  else
+    DISPLAY=$XD xeyes -geometry 320x220 > "$OUT/x11-xeyes.log" 2>&1 &
+    XE=$!
+    sleep 4
+    DISPLAY=$XD xclock -geometry 200x200 > "$OUT/x11-xclock.log" 2>&1 &
+    XC=$!
+    sleep 3
+    cmd shot x11-rootless
+    kill -0 $XE 2>/dev/null || { echo "FEHLER: xeyes läuft nicht"; cat "$OUT/x11-xeyes.log"; x11fail=1; }
+    kill -0 $XC 2>/dev/null || { echo "FEHLER: xclock läuft nicht"; cat "$OUT/x11-xclock.log"; x11fail=1; }
+    n="$(grep -c 'X11-Fenster „' "$OUT/shell.log")"
+    echo "X11-Fenster in der Shell: $n"
+    [ "$n" -ge 2 ] || { echo "FEHLER: X11-Fenster erscheinen nicht als eigene Fenster"; x11fail=1; }
+    kill $XE $XC 2>/dev/null
+    sleep 1
+  fi
+fi
 
 ok=0
 lebt || ok=1
@@ -170,6 +196,10 @@ echo "---- Protokoll rund um den Klick (gtk4-widget-factory) ----"
 grep -n -E 'wl_pointer@[0-9]+\.(enter|button)|xdg_popup|get_popup|xdg_positioner|grab' "$OUT/gtk4-widget-factory.log" | head -40
 if [ $ok -ne 0 ]; then
   echo "FEHLER: Der Compositor ist abgestürzt." >&2
+  exit 1
+fi
+if [ "${x11fail:-0}" -ne 0 ]; then
+  echo "FEHLER: X11 ohne Kasten (rootless) funktioniert nicht." >&2
   exit 1
 fi
 if [ "${clipfail:-0}" -ne 0 ]; then

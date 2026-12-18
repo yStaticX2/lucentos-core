@@ -11,6 +11,7 @@
 
 use crate::desktop::{Desktop, Tile};
 use crate::xkb;
+use crate::xwm::{XEvent, Xwm};
 use lsys::PollFd;
 use lucent_ui::keymap::Layout;
 use lucent_ui::{Image, Rect};
@@ -137,6 +138,8 @@ enum Role {
     Toplevel(Top),
     Popup(Pop),
     Sub,
+    /// Oberfläche eines X11-Fensters (Xwayland, rootless): X-Fensternummer
+    X11(u32),
 }
 
 #[derive(Default)]
@@ -352,6 +355,27 @@ pub struct Server {
     refresh_mhz: i32,
     /// Bildschirmskalierung (physische Pixel je logischem Pixel)
     scale: f32,
+    x: XState,
+}
+
+/// Rootless Xwayland: wartet auf das erste X-Programm, startet dann Xwayland
+#[derive(Default)]
+struct XState {
+    /// Lauschendes X-Socket (/tmp/.X11-unix/XN), -1 = kein X11
+    listen: i32,
+    display: u32,
+    /// Befehl zum Start (Programm, Argumente davor)
+    cmd: Vec<String>,
+    wm: Option<Xwm>,
+    /// Wayland-Client von Xwayland
+    cid: Option<u32>,
+    child: Option<std::process::Child>,
+    /// Letzter Start (stirbt Xwayland gleich wieder, nicht endlos neu starten)
+    last: Option<std::time::Instant>,
+    /// WL_SURFACE_ID kam vor der Oberfläche: Oberfläche → X-Fenster
+    pending: HashMap<u32, u32>,
+    /// X-Fenster → Oberfläche
+    surf: HashMap<u32, u32>,
 }
 
 impl Server {
@@ -384,6 +408,7 @@ impl Server {
             out_h: h,
             refresh_mhz: refresh as i32 * 1000,
             scale: 1.0,
+            x: XState { listen: -1, ..Default::default() },
         })
     }
 
@@ -468,6 +493,16 @@ impl Server {
             }
             v.push(p);
         }
+        if self.x.listen >= 0 && self.x.cid.is_none() {
+            v.push(PollFd::new(self.x.listen));
+        }
+        if let Some(wm) = &self.x.wm {
+            let mut p = PollFd::new(wm.fd);
+            if wm.wants_write() {
+                p.events |= lsys::POLLOUT;
+            }
+            v.push(p);
+        }
         v
     }
 
@@ -487,6 +522,20 @@ impl Server {
                 }
             }
         }
+        // X11: erstes Programm meldet sich → Xwayland starten; Fenstermanager bedienen
+        let mut k = 1 + n;
+        if self.x.listen >= 0 && self.x.cid.is_none() {
+            if fds.get(k).is_some_and(|f| f.readable()) {
+                self.spawn_xwayland();
+            }
+            k += 1;
+        }
+        if fds.get(k).is_some_and(|f| f.readable() || f.hangup()) {
+            if let Some(wm) = &mut self.x.wm {
+                wm.read();
+            }
+        }
+        self.x_events(desk, now);
         if fds.first().map(|f| f.readable()).unwrap_or(false) {
             while let Ok(fd) = lsys::accept(self.listen_fd) {
                 let mut objs = HashMap::new();
@@ -503,6 +552,13 @@ impl Server {
         for c in &mut self.clients {
             if !c.conn.flush() {
                 c.dead = true;
+            }
+        }
+        if let Some(wm) = &mut self.x.wm {
+            if !wm.flush() || wm.dead {
+                eprintln!("lucent-shell: X11-Fenstermanager getrennt");
+                lsys::close(wm.fd);
+                self.x.wm = None;
             }
         }
     }
@@ -529,6 +585,18 @@ impl Server {
                 self.selection = None;
             }
             self.clients.remove(i);
+            if self.x.cid == Some(cid) {
+                eprintln!("lucent-shell: Xwayland beendet");
+                self.x.cid = None;
+                if let Some(wm) = self.x.wm.take() {
+                    lsys::close(wm.fd);
+                }
+                if let Some(mut ch) = self.x.child.take() {
+                    let _ = ch.try_wait();
+                }
+                self.x.pending.clear();
+                self.x.surf.clear();
+            }
             if self.keyboard_focus.is_none() {
                 let next = desk.focused();
                 self.set_keyboard_focus(next);
@@ -1203,6 +1271,15 @@ impl Server {
     }
 
     fn commit(&mut self, ci: usize, sid: u32, desk: &mut Desktop, now: u64) {
+        if self.x.cid == Some(self.clients[ci].id) {
+            if let Some(xid) = self.x.pending.remove(&sid) {
+                if let Some(s) = self.clients[ci].surf_mut(sid) {
+                    if matches!(s.role, Role::None) {
+                        s.role = Role::X11(xid);
+                    }
+                }
+            }
+        }
         let c = &mut self.clients[ci];
         let Some(s) = c.surf_mut(sid) else { return };
         let pending = s.p_buf.take();
@@ -1336,7 +1413,14 @@ impl Server {
         let Some(s) = c.surf(root) else { return };
         let window = s.window;
         match (&s.role, composed) {
-            (Role::Toplevel(_), None) | (Role::Popup(_), None) => {
+            (Role::X11(xid), Some(img)) => {
+                let xid = *xid;
+                match window {
+                    Some(w) => desk.set_content(w, img),
+                    None => self.x_show(ci, root, xid, img, desk, now),
+                }
+            }
+            (Role::Toplevel(_), None) | (Role::Popup(_), None) | (Role::X11(_), None) => {
                 if let Some(w) = window {
                     if let Some(s) = c.surf_mut(root) {
                         s.window = None;
@@ -1434,6 +1518,16 @@ impl Server {
         let c = &mut self.clients[ci];
         let tl = match c.surf(sid) {
             Some(Surf { role: Role::Toplevel(t), .. }) => t.tl,
+            Some(Surf { role: Role::X11(xid), .. }) => {
+                let xid = *xid;
+                return match &mut self.x.wm {
+                    Some(wm) => {
+                        wm.close(xid);
+                        true
+                    }
+                    None => false,
+                };
+            }
             _ => return false,
         };
         c.conn.send(tl, 1, Args::new());
@@ -1459,6 +1553,15 @@ impl Server {
         let (w, h) = (self.lg(w), self.lg(h));
         let Some(&(cid, sid)) = self.windows.get(&win) else { return };
         let Some(ci) = self.ci(cid) else { return };
+        if let Some(Surf { role: Role::X11(xid), .. }) = self.clients[ci].surf(sid) {
+            let xid = *xid;
+            if let Some(wm) = &mut self.x.wm {
+                if let Some((x, y)) = wm.windows.get(&xid).map(|xw| (xw.x, xw.y)) {
+                    wm.configure(xid, x, y, w, h);
+                }
+            }
+            return;
+        }
         if let Some(Surf { role: Role::Toplevel(t), .. }) = self.clients[ci].surf_mut(sid) {
             t.size = (w.max(1), h.max(1));
             t.tile = tile;
@@ -1491,9 +1594,277 @@ impl Server {
         c.conn.send(xdg, 0, Args::new().u(serial));
     }
 
+    // ------------------------------------------------------------------ X11 (rootless Xwayland)
+
+    /// X11 anbieten: Socket /tmp/.X11-unix/XN anlegen und DISPLAY setzen. Xwayland startet
+    /// erst, wenn sich das erste X-Programm verbindet (spart Speicher, solange keins läuft).
+    /// `cmd`: Programm und Argumente, mit denen Xwayland gestartet wird.
+    pub fn start_x(&mut self, cmd: Vec<String>) {
+        let dir = "/tmp/.X11-unix";
+        let _ = std::fs::create_dir_all(dir);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777));
+        }
+        let mut chosen = None;
+        for n in 0..32u32 {
+            let sock = format!("{dir}/X{n}");
+            let lock = format!("/tmp/.X{n}-lock");
+            if std::path::Path::new(&lock).exists() {
+                // Lock einer laufenden Sitzung? Sonst Überbleibsel aufräumen
+                let pid = std::fs::read_to_string(&lock).ok().and_then(|t| t.trim().parse::<i32>().ok());
+                if pid.is_some_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
+                    continue;
+                }
+                let _ = std::fs::remove_file(&lock);
+            }
+            let _ = std::fs::remove_file(&sock);
+            if std::fs::write(&lock, format!("{:>10}\n", std::process::id())).is_err() {
+                continue;
+            }
+            chosen = Some((n, sock));
+            break;
+        }
+        let Some((n, sock)) = chosen else { return };
+        let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_STREAM | lsys::SOCK_NONBLOCK | lsys::SOCK_CLOEXEC, 0) else { return };
+        if lsys::bind_unix(fd, &sock).is_err() || lsys::listen(fd, 16).is_err() {
+            lsys::close(fd);
+            return;
+        }
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o777));
+        }
+        self.x.listen = fd;
+        self.x.display = n;
+        self.x.cmd = cmd;
+        std::env::set_var("DISPLAY", format!(":{n}"));
+        eprintln!("lucent-shell: X11 bereit auf :{n} (Xwayland startet bei Bedarf)");
+    }
+
+    fn spawn_xwayland(&mut self) {
+        use std::os::unix::process::CommandExt;
+        if self.x.last.is_some_and(|t| t.elapsed().as_secs() < 10) {
+            // Gerade erst gescheitert: wartende X-Programme abweisen
+            while let Ok(fd) = lsys::accept(self.x.listen) {
+                lsys::close(fd);
+            }
+            return;
+        }
+        self.x.last = Some(std::time::Instant::now());
+        let flags = lsys::SOCK_STREAM | lsys::SOCK_CLOEXEC;
+        let (Ok((wl_ours, wl_theirs)), Ok((wm_ours, wm_theirs))) = (lsys::socketpair(lsys::AF_UNIX, flags), lsys::socketpair(lsys::AF_UNIX, flags)) else {
+            eprintln!("lucent-shell: Xwayland: keine Sockets");
+            return;
+        };
+        let Some((prog, pre)) = self.x.cmd.split_first() else { return };
+        let mut c = std::process::Command::new(prog);
+        c.args(pre);
+        c.arg(format!(":{}", self.x.display));
+        c.args(["-rootless", "-listenfd", &self.x.listen.to_string(), "-wm", &wm_theirs.to_string()]);
+        c.env("WAYLAND_SOCKET", wl_theirs.to_string());
+        c.stdin(std::process::Stdio::null());
+        let keep = [wl_theirs, wm_theirs, self.x.listen];
+        unsafe {
+            c.pre_exec(move || {
+                // Diese drei erbt Xwayland (alle anderen bleiben „close-on-exec“)
+                for fd in keep {
+                    let _ = lsys::fcntl(fd, lsys::F_SETFD, 0);
+                }
+                Ok(())
+            });
+        }
+        match c.spawn() {
+            Ok(ch) => self.x.child = Some(ch),
+            Err(e) => {
+                eprintln!("lucent-shell: Xwayland starten: {e}");
+                for fd in [wl_ours, wl_theirs, wm_ours, wm_theirs] {
+                    lsys::close(fd);
+                }
+                return;
+            }
+        }
+        lsys::close(wl_theirs);
+        lsys::close(wm_theirs);
+        for fd in [wl_ours, wm_ours] {
+            let _ = lsys::fcntl(fd, lsys::F_SETFL, lsys::O_NONBLOCK);
+        }
+        let mut objs = HashMap::new();
+        objs.insert(1, Ent { o: Obj::Display, v: 1 });
+        let id = self.next_client_id;
+        self.next_client_id += 1;
+        self.clients.push(Client { id, conn: Conn::new(wl_ours), objs, dead: false, next_server_id: SERVER_ID_START });
+        self.x.cid = Some(id);
+        self.x.wm = Some(Xwm::new(wm_ours));
+        eprintln!("lucent-shell: Xwayland gestartet (:{})", self.x.display);
+    }
+
+    /// Desktop-Fenster → X-Fenster
+    fn x_window(&self, win: u32) -> Option<u32> {
+        let &(cid, sid) = self.windows.get(&win)?;
+        if self.x.cid != Some(cid) {
+            return None;
+        }
+        match self.clients.get(self.ci(cid)?)?.surf(sid)?.role {
+            Role::X11(xid) => Some(xid),
+            _ => None,
+        }
+    }
+
+    /// X-Fenster → Desktop-Fenster
+    fn x_desk(&self, xid: u32) -> Option<u32> {
+        let sid = *self.x.surf.get(&xid)?;
+        let ci = self.ci(self.x.cid?)?;
+        self.clients[ci].surf(sid)?.window
+    }
+
+    /// Meldungen des Fenstermanagers umsetzen
+    fn x_events(&mut self, desk: &mut Desktop, now: u64) {
+        let Some(evs) = self.x.wm.as_mut().map(|wm| std::mem::take(&mut wm.events)) else { return };
+        let Some(ci) = self.x.cid.and_then(|c| self.ci(c)) else { return };
+        let scale = self.scale;
+        for e in evs {
+            match e {
+                XEvent::Surface(xid, sid) => {
+                    self.x.surf.insert(xid, sid);
+                    let has_img = match self.clients[ci].surf_mut(sid) {
+                        Some(s) => {
+                            if matches!(s.role, Role::None | Role::X11(_)) {
+                                s.role = Role::X11(xid);
+                            }
+                            s.img.is_some()
+                        }
+                        None => {
+                            self.x.pending.insert(sid, xid);
+                            false
+                        }
+                    };
+                    if has_img {
+                        self.update_window(ci, sid, desk, now);
+                    }
+                }
+                XEvent::Gone(xid) => {
+                    if let Some(sid) = self.x.surf.remove(&xid) {
+                        let win = self.clients[ci].surf(sid).and_then(|s| s.window);
+                        if let Some(s) = self.clients[ci].surf_mut(sid) {
+                            s.window = None;
+                            s.role = Role::None;
+                        }
+                        if let Some(w) = win {
+                            self.unmap_window(w, desk, now);
+                        }
+                    }
+                }
+                XEvent::Title(xid) => {
+                    let t = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).map(|xw| xw.title.clone()).unwrap_or_default();
+                    if let Some(w) = self.x_desk(xid) {
+                        desk.set_title(w, &t);
+                    }
+                }
+                XEvent::Moved(xid) => {
+                    let pos = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).map(|xw| (xw.x, xw.y));
+                    if let (Some(w), Some((x, y))) = (self.x_desk(xid), pos) {
+                        desk.move_popup(w, (x as f32 * scale).round() as i32, (y as f32 * scale).round() as i32);
+                    }
+                }
+                XEvent::MoveResize(xid, dir) => {
+                    if let Some(w) = self.x_desk(xid) {
+                        if dir == 8 {
+                            desk.begin_move(w);
+                        } else {
+                            // X11: 0 ↖ 1 ↑ 2 ↗ 3 → 4 ↘ 5 ↓ 6 ↙ 7 ← → Desktop: links 1, rechts 2, oben 4, unten 8
+                            let edges = [5u8, 4, 6, 2, 10, 8, 9, 1][dir as usize];
+                            desk.begin_resize(w, edges);
+                        }
+                    }
+                }
+                XEvent::Maximize(xid, on) => {
+                    if let Some(w) = self.x_desk(xid) {
+                        desk.set_tile(w, if on { Tile::Max } else { Tile::Free });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Erstes Bild eines X-Fensters: als normales Fenster oder als Menü/Tooltip zeigen
+    fn x_show(&mut self, ci: usize, sid: u32, xid: u32, img: Image, desk: &mut Desktop, now: u64) {
+        let Some(xw) = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).cloned() else { return };
+        let cid = self.clients[ci].id;
+        let scale = self.scale;
+        let w = if xw.is_popup() {
+            // Elternfenster: das fokussierte X-Fenster, sonst irgendeins
+            let parent = self.keyboard_focus.filter(|&w| self.x_window(w).is_some()).or_else(|| self.windows.iter().find(|(w, (c, _))| *c == cid && self.x_window(**w).is_some()).map(|(w, _)| *w));
+            match parent {
+                Some(pw) => {
+                    let r = Rect::new((xw.x as f32 * scale).round() as i32, (xw.y as f32 * scale).round() as i32, img.w, img.h);
+                    let w = desk.add_popup(pw, r, now);
+                    desk.set_content(w, img);
+                    w
+                }
+                None => {
+                    let w = desk.add_window(&xw.title, &xw.class, img.w, img.h, false, now);
+                    desk.set_content(w, img);
+                    w
+                }
+            }
+        } else {
+            let title = if !xw.title.is_empty() {
+                xw.title.clone()
+            } else if !xw.class.is_empty() {
+                xw.class.clone()
+            } else {
+                "Fenster".to_string()
+            };
+            let w = desk.add_window(&title, &xw.class, img.w, img.h, !xw.no_border, now);
+            desk.set_content(w, img);
+            w
+        };
+        let c = &mut self.clients[ci];
+        if let Some(s) = c.surf_mut(sid) {
+            s.window = Some(w);
+        }
+        for (o, _) in c.ids(|o| matches!(o, Obj::Output)) {
+            c.conn.send(sid, 0, Args::new().u(o));
+        }
+        self.windows.insert(w, (cid, sid));
+        eprintln!("lucent-shell: X11-Fenster „{}“{}", xw.title, if xw.is_popup() { " (Menü)" } else { "" });
+        if !xw.is_popup() {
+            self.sync_x(desk);
+            self.set_keyboard_focus(Some(w));
+        }
+    }
+
+    /// Lage der X-Fenster nachführen (die Shell verschiebt sie; Menüs öffnen sich dann
+    /// an der richtigen Stelle). Billig: schickt nur bei Änderungen etwas.
+    pub fn sync_x(&mut self, desk: &Desktop) {
+        if self.x.wm.is_none() {
+            return;
+        }
+        let mut moves = Vec::new();
+        for &win in self.windows.keys() {
+            if let (Some(xid), Some(b)) = (self.x_window(win), desk.body_of(win)) {
+                moves.push((xid, self.lg(b.x), self.lg(b.y)));
+            }
+        }
+        if let Some(wm) = &mut self.x.wm {
+            for (xid, x, y) in moves {
+                if wm.windows.get(&xid).is_some_and(|xw| !xw.is_popup()) {
+                    wm.move_to(xid, x, y);
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ Tastatur
 
     pub fn set_keyboard_focus(&mut self, win: Option<u32>) {
+        if self.x.wm.is_some() {
+            let xid = win.and_then(|w| self.x_window(w)).unwrap_or(0);
+            if let Some(wm) = &mut self.x.wm {
+                wm.focus(xid);
+            }
+        }
         if self.keyboard_focus != win {
             let old = std::mem::replace(&mut self.keyboard_focus, win);
             // „aktiv“-Zustand der Fenster aktualisieren

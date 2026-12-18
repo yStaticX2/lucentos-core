@@ -51,6 +51,7 @@ pub mod nr {
     pub const PAUSE: usize = 34;
     pub const GETPID: usize = 39;
     pub const SOCKET: usize = 41;
+    pub const SOCKETPAIR: usize = 53;
     pub const CONNECT: usize = 42;
     pub const SENDTO: usize = 44;
     pub const RECVFROM: usize = 45;
@@ -129,6 +130,7 @@ pub mod nr {
     pub const GETUID: usize = 174;
     pub const GETEUID: usize = 175;
     pub const SOCKET: usize = 198;
+    pub const SOCKETPAIR: usize = 199;
     pub const BIND: usize = 200;
     pub const LISTEN: usize = 201;
     pub const CONNECT: usize = 203;
@@ -632,6 +634,12 @@ pub fn setsockopt_bytes(fd: i32, level: usize, opt: usize, val: &[u8]) -> Result
 
 pub fn socket(domain: usize, ty: usize, proto: usize) -> Result<i32> {
     unsafe { syscall(nr::SOCKET, domain, ty, proto).map(|f| f as i32) }
+}
+/// Verbundenes Socket-Paar (für Kind-Prozesse wie Xwayland)
+pub fn socketpair(domain: usize, ty: usize) -> Result<(i32, i32)> {
+    let mut fds = [0i32; 2];
+    unsafe { syscall6(nr::SOCKETPAIR, domain, ty, 0, fds.as_mut_ptr() as usize, 0, 0)? };
+    Ok((fds[0], fds[1]))
 }
 /// Prozessnummer am anderen Ende eines Unix-Sockets (SO_PEERCRED)
 pub fn peer_pid(fd: i32) -> Option<i32> {

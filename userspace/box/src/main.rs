@@ -229,6 +229,18 @@ fn env(cmd: &mut Command, u: &User) {
             cmd.env(k, v);
         }
     }
+    // X11 (rootless Xwayland der Shell) und die Startverbindung für Xwayland selbst:
+    // nur in der erwarteten Form durchlassen (setuid)
+    if let Ok(v) = std::env::var("DISPLAY") {
+        if v.strip_prefix(':').is_some_and(|n| !n.is_empty() && n.len() < 4 && n.chars().all(|c| c.is_ascii_digit())) {
+            cmd.env("DISPLAY", v);
+        }
+    }
+    if let Ok(v) = std::env::var("WAYLAND_SOCKET") {
+        if !v.is_empty() && v.len() < 5 && v.chars().all(|c| c.is_ascii_digit()) {
+            cmd.env("WAYLAND_SOCKET", v);
+        }
+    }
     if std::env::var("XDG_RUNTIME_DIR").is_err() && Path::new(&runtime).exists() {
         cmd.env("XDG_RUNTIME_DIR", runtime);
     }
@@ -1040,6 +1052,19 @@ fn bt_command(rest: &[String]) {
 
 /// Steam in einem Xwayland-Fenster starten und warten, bis es beendet ist
 fn steam_run(u: &User, args: &[String]) -> i32 {
+    // Neue Shell: X11 ohne Kasten (rootless) – jedes Steam-Fenster ein eigenes Fenster
+    if let Some(disp) = std::env::var("DISPLAY").ok().filter(|d| d.strip_prefix(':').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))) {
+        if Path::new(&format!("/tmp/.X11-unix/X{}", &disp[1..])).exists() {
+            session_services(u);
+            let mut c = Command::new("/usr/bin/steam");
+            c.args(args);
+            as_user(&mut c, u);
+            c.env("DISPLAY", &disp).env_remove("WAYLAND_DISPLAY");
+            c.env("SDL_VIDEODRIVER", "x11").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb").env("XDG_SESSION_TYPE", "x11").env_remove("ELECTRON_OZONE_PLATFORM_HINT");
+            return run(&mut c).code().unwrap_or(1);
+        }
+    }
+    // Ältere Shell: eigenes Xwayland-Fenster („rootful“)
     let n = (1..32).find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists()).unwrap_or(9);
     let (sw, sh) = screen_size();
     let geo = format!("{}x{}", sw * 9 / 10, sh * 85 / 100);

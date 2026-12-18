@@ -21,6 +21,7 @@ mod lock;
 mod notify;
 mod xkb;
 mod vt;
+mod xwm;
 mod wl;
 
 use desktop::{Action, Desktop};
@@ -207,6 +208,10 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    // X11-Programme (Steam …) als eigene Fenster: Xwayland aus dem Arch-Container, bei Bedarf
+    if std::path::Path::new("/data/arch/usr/bin/Xwayland").exists() {
+        server.start_x(vec!["/bin/lucent-box".into(), "run".into(), "Xwayland".into()]);
+    }
     server.set_repeat(desk.settings.num("input.repeat_rate", 30.0) as i32, desk.settings.num("input.repeat_delay", 300.0) as i32);
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
@@ -268,6 +273,7 @@ fn run() -> Result<(), String> {
         ];
         fds.extend(dev_fds.iter().map(|&fd| lsys::PollFd::new(fd)));
         let wl_start = fds.len();
+        server.sync_x(&desk);
         fds.extend(server.poll_fds());
         // Mit laufender Animation, aber ohne Page-Flip-Ereignis: nach einem Bild weiterzeichnen.
         let mut timeout = if animating && !drm.flip_pending { (1000 / drm.refresh.max(30)) as i32 } else { -1 };
@@ -507,6 +513,10 @@ fn headless(args: &[String]) -> Result<(), String> {
     let mut desk = Desktop::new(w, h, &fonts);
     desk.use_software_cursor(drm::cursor_image(1.0));
     let mut server = wl::Server::new(w, h, 60)?;
+    // Test: LUCENT_XWAYLAND=Xwayland bietet X11 an
+    if let Ok(x) = std::env::var("LUCENT_XWAYLAND") {
+        server.start_x(x.split_whitespace().map(String::from).collect());
+    }
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
     server.set_scale(s, &mut desk);
@@ -528,6 +538,7 @@ fn headless(args: &[String]) -> Result<(), String> {
             last_frame = now;
         }
         let mut fds = vec![lsys::PollFd::new(0)];
+        server.sync_x(&desk);
         fds.extend(server.poll_fds());
         let timeout = if animating || server.has_pending_frames() { 16 } else { 200 };
         if lsys::poll(&mut fds, timeout).is_err() {

@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Steam und andere X11-Programme ohne schwarzen Kasten: jedes Fenster (auch Update-Dialog, Freundesliste, Menüs) ist jetzt ein eigenes LucentOS-Fenster. Die nötige Technik (Xwayland) startet erst, wenn ein solches Programm geöffnet wird
 - Mauszeiger stufenlos einstellbar (Einstellungen → Maus & Tastatur → Zeigergröße), jetzt auch kleiner als bisher
 - Mac-App: Scrollen mit Trackpad und Mausrad geht jetzt, weich in kleinen Schritten
 - Updates deutlicher: grünes „Aktuell“, wenn nichts Neues da ist (mit Zeit der letzten Prüfung), und blaues „Bereit“ mit „Jetzt neu starten“, sobald ein Update heruntergeladen und geprüft ist – auch nach dem Schließen der Einstellungen
