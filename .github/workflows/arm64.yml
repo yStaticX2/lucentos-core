@@ -4,8 +4,6 @@ name: ARM64 bauen
 # Läuft jede Nacht (spart Actions-Minuten gegenüber jedem Push) und von Hand.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "30 2 * * *"
 
 permissions:
   contents: write
