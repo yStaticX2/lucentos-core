@@ -300,6 +300,11 @@ fn session_services(u: &User) {
         return;
     }
     let bus = format!("{rt}/bus");
+    // Liegengebliebenes Socket (Dienst abgestürzt): weg damit, sonst hängen Apps beim Start
+    let alive = |p: &str| std::os::unix::net::UnixStream::connect(p).is_ok();
+    if Path::new(&bus).exists() && !alive(&bus) {
+        let _ = std::fs::remove_file(&bus);
+    }
     if !Path::new(&bus).exists() {
         let addr = format!("--address=unix:path={bus}");
         daemon(u, "/usr/bin/dbus-daemon", &["--session", "--nofork", "--nopidfile", &addr]);
@@ -310,7 +315,12 @@ fn session_services(u: &User) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    if Path::new("/usr/bin/pipewire").exists() && !Path::new(&format!("{rt}/pipewire-0")).exists() {
+    let pw = format!("{rt}/pipewire-0");
+    if Path::new(&pw).exists() && !alive(&pw) {
+        let _ = std::fs::remove_file(&pw);
+        let _ = std::fs::remove_file(format!("{pw}.lock"));
+    }
+    if Path::new("/usr/bin/pipewire").exists() && !Path::new(&pw).exists() {
         daemon(u, "/usr/bin/pipewire", &[]);
         daemon(u, "/usr/bin/wireplumber", &[]);
         daemon(u, "/usr/bin/pipewire-pulse", &[]);

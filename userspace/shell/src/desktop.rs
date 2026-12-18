@@ -196,6 +196,10 @@ pub struct Desktop {
     ov_last: Rect,
     drag: Option<Drag>,
     press_target: Option<u32>,
+    /// Menüs, die Klicks daneben nicht abfangen (X11)
+    free_popups: std::collections::HashSet<u32>,
+    /// Reihenfolge der Fenster beim Tiling
+    tile_order: Vec<u32>,
     /// Aktuelle Arbeitsfläche (0–3)
     pub ws: u8,
     snap: Option<(Tile, Rect)>,
@@ -302,6 +306,8 @@ impl Desktop {
             ov_last: Rect::default(),
             drag: None,
             press_target: None,
+            free_popups: Default::default(),
+            tile_order: Vec::new(),
             ws: 0,
             snap: None,
             title_click: (0, 0),
@@ -1466,6 +1472,19 @@ impl Desktop {
         self.windows.iter().any(|w| w.popup.is_some() && !w.closing)
     }
 
+    /// Menüs, die Klicks daneben abfangen (Wayland-Menüs; X11-Menüs nicht)
+    fn grabbing_popups(&self) -> bool {
+        self.windows.iter().any(|w| w.popup.is_some() && !w.closing && !self.free_popups.contains(&w.id))
+    }
+
+    pub fn set_popup_grab(&mut self, id: u32, grab: bool) {
+        if grab {
+            self.free_popups.remove(&id);
+        } else {
+            self.free_popups.insert(id);
+        }
+    }
+
     // ------------------------------------------------------------------ Größe, Andocken, Arbeitsflächen
 
     fn title_h(&self) -> i32 {
@@ -1561,8 +1580,16 @@ impl Desktop {
         if !self.tiling() {
             return;
         }
-        let mut ids: Vec<u32> = self.windows.iter().filter(|w| w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max).map(|w| w.id).collect();
-        ids.sort_unstable();
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max).map(|w| w.id).collect();
+        // feste Reihenfolge: neue Fenster hinten anstellen, geschlossene vergessen
+        let alive: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
+        self.tile_order.retain(|i| alive.contains(i));
+        for &i in &ids {
+            if !self.tile_order.contains(&i) {
+                self.tile_order.push(i);
+            }
+        }
+        let ids: Vec<u32> = self.tile_order.iter().copied().filter(|i| ids.contains(i)).collect();
         let wa = self.work_area();
         // Abstände aus Einstellungen → Fenster (work_area hat schon 8 px Rand)
         let out = (self.px(self.settings.num("windows.gaps_out", 12.0)) - self.px(8.0)).max(0);
@@ -1587,6 +1614,24 @@ impl Desktop {
                 self.glide_to(id, r);
             }
         }
+    }
+
+    /// Tiling: gezogenes Fenster mit dem Fenster unter dem Zeiger tauschen
+    fn tile_swap(&mut self, id: u32, x: f32, y: f32) {
+        let target = self
+            .windows
+            .iter()
+            .find(|w| w.id != id && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max && w.frame.contains(x as i32, y as i32))
+            .map(|w| w.id);
+        if let Some(t) = target {
+            let a = self.tile_order.iter().position(|&i| i == id);
+            let b = self.tile_order.iter().position(|&i| i == t);
+            if let (Some(a), Some(b)) = (a, b) {
+                self.tile_order.swap(a, b);
+            }
+        }
+        // zurück (oder an den neuen Platz) gleiten
+        self.retile();
     }
 
     /// Weich in einen neuen Rahmen gleiten
@@ -2335,6 +2380,14 @@ impl Desktop {
         }
         if !pressed {
             if let Some(d) = self.drag.take() {
+                if let (true, Drag::Move { id, .. }) = (self.tiling(), d) {
+                    // Tiling: Ziehen tauscht nur die Plätze
+                    if let Some((_, r)) = self.snap.take() {
+                        self.add_damage(r.inset(-self.px(4.0)));
+                    }
+                    self.tile_swap(id, x, y);
+                    return;
+                }
                 if let (Drag::Move { id, .. }, Some((t, r))) = (d, self.snap.take()) {
                     self.add_damage(r.inset(-self.px(4.0)));
                     self.set_tile(id, t);
@@ -2354,10 +2407,15 @@ impl Desktop {
                     let id = self.windows[i].id;
                     self.press_target = Some(id);
                     self.actions.push(Action::ButtonToClient(id, code, true));
+                    return;
                 }
-                None => self.actions.push(Action::DismissPopups),
+                None if self.grabbing_popups() => {
+                    self.actions.push(Action::DismissPopups);
+                    return;
+                }
+                // Nur X11-Menüs offen: der Klick geht normal ans Fenster darunter
+                None => {}
             }
-            return;
         }
         // Offenes Menü / Suche
         match self.overlay {
@@ -3170,6 +3228,28 @@ mod tiling_tests {
         d.remove_window(c, 0);
         let fb = d.windows.iter().find(|w| w.id == b).unwrap().frame;
         assert_eq!(fb.bottom(), d.work_area().inset((d.px(12.0) - d.px(8.0)).max(0)).bottom());
+    }
+
+    #[test]
+    fn ziehen_tauscht_plaetze() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("windows.tiling", "true");
+        let a = d.add_window("A", "a", 500, 400, true, 0);
+        let b = d.add_window("B", "b", 500, 400, true, 0);
+        let (fa, fb) = (d.windows.iter().find(|w| w.id == a).unwrap().frame, d.windows.iter().find(|w| w.id == b).unwrap().frame);
+        d.tile_swap(a, (fb.x + fb.w / 2) as f32, (fb.y + fb.h / 2) as f32);
+        assert_eq!(d.windows.iter().find(|w| w.id == a).unwrap().frame, fb);
+        assert_eq!(d.windows.iter().find(|w| w.id == b).unwrap().frame, fa);
+    }
+
+    #[test]
+    fn x11_menue_faengt_keine_klicks() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        let a = d.add_window("Steam", "steam", 500, 400, true, 0);
+        let p = d.add_popup(a, Rect::new(10, 10, 50, 50), 0);
+        assert!(d.grabbing_popups());
+        d.set_popup_grab(p, false);
+        assert!(!d.grabbing_popups());
     }
 
     #[test]

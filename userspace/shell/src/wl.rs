@@ -376,6 +376,8 @@ struct XState {
     pending: HashMap<u32, u32>,
     /// X-Fenster → Oberfläche
     surf: HashMap<u32, u32>,
+    /// Zuletzt gesehene Stellen der X-Fenster (Entprellen)
+    moves: Vec<(u32, i32, i32)>,
 }
 
 impl Server {
@@ -1563,6 +1565,7 @@ impl Server {
                 if let Some((x, y)) = wm.windows.get(&xid).map(|xw| (xw.x, xw.y)) {
                     wm.configure(xid, x, y, w, h);
                 }
+                wm.set_maximized(xid, tile == Tile::Max);
             }
             return;
         }
@@ -1788,6 +1791,11 @@ impl Server {
                         }
                     }
                 }
+                XEvent::Minimize(xid) => {
+                    if let Some(w) = self.x_desk(xid) {
+                        desk.minimize(w, now);
+                    }
+                }
                 XEvent::Maximize(xid, on) => {
                     if let Some(w) = self.x_desk(xid) {
                         desk.set_tile(w, if on { Tile::Max } else { Tile::Free });
@@ -1809,6 +1817,8 @@ impl Server {
                 Some(pw) => {
                     let r = Rect::new((xw.x as f32 * scale).round() as i32, (xw.y as f32 * scale).round() as i32, img.w, img.h);
                     let w = desk.add_popup(pw, r, now);
+                    // X-Menüs schließt die App selbst: Klicks daneben nicht abfangen
+                    desk.set_popup_grab(w, false);
                     desk.set_content(w, img);
                     w
                 }
@@ -1857,13 +1867,17 @@ impl Server {
                 moves.push((xid, self.lg(b.x), self.lg(b.y)));
             }
         }
+        // Erst melden, wenn die Stelle zweimal gleich war: beim Ziehen und während
+        // Animationen nicht jedes Bild (Programme wie Steam zeichnen sonst ständig neu)
+        let last = std::mem::take(&mut self.x.moves);
         if let Some(wm) = &mut self.x.wm {
-            for (xid, x, y) in moves {
-                if wm.windows.get(&xid).is_some_and(|xw| !xw.is_popup()) {
+            for &(xid, x, y) in &moves {
+                if last.contains(&(xid, x, y)) && wm.windows.get(&xid).is_some_and(|xw| !xw.is_popup()) {
                     wm.move_to(xid, x, y);
                 }
             }
         }
+        self.x.moves = moves;
     }
 
     // ------------------------------------------------------------------ Tastatur

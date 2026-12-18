@@ -8,7 +8,7 @@
 //!
 //! Nur der kleine Teil des Protokolls, den ein Fenstermanager braucht, ohne Bibliothek.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Was der Fenstermanager der Shell meldet
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +25,8 @@ pub enum XEvent {
     MoveResize(u32, u32),
     /// Vollbild/maximiert an (true) oder aus
     Maximize(u32, bool),
+    /// Programm will sich minimieren (WM_CHANGE_STATE → Iconic)
+    Minimize(u32),
 }
 
 /// Art eines X-Fensters
@@ -101,6 +103,7 @@ const ATOMS: &[&str] = &[
     "_NET_WM_WINDOW_TYPE_SPLASH",
     "_NET_WM_WINDOW_TYPE_UTILITY",
     "_MOTIF_WM_HINTS",
+    "WM_CHANGE_STATE",
     "WM_S0",
     "_NET_WM_CM_S0",
 ];
@@ -138,6 +141,8 @@ pub struct Xwm {
     pub events: Vec<XEvent>,
     pub dead: bool,
     focused: u32,
+    /// Fenster, die gerade maximiert sind (für _NET_WM_STATE)
+    maxed: HashSet<u32>,
 }
 
 impl Xwm {
@@ -160,6 +165,7 @@ impl Xwm {
             events: Vec::new(),
             dead: false,
             focused: 0,
+            maxed: HashSet::new(),
         };
         // Verbindungsaufbau: Little Endian, Protokoll 11.0, ohne Anmeldung
         x.out.extend_from_slice(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -291,6 +297,22 @@ impl Xwm {
         xw.x = x;
         xw.y = y;
         self.configure_raw(win, 1 | 2, &[x, y]);
+    }
+
+    /// Maximiert-Zustand ins Fenster schreiben, damit die App ihren Knopf richtig zeigt
+    pub fn set_maximized(&mut self, win: u32, on: bool) {
+        if !self.ready || !self.windows.contains_key(&win) || self.maxed.contains(&win) == on {
+            return;
+        }
+        let prop = self.atom("_NET_WM_STATE");
+        let vals: Vec<u32> = if on {
+            self.maxed.insert(win);
+            vec![self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ")]
+        } else {
+            self.maxed.remove(&win);
+            vec![]
+        };
+        self.change_prop(win, prop, ATOM_ATOM, &vals);
     }
 
     /// Tastaturfokus (0 = keins)
@@ -762,8 +784,18 @@ impl Xwm {
                 } else if ty == self.atom("_NET_WM_STATE") {
                     let (fs, mv, mh) = (self.atom("_NET_WM_STATE_FULLSCREEN"), self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"));
                     if [d[1], d[2]].iter().any(|p| *p == fs || *p == mv || *p == mh) {
-                        // 0 entfernen, 1 setzen, 2 umschalten (umschalten = setzen, einfach gehalten)
-                        self.events.push(XEvent::Maximize(win, d[0] != 0));
+                        // 0 entfernen, 1 setzen, 2 umschalten
+                        let on = match d[0] {
+                            0 => false,
+                            1 => true,
+                            _ => !self.maxed.contains(&win),
+                        };
+                        self.events.push(XEvent::Maximize(win, on));
+                    }
+                } else if ty == self.atom("WM_CHANGE_STATE") {
+                    // 3 = IconicState: minimieren (z. B. Steams eigener Knopf)
+                    if d[0] == 3 && self.windows.contains_key(&win) {
+                        self.events.push(XEvent::Minimize(win));
                     }
                 } else if ty == self.atom("_NET_ACTIVE_WINDOW") {
                     // Programm will nach vorn: Fokus übernimmt die Shell beim nächsten Klick

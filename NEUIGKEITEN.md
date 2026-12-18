@@ -4,6 +4,10 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Tiling: Fenster ziehen tauscht jetzt nur die Plätze (wie bei Hyprland)
+- Steam: eigener Knopf zum Verkleinern/Minimieren geht wieder, Klicks kommen direkt an, auch wenn ein Steam-Menü offen war
+- X11-Programme werden beim Ziehen nicht mehr bei jedem Bild verschoben (flüssiger)
+- Flatpak-Apps starten zuverlässiger (abgestürzte Hintergrunddienste werden neu gestartet)
 - Tiling wie bei Hyprland: Fenster teilen sich den Platz automatisch (Einstellungen → Fenster → Tiling, oder schnell mit Super+T, am Mac ⌃⌘T)
 - Neuer Leistenstil „Durchgehend“: transparente Leiste über die ganze Breite oben wie bei macOS (Einstellungen → Leiste → Stil)
 - Steam und andere X11-Programme ohne schwarzen Kasten: jedes Fenster (auch Update-Dialog, Freundesliste, Menüs) ist jetzt ein eigenes LucentOS-Fenster. Die nötige Technik (Xwayland) startet erst, wenn ein solches Programm geöffnet wird
