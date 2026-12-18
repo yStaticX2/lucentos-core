@@ -363,7 +363,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             Group {
                 title: "Zeiger",
                 rows: vec![
-                    row("Zeigergröße", Seg("cursor.size", &[("1", "Normal"), ("1.4", "Groß"), ("1.8", "Sehr groß")])),
+                    row("Zeigergröße", Range("cursor.size", 0.5, 2.2, 2, "×")),
                     row("Zeigerfarbe", Seg("cursor.style", &[("hell", "Hell"), ("dunkel", "Dunkel"), ("akzent", "Akzent")])),
                 ],
             },

@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Mauszeiger stufenlos einstellbar (Einstellungen → Maus & Tastatur → Zeigergröße), jetzt auch kleiner als bisher
 - Mac-App: Scrollen mit Trackpad und Mausrad geht jetzt, weich in kleinen Schritten
 - Updates deutlicher: grünes „Aktuell“, wenn nichts Neues da ist (mit Zeit der letzten Prüfung), und blaues „Bereit“ mit „Jetzt neu starten“, sobald ein Update heruntergeladen und geprüft ist – auch nach dem Schließen der Einstellungen
 - Neue App „Store“: Apps von Flathub suchen und mit einem Klick installieren, öffnen, entfernen oder aktualisieren. Unter „Arch-Pakete“ gibt es im selben Fenster auch alle Programme aus Arch Linux

@@ -66,7 +66,7 @@ pub fn image(n: u32, style: &str, size: f32, accent: Color) -> (Vec<u32>, i32, i
         return (out, 0, 0);
     }
     let (parts, (hx, hy)) = shape(n);
-    let scale = 1.15 * size.clamp(0.75, 2.2);
+    let scale = 1.15 * size.clamp(0.5, 2.2);
     // Formen mit Mitte als Hotspot etwas kleiner zeichnen, damit sie in 64 px passen
     let (fill_c, edge_c) = colors(style, accent);
     let mut fill = vec![0u8; 64 * 64];
