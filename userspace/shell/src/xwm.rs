@@ -101,6 +101,8 @@ const ATOMS: &[&str] = &[
     "_NET_WM_WINDOW_TYPE_SPLASH",
     "_NET_WM_WINDOW_TYPE_UTILITY",
     "_MOTIF_WM_HINTS",
+    "WM_S0",
+    "_NET_WM_CM_S0",
 ];
 
 fn a(name: &str) -> usize {
@@ -531,6 +533,16 @@ impl Xwm {
         .collect();
         let sup = self.atom("_NET_SUPPORTED");
         self.change_prop(root, sup, ATOM_ATOM, &supported);
+        // Als Fenstermanager (und Compositor) melden: erst danach nimmt Xwayland
+        // Verbindungen von X-Programmen an (bei -listenfd zusammen mit -wm)
+        for sel in ["WM_S0", "_NET_WM_CM_S0"] {
+            let atom = self.atom(sel);
+            let mut b = Vec::new();
+            b.extend_from_slice(&wid.to_le_bytes());
+            b.extend_from_slice(&atom.to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            self.req(22, 0, &b, None);
+        }
         eprintln!("lucent-shell: X11-Fenstermanager bereit");
     }
 
