@@ -1536,6 +1536,11 @@ impl Desktop {
     }
 
     /// Andocken (links/rechts/maximiert) oder zurück auf die frühere Größe.
+    /// Nur für Messungen: Zeit der letzten Eingabe setzen
+    pub fn bench_input(&mut self, now: u64) {
+        self.last_input = now;
+    }
+
     pub fn set_tile(&mut self, id: u32, t: Tile) {
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.popup.is_none()) else { return };
         if w.tile == Tile::Free {
@@ -1900,7 +1905,7 @@ impl Desktop {
                 e.1
             }
             None => {
-                let m = std::rc::Rc::new(Canvas::shadow_mask(r.w, r.h, radius, blur));
+                let m = std::rc::Rc::new(stretched_shadow(r.w, r.h, radius, blur));
                 self.shadows.push((key, m.clone()));
                 if self.shadows.len() > 12 {
                     self.shadows.remove(0);
@@ -1989,10 +1994,15 @@ impl Desktop {
         let bg = if active { self.pal.window } else { self.pal.window_inactive };
         // Undurchsichtiger Inhalt in voller Größe: Glas nur für die Titelzeile
         let th0 = (self.px(TITLE_H) as f32 * scale) as i32;
+        // Während einer Größenanimation wird der Inhalt auf die ganze Fläche gestreckt
+        let stretch = {
+            let w = &self.windows[idx];
+            w.opaque && w.content.is_some() && w.geo.running(now)
+        };
         let full_opaque = {
             let w = &self.windows[idx];
             let body = self.body_rect(w);
-            w.opaque && scale > 0.999 && w.content.as_ref().is_some_and(|c| c.w >= body.w && c.h >= body.h)
+            w.opaque && (stretch || w.content.as_ref().is_some_and(|c| c.w >= body.w && c.h >= body.h))
         };
         let old_clip = cv.clip();
         if full_opaque {
@@ -2046,7 +2056,12 @@ impl Desktop {
             let shape = RRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32, radius, true);
             let w = &self.windows[idx];
             if let Some(img) = &w.content {
-                if (scale - 1.0).abs() < 0.005 {
+                if stretch {
+                    let old = cv.clip();
+                    cv.set_clip(old.intersect(&body));
+                    cv.draw_image_stretch_fast(img, body);
+                    cv.set_clip(old);
+                } else if (scale - 1.0).abs() < 0.005 {
                     blit_rounded(cv, img, body, &shape, radius, false, w.opaque);
                 } else {
                     let dst = Rect::new(body.x, body.y, (img.w as f32 * scale) as i32, (img.h as f32 * scale) as i32);
@@ -3160,6 +3175,43 @@ fn net_info() -> NetInfo {
         name != "lo" && std::fs::read_to_string(e.path().join("operstate")).map(|s| s.trim() == "up").unwrap_or(false)
     });
     NetInfo { up, wired: false }
+}
+
+/// Schatten-Maske: klein berechnen (Ecken + ein Mittelstück) und auf die Größe dehnen.
+/// Entlang der geraden Kanten ändert sich der Schatten nicht – so kostet eine neue
+/// Fenstergröße (Animationen!) nur noch Kopieren statt Weichzeichnen.
+fn stretched_shadow(w: i32, h: i32, radius: f32, blur: f32) -> (Vec<u8>, i32) {
+    let e = blur.ceil() as i32;
+    let core = 2 * (radius.ceil() as i32 + 2 * e) + 2;
+    if w <= core && h <= core {
+        return Canvas::shadow_mask(w, h, radius, blur);
+    }
+    let (sw, sh) = (w.min(core), h.min(core));
+    let (small, _) = Canvas::shadow_mask(sw, sh, radius, blur);
+    let (smw, smh) = (sw + 2 * e, sh + 2 * e);
+    let (mw, mh) = (w + 2 * e, h + 2 * e);
+    // Ziel → Quelle: vordere Hälfte 1:1, hintere Hälfte vom Ende her, dazwischen die Mitte
+    let map = |v: i32, big: i32, sm: i32| -> i32 {
+        let half = sm / 2;
+        if v < half {
+            v
+        } else if v >= big - (sm - half) {
+            v - (big - sm)
+        } else {
+            half
+        }
+    };
+    let cols: Vec<usize> = (0..mw).map(|x| map(x, mw, smw) as usize).collect();
+    let mut m = vec![0u8; (mw * mh) as usize];
+    for y in 0..mh {
+        let sy = map(y, mh, smh) as usize;
+        let src = &small[sy * smw as usize..(sy + 1) * smw as usize];
+        let dst = &mut m[(y * mw) as usize..((y + 1) * mw) as usize];
+        for (d, &c) in dst.iter_mut().zip(cols.iter()) {
+            *d = src[c];
+        }
+    }
+    (m, e)
 }
 
 #[cfg(test)]

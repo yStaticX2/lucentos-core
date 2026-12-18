@@ -752,4 +752,44 @@ fn bench(args: &[String]) {
     let avg = times.iter().sum::<f64>() / times.len() as f64;
     let area = areas.iter().sum::<f64>() / areas.len() as f64;
     println!("{w}x{h}: Bild beim Ziehen Ø {avg:.2} ms, Median {:.2} ms, 95 % {:.2} ms, max {:.2} ms, neu gezeichnet Ø {area:.0} % des Bildschirms", times[n / 2], times[n * 95 / 100], times[n - 1]);
+    d.button(0x110, false, now);
+    now += 1000;
+    // Animationen: Bilder rendern, bis sie vorbei sind
+    let mut run = |d: &mut Desktop, now: &mut u64, name: &str| {
+        let mut t = Vec::new();
+        for _ in 0..400 {
+            *now += 6;
+            if !d.animating(*now) && !t.is_empty() {
+                break;
+            }
+            let t0 = std::time::Instant::now();
+            let dmg = d.take_damage();
+            let mut cv = frame.canvas();
+            d.render(&mut cv, dmg, *now);
+            t.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let avg = t.iter().sum::<f64>() / t.len() as f64;
+        println!("{w}x{h}: {name}: Ø {avg:.2} ms, 95 % {:.2} ms, max {:.2} ms ({} Bilder)", t[t.len() * 95 / 100], t[t.len() - 1], t.len());
+        *now += 1000;
+    };
+    let id = d.windows.last().unwrap().id;
+    d.bench_input(now);
+    d.set_tile(id, desktop::Tile::Max);
+    run(&mut d, &mut now, "Maximieren");
+    d.bench_input(now);
+    d.set_tile(id, desktop::Tile::Free);
+    run(&mut d, &mut now, "Verkleinern");
+    d.minimize(id, now);
+    run(&mut d, &mut now, "Minimieren");
+    d.restore(id, now);
+    run(&mut d, &mut now, "Wiederherstellen");
+    let nid = d.add_window("Terminal", "terminal", 900, 600, true, now);
+    let body = d.body_rect(d.windows.iter().find(|w| w.id == nid).unwrap());
+    let mut img = Image::new(body.w, body.h);
+    img.canvas().clear(lucent_ui::Color::rgb(30, 30, 34));
+    d.set_content(nid, img);
+    run(&mut d, &mut now, "App öffnen");
+    d.remove_window(nid, now);
+    run(&mut d, &mut now, "App schließen");
 }

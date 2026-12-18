@@ -458,31 +458,76 @@ impl<'a> Canvas<'a> {
 
     /// Bild skaliert und mit Alpha in ein Zielrechteck zeichnen (bilinear).
     /// Wird für Öffnen/Schließen-Animationen (Skalierung) verwendet.
+    /// Schnell strecken (nächster Bildpunkt, deckend) – für kurze Animationen
+    pub fn draw_image_stretch_fast(&mut self, img: &Image, dst: Rect) {
+        if dst.is_empty() || img.w == 0 || img.h == 0 {
+            return;
+        }
+        let clip = dst.intersect(&self.clip);
+        if clip.is_empty() {
+            return;
+        }
+        let cols: Vec<usize> = (clip.x..clip.right()).map(|px| ((((px - dst.x) as i64 * img.w as i64) / dst.w as i64) as i32).clamp(0, img.w - 1) as usize).collect();
+        let mut last: Option<(i32, usize)> = None;
+        for py in clip.y..clip.bottom() {
+            let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
+            let row = (py * self.stride + clip.x) as usize;
+            // Gleiche Quellzeile wie eben: Zeile einfach kopieren
+            if let Some((ly, lrow)) = last {
+                if ly == sy {
+                    self.px.copy_within(lrow..lrow + cols.len(), row);
+                    continue;
+                }
+            }
+            let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
+            let out = &mut self.px[row..row + cols.len()];
+            for (d, &c) in out.iter_mut().zip(cols.iter()) {
+                *d = src[c] | 0xff00_0000;
+            }
+            last = Some((sy, row));
+        }
+    }
+
     pub fn draw_image_scaled(&mut self, img: &Image, dst: Rect, opacity: f32) {
         if dst.is_empty() || img.w == 0 || img.h == 0 {
             return;
         }
         let clip = dst.intersect(&self.clip);
+        if clip.is_empty() {
+            return;
+        }
         let fx = img.w as f32 / dst.w as f32;
         let fy = img.h as f32 / dst.h as f32;
         let op = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
+        // Spalten einmal vorrechnen (Quellspalten und Gewicht)
+        let cols: Vec<(u32, u32, u32)> = (clip.x..clip.right())
+            .map(|px| {
+                let sx = ((px - dst.x) as f32 + 0.5) * fx - 0.5;
+                let x0 = (sx.floor() as i32).clamp(0, img.w - 1);
+                let x1 = (x0 + 1).min(img.w - 1);
+                let tx = ((sx - x0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
+                (x0 as u32, x1 as u32, tx)
+            })
+            .collect();
         for py in clip.y..clip.bottom() {
             let sy = ((py - dst.y) as f32 + 0.5) * fy - 0.5;
             let y0 = (sy.floor() as i32).clamp(0, img.h - 1);
             let y1 = (y0 + 1).min(img.h - 1);
             let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-            for px in clip.x..clip.right() {
-                let sx = ((px - dst.x) as f32 + 0.5) * fx - 0.5;
-                let x0 = (sx.floor() as i32).clamp(0, img.w - 1);
-                let x1 = (x0 + 1).min(img.w - 1);
-                let tx = ((sx - x0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-                let a = lerp_px(img.px[(y0 * img.w + x0) as usize], img.px[(y0 * img.w + x1) as usize], tx);
-                let b = lerp_px(img.px[(y1 * img.w + x0) as usize], img.px[(y1 * img.w + x1) as usize], tx);
-                let mut s = lerp_px(a, b, ty);
+            let r0 = &img.px[(y0 * img.w) as usize..((y0 + 1) * img.w) as usize];
+            let r1 = &img.px[(y1 * img.w) as usize..((y1 + 1) * img.w) as usize];
+            let row = (py * self.stride + clip.x) as usize;
+            let out = &mut self.px[row..row + cols.len()];
+            for (d, &(x0, x1, tx)) in out.iter_mut().zip(cols.iter()) {
+                let (x0, x1) = (x0 as usize, x1 as usize);
+                let a = if tx == 0 { r0[x0] } else { lerp_px(r0[x0], r0[x1], tx) };
+                let b = if tx == 0 { r1[x0] } else { lerp_px(r1[x0], r1[x1], tx) };
+                let mut s = if ty == 0 { a } else { lerp_px(a, b, ty) };
                 if op < 256 {
                     s = scale_px(s, op);
                 }
-                self.put_blend(px, py, s);
+                // Deckende Pixel direkt schreiben, sonst mischen
+                *d = if s >> 24 == 0xff { s } else { blend(*d, s) };
             }
         }
     }
