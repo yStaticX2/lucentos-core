@@ -117,6 +117,8 @@ enum BarKind {
     Wifi,
     Volume,
     Clock,
+    Search,
+    Power,
 }
 
 struct BarItem {
@@ -534,9 +536,18 @@ impl Desktop {
         self.add_damage(r);
     }
 
-    /// Apps in der Leiste: angeheftete und geöffnete.
+    /// Apps in der Leiste: angeheftete (Reihenfolge aus `bar.pinned`) und geöffnete.
     fn bar_apps(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = (0..self.apps.len()).filter(|&i| self.apps[i].pinned).collect();
+        let list = self.settings.get("bar.pinned").to_string();
+        let mut v: Vec<usize> = if list.is_empty() {
+            // Noch nichts eingestellt: wie bisher die Vorgaben der Apps
+            (0..self.apps.len()).filter(|&i| self.apps[i].pinned).collect()
+        } else {
+            list.split(',').filter_map(|id| self.apps.iter().position(|a| a.id == id.trim())).collect()
+        };
+        if !self.settings.bool("bar.running") {
+            return v;
+        }
         for w in self.windows.iter().filter(|w| w.popup.is_none()) {
             if let Some(i) = self.apps.iter().position(|a| a.matches(&w.app_id)) {
                 if !v.contains(&i) {
@@ -555,16 +566,44 @@ impl Desktop {
         let iy = top + (bh - ih) / 2;
         let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * s)).unwrap_or(80.0) as i32 + self.px(20.0);
 
-        let mut kinds = vec![(BarKind::Logo, self.px(40.0)), (BarKind::Workspaces, self.px(64.0)), (BarKind::Sep, self.px(13.0))];
-        for i in self.bar_apps() {
-            kinds.push((BarKind::App(i), self.px(34.0)));
+        // Module in der eingestellten Reihenfolge (Einstellungen → Leiste)
+        let mut kinds: Vec<(BarKind, i32)> = Vec::new();
+        let layout = self.settings.get("bar.layout").to_string();
+        for m in layout.split(',').map(|m| m.trim()) {
+            match m {
+                "logo" => kinds.push((BarKind::Logo, self.px(40.0))),
+                "workspaces" => kinds.push((BarKind::Workspaces, self.px(64.0))),
+                "apps" => {
+                    for i in self.bar_apps() {
+                        kinds.push((BarKind::App(i), self.px(34.0)));
+                    }
+                }
+                "sep" => kinds.push((BarKind::Sep, self.px(13.0))),
+                "tray" => kinds.push((BarKind::Tray, self.px(30.0))),
+                "wifi" => kinds.push((BarKind::Wifi, self.px(37.0))),
+                "volume" => kinds.push((BarKind::Volume, self.px(37.0))),
+                "clock" => kinds.push((BarKind::Clock, clock_w)),
+                "search" => kinds.push((BarKind::Search, self.px(34.0))),
+                "power" => kinds.push((BarKind::Power, self.px(34.0))),
+                _ => {}
+            }
         }
-        kinds.push((BarKind::Sep, self.px(13.0)));
-        kinds.push((BarKind::Tray, self.px(30.0)));
-        kinds.push((BarKind::Wifi, self.px(37.0)));
-        kinds.push((BarKind::Volume, self.px(37.0)));
-        kinds.push((BarKind::Sep, self.px(13.0)));
-        kinds.push((BarKind::Clock, clock_w));
+        // Trennstriche nicht doppelt und nicht am Rand
+        let mut cleaned: Vec<(BarKind, i32)> = Vec::new();
+        for k in kinds {
+            if k.0 == BarKind::Sep && cleaned.last().is_none_or(|l| l.0 == BarKind::Sep) {
+                continue;
+            }
+            cleaned.push(k);
+        }
+        while cleaned.last().is_some_and(|l| l.0 == BarKind::Sep) {
+            cleaned.pop();
+        }
+        let mut kinds = cleaned;
+        if kinds.is_empty() {
+            // Ganz leer geht nicht: das Logo bleibt, sonst kommt man nicht mehr ins Menü
+            kinds.push((BarKind::Logo, self.px(40.0)));
+        }
 
         let gap = self.px(2.0);
         let total: i32 = kinds.iter().map(|k| k.1).sum::<i32>() + gap * (kinds.len() as i32 - 1);
@@ -602,6 +641,11 @@ impl Desktop {
                 BarKind::Logo => {
                     let sz = self.px(19.0);
                     self.icons.draw(cv, Icon::Logo, r.x + self.px(9.0), cy - sz / 2, sz, self.pal.accent);
+                }
+                BarKind::Search | BarKind::Power => {
+                    let sz = self.px(17.0);
+                    let icon = if it.kind == BarKind::Search { Icon::Search } else { Icon::Power };
+                    self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Sep => {
                     let lh = self.px(16.0);
@@ -2243,7 +2287,8 @@ impl Desktop {
                         self.actions.push(Action::Launch(app.exec));
                     }
                 }
-                BarKind::Clock => self.open_search(now),
+                BarKind::Clock | BarKind::Search => self.open_search(now),
+                BarKind::Power => self.open_menu(now),
                 BarKind::Wifi => self.open_quick(QuickKind::Wifi, now),
                 BarKind::Volume => self.open_quick(QuickKind::Volume, now),
                 BarKind::Tray => self.open_quick(QuickKind::Apps, now),
@@ -2991,5 +3036,36 @@ mod wechsler_tests {
         d.key(56, false, 0);
         assert_eq!(d.focused(), Some(a));
         let _ = b;
+    }
+}
+
+#[cfg(test)]
+mod leiste_tests {
+    use super::*;
+
+    fn arten(d: &Desktop) -> Vec<BarKind> {
+        d.bar_items().into_iter().map(|i| i.kind).collect()
+    }
+
+    #[test]
+    fn module_frei_waehlbar() {
+        let mut d = Desktop::new(1920, 1080, "/gibt/es/nicht");
+        // Eigene Reihenfolge, doppelte/randständige Trennstriche fallen weg
+        d.settings.set("bar.layout", "sep,clock,sep,sep,search,power,sep");
+        assert_eq!(arten(&d), vec![BarKind::Clock, BarKind::Sep, BarKind::Search, BarKind::Power]);
+        // Apps: nur die gewählten, in dieser Reihenfolge
+        d.settings.set("bar.layout", "apps");
+        d.settings.set("bar.pinned", "files,terminal");
+        let ids: Vec<String> = d.bar_items().iter().filter_map(|i| if let BarKind::App(a) = i.kind { Some(d.apps[a].id.clone()) } else { None }).collect();
+        assert_eq!(ids, vec!["files", "terminal"]);
+        // Keine Apps und keine geöffneten zeigen
+        d.settings.set("bar.pinned", "-");
+        d.settings.set("bar.running", "false");
+        d.add_window("T", "terminal", 300, 200, true, 0);
+        d.settings.set("bar.layout", "apps,clock");
+        assert_eq!(arten(&d), vec![BarKind::Clock]);
+        // Ganz leer: das Logo bleibt
+        d.settings.set("bar.layout", "");
+        assert_eq!(arten(&d), vec![BarKind::Logo]);
     }
 }

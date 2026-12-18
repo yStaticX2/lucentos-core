@@ -31,6 +31,11 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.autohide", "false"),
     ("bar.clock_date", "true"),
     ("bar.seconds", "false"),
+    // Module der Leiste von links nach rechts (sep = Trennstrich)
+    ("bar.layout", "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock"),
+    // Angeheftete Apps (IDs, Reihenfolge); leer = Vorgaben der Apps, „-“ = keine
+    ("bar.pinned", ""),
+    ("bar.running", "true"),
     ("windows.layout", "float"),
     ("windows.radius", "14"),
     ("windows.gaps_in", "6"),

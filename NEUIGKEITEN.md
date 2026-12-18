@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Leiste frei anpassbar (Einstellungen → Leiste): Module umsortieren, entfernen oder hinzufügen (neu: Suche und Energie als eigene Knöpfe), Apps in der Leiste selbst wählen und sortieren oder ganz weglassen, geöffnete Apps wahlweise ausblenden
 - Neuer Fensterwechsler: Alt+Tab (am Mac ⌘Tab) zeigt alle Fenster als Kreise auf einem Ring, das gewählte groß in der Mitte. Tab/Umschalt+Tab oder Pfeiltasten wählen, Loslassen wechselt, Esc bricht ab, Klick geht auch
 - Claude-Assistent entfernt
 - Neu: LucentOS für den Mac – als App „LucentOS“ neben macOS (Apple Silicon)

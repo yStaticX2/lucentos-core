@@ -69,6 +69,8 @@ enum Ctl {
     Input(usize, &'static str),
     /// Knopf für eine Aktion (Index in App::actions)
     Act(String, usize),
+    /// Mehrere kleine Knöpfe nebeneinander (Beschriftung, Index in App::actions; None = ausgegraut)
+    Tools(Vec<(&'static str, Option<usize>)>),
 }
 
 struct Row {
@@ -179,6 +181,13 @@ enum Action {
     Search,
     Install(String),
     Remove(String),
+    /// Leiste: Modul an Stelle i verschieben / entfernen / hinzufügen
+    BarMove(usize, i32),
+    BarRemove(usize),
+    BarAdd(&'static str),
+    /// Leiste: App anheften/lösen, angeheftete App verschieben
+    PinToggle(String),
+    PinMove(usize, i32),
 }
 
 struct Job {
@@ -274,7 +283,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             },
         ],
         Page::Bar => vec![Group {
-            title: "Pill-Leiste",
+            title: "Leiste",
             rows: vec![
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
                 row("Höhe", Range("bar.height", 30.0, 48.0, 0, " px")),
@@ -673,6 +682,7 @@ impl App {
         }
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
+            Page::Bar => self.bar_groups(),
             Page::Network => self.network_groups(),
             Page::Bluetooth => self.bt_groups(),
             Page::Display => self.display_groups(),
@@ -869,6 +879,23 @@ impl App {
                     self.hits.push((Rect::new(x as i32, (cy - bh / 2.0) as i32, bw as i32, bh as i32), Hit::Act(*i)));
                 }
             }
+            Ctl::Tools(btns) => {
+                let mut x = right;
+                for (label, act) in btns.iter().rev() {
+                    let tw = self.measure(label, 12.5, true);
+                    let (bw, bh) = (tw.max(14.0) + 20.0, 28.0);
+                    x -= bw;
+                    let hov = act.is_some() && self.hover == act.map(Hit::Act);
+                    let bg = if hov { pal.hover.mix(pal.text, 0.08) } else { pal.hover };
+                    cv.fill_rrect_f(x, cy - bh / 2.0, bw, bh, 8.0, &Paint::Solid(bg), true);
+                    let fg = if act.is_some() { pal.text } else { pal.text_dim.mul_alpha(0.5) };
+                    self.text(cv, x + (bw - tw) / 2.0, cy + 4.5, label, 12.5, fg, true);
+                    if let Some(i) = act {
+                        self.hits.push((Rect::new(x as i32, (cy - bh / 2.0) as i32, bw as i32, bh as i32), Hit::Act(*i)));
+                    }
+                    x -= 6.0;
+                }
+            }
             Ctl::Text(t) => {
                 let maxw = 330.0;
                 let s = match &self.regular {
@@ -945,6 +972,10 @@ impl App {
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
+            Hit::Act(i) if matches!(self.actions.get(i), Some(Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..))) => {
+                let a = self.actions[i].clone();
+                self.bar_action(a);
+            }
             Hit::Act(i) => match self.actions.get(i).cloned() {
                 Some(a @ (Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_))) => self.bt_action(a),
                 Some(a @ (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
@@ -1394,6 +1425,116 @@ impl App {
         self.actions.len() - 1
     }
 
+    /// Seite „Leiste“: Module, angeheftete Apps, Aussehen
+    fn bar_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        let mut groups = Vec::new();
+        let layout = bar_layout(&self.settings);
+        let n = layout.len();
+        let mut mods = Vec::new();
+        for (i, m) in layout.iter().enumerate() {
+            let up = if i > 0 { Some(self.add_action(Action::BarMove(i, -1))) } else { None };
+            let down = if i + 1 < n { Some(self.add_action(Action::BarMove(i, 1))) } else { None };
+            let del = Some(self.add_action(Action::BarRemove(i)));
+            let (name, sub) = module_name(m);
+            mods.push(row2(name, sub, Tools(vec![("↑", up), ("↓", down), ("Entfernen", del)])));
+        }
+        if mods.is_empty() {
+            mods.push(row2("Keine Module", "Das Logo bleibt trotzdem sichtbar", Text(String::new())));
+        }
+        groups.push(Group { title: "Module (von links nach rechts)", rows: mods });
+        let mut add = Vec::new();
+        for m in BAR_MODULES {
+            if *m != "sep" && layout.iter().any(|x| x == m) {
+                continue;
+            }
+            let i = self.add_action(Action::BarAdd(m));
+            let (name, sub) = module_name(m);
+            add.push(row2(name, sub, Act("Hinzufügen".into(), i)));
+        }
+        let reset = self.add_action(Action::BarAdd("*"));
+        add.push(row2("Standard", "Alle Module wie anfangs", Tools(vec![("Zurücksetzen", Some(reset))])));
+        groups.push(Group { title: "Modul hinzufügen", rows: add });
+
+        // Apps
+        let apps = bar_apps();
+        let pinned = pinned_apps(&self.settings, &apps);
+        let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
+        for (i, id) in pinned.iter().enumerate() {
+            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
+            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
+            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
+            let del = Some(self.add_action(Action::PinToggle(id.clone())));
+            rows.push(row2(name, "In der Leiste", Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
+        }
+        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
+            let i = self.add_action(Action::PinToggle(id.clone()));
+            rows.push(row(name.clone(), Act("Anheften".into(), i)));
+        }
+        groups.push(Group { title: "Apps in der Leiste", rows });
+        groups.push(Group {
+            title: "Uhr",
+            rows: vec![row("Datum anzeigen", Switch("bar.clock_date")), row("Sekunden anzeigen", Switch("bar.seconds"))],
+        });
+        groups.push(Group {
+            title: "Aussehen",
+            rows: vec![
+                row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
+                row("Höhe", Range("bar.height", 30.0, 48.0, 0, " px")),
+                row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
+                row("Automatisch ausblenden", Switch("bar.autohide")),
+            ],
+        });
+        groups
+    }
+
+    fn bar_action(&mut self, a: Action) {
+        match a {
+            Action::BarMove(i, d) => {
+                let mut l = bar_layout(&self.settings);
+                let j = i as i32 + d;
+                if i < l.len() && j >= 0 && (j as usize) < l.len() {
+                    l.swap(i, j as usize);
+                    self.set("bar.layout", &l.join(","));
+                }
+            }
+            Action::BarRemove(i) => {
+                let mut l = bar_layout(&self.settings);
+                if i < l.len() {
+                    l.remove(i);
+                    self.set("bar.layout", &l.join(","));
+                }
+            }
+            Action::BarAdd("*") => self.set("bar.layout", BAR_DEFAULT),
+            Action::BarAdd(m) => {
+                let mut l = bar_layout(&self.settings);
+                l.push(m.to_string());
+                self.set("bar.layout", &l.join(","));
+            }
+            Action::PinToggle(id) => {
+                let apps = bar_apps();
+                let mut p = pinned_apps(&self.settings, &apps);
+                if let Some(k) = p.iter().position(|x| *x == id) {
+                    p.remove(k);
+                } else {
+                    p.push(id);
+                }
+                self.set("bar.pinned", &if p.is_empty() { "-".to_string() } else { p.join(",") });
+            }
+            Action::PinMove(i, d) => {
+                let apps = bar_apps();
+                let mut p = pinned_apps(&self.settings, &apps);
+                let j = i as i32 + d;
+                if i < p.len() && j >= 0 && (j as usize) < p.len() {
+                    p.swap(i, j as usize);
+                    self.set("bar.pinned", &p.join(","));
+                }
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     /// Seite „Apps“: Arch-Container, installierte Apps, Suche
     fn apps_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
@@ -1413,6 +1554,7 @@ impl App {
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
                 Action::Remove(p) => format!("Entferne {p}"),
+                Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) => String::new(),
             };
             state.push(row2(what, j.last.clone(), Text("läuft …".into())));
         } else if let Some((m, _)) = &self.status {
@@ -1461,6 +1603,8 @@ impl App {
         let mut extra: Option<String> = None;
         let mut pw_override: Option<String> = None;
         match &a {
+            // Leisten-Aktionen laufen nie als Hintergrundauftrag
+            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) => return,
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -1699,6 +1843,7 @@ impl App {
                 self.token_edit = false;
                 ("Lesezugang gespeichert".into(), true)
             }
+            (Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..), true) => (String::new(), true),
             (_, false) => (err, false),
         });
         if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
@@ -2722,4 +2867,75 @@ impl App {
         }
         groups
     }
+}
+
+// ---------------------------------------------------------------- Leiste
+
+const BAR_DEFAULT: &str = "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock";
+const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "wifi", "volume", "clock", "power", "sep"];
+
+fn bar_layout(s: &Settings) -> Vec<String> {
+    s.get("bar.layout").split(',').map(|m| m.trim().to_string()).filter(|m| BAR_MODULES.contains(&m.as_str())).collect()
+}
+
+fn module_name(m: &str) -> (&'static str, &'static str) {
+    match m {
+        "logo" => ("Logo", "Öffnet das Menü"),
+        "workspaces" => ("Arbeitsflächen", "Punkte für die vier Arbeitsflächen"),
+        "apps" => ("Apps", "Angeheftete und geöffnete Apps (unten auswählen)"),
+        "search" => ("Suche", "Lupe, öffnet die Suche"),
+        "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
+        "wifi" => ("Netzwerk", "WLAN bzw. Kabel"),
+        "volume" => ("Lautstärke", "Ton, Mausrad ändert die Lautstärke"),
+        "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Suche"),
+        "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
+        _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),
+    }
+}
+
+/// Installierte Apps (ID, Name, von sich aus angeheftet) aus den .app-Dateien
+fn bar_apps() -> Vec<(String, String, bool)> {
+    let mut v = Vec::new();
+    for dir in ["/usr/share/lucent/apps", "/data/box/apps"] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "app") {
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut name = id.clone();
+                let mut pinned = false;
+                for l in text.lines() {
+                    if let Some((k, val)) = l.split_once('=') {
+                        match k.trim() {
+                            "name" => name = val.trim().to_string(),
+                            "pinned" => pinned = val.trim() == "true",
+                            _ => {}
+                        }
+                    }
+                }
+                v.push((id, name, pinned));
+            }
+        }
+    }
+    if v.is_empty() {
+        // Vorschau / Browser: die eingebauten Apps
+        for (id, name) in [("terminal", "Terminal"), ("settings", "Einstellungen"), ("files", "Dateien"), ("monitor", "System-Monitor")] {
+            v.push((id.into(), name.into(), id != "monitor"));
+        }
+    }
+    if cfg!(target_arch = "aarch64") || v.iter().any(|a| a.0 == "box-steam") {
+        v.retain(|a| a.0 != "steam");
+    }
+    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    v
+}
+
+/// Angeheftete Apps in Reihenfolge (wie die Leiste sie zeigt)
+fn pinned_apps(s: &Settings, apps: &[(String, String, bool)]) -> Vec<String> {
+    let list = s.get("bar.pinned");
+    if list.is_empty() {
+        return apps.iter().filter(|a| a.2).map(|a| a.0.clone()).collect();
+    }
+    list.split(',').map(|x| x.trim().to_string()).filter(|x| apps.iter().any(|a| &a.0 == x)).collect()
 }
