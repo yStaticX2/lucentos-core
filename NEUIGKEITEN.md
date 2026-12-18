@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Ton: Ausgabe- und Eingabegeräte auswählen (Einstellungen → Ton), z. B. Lautsprecher, Monitor über HDMI oder Headset
 - Anmeldebildschirm beim Start, auch ohne Passwort (Klick oder Eingabetaste); abschaltbar unter Einstellungen → Konto
 - Neuigkeiten zeigen nach einem Update nur noch das, was neu ist
 - Flüssiger: Maximieren, Verkleinern, Öffnen und Minimieren von Fenstern brauchen nur noch einen Bruchteil der Rechenzeit

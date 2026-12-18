@@ -212,6 +212,8 @@ enum Action {
     FlatUpdate,
     FlatRun(String),
     FlatSearch,
+    /// Tongerät (PipeWire-ID) als Standard
+    SoundDefault(u32),
 }
 
 struct Job {
@@ -557,6 +559,9 @@ struct App {
     disks: Vec<DiskInfo>,
     install_target: Option<String>,
     mixer: Option<lsys::mixer::Mixer>,
+    /// Tongeräte (Ausgabe?, ID, Standard?, Name); None = noch nicht geladen
+    sound_devs: Option<Vec<(bool, u32, bool, String)>>,
+    sound_rx: Option<std::sync::mpsc::Receiver<Vec<(bool, u32, bool, String)>>>,
     /// Passwort für den zweiten Schritt von „Aktualisieren“ (Apps nach dem System)
     chain_pw: Option<String>,
     token_edit: bool,
@@ -615,6 +620,8 @@ impl App {
             disks: Vec::new(),
             install_target: None,
             mixer: None,
+            sound_devs: None,
+            sound_rx: None,
             chain_pw: None,
             token_edit: false,
             sys_ready: false,
@@ -1079,6 +1086,7 @@ impl App {
                     self.dirty = true;
                 }
                 Some(Action::FlatSearch) => self.store_search(),
+                Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
                     let _ = Command::new(box_bin()).args(["flathub", "starten", &id]).stdin(Stdio::null()).spawn();
                     self.status = Some((format!("{} startet …", self.store.name_of(&id)), true));
@@ -1240,19 +1248,93 @@ impl App {
             self.mixer = lsys::mixer::Mixer::open();
         }
         let Some(m) = &self.mixer else {
-            return vec![Group { title: "Ausgabe", rows: vec![row("Gerät", Text("Keine Soundkarte gefunden".into()))] }];
+            let mut g = vec![Group { title: "Lautstärke", rows: vec![row("Soundkarte", Text("Keine Soundkarte gefunden".into()))] }];
+            g.extend(self.sound_device_groups());
+            return g;
         };
         let (vol, muted, card) = (m.volume(), m.muted(), m.card.clone());
         self.settings.set("sound.volume", &vol.to_string());
         self.settings.set("sound.mute", if muted { "true" } else { "false" });
-        vec![Group {
-            title: "Ausgabe",
+        let mut groups = vec![Group {
+            title: "Lautstärke",
             rows: vec![
-                row("Gerät", Text(if card.is_empty() { "Soundkarte".into() } else { card })),
+                row("Soundkarte", Text(if card.is_empty() { "Soundkarte".into() } else { card })),
                 row("Lautstärke", Range("sound.volume", 0.0, 100.0, 0, " %")),
                 row("Stumm", Switch("sound.mute")),
             ],
-        }]
+        }];
+        groups.extend(self.sound_device_groups());
+        groups
+    }
+
+    /// Ausgabe- und Eingabegeräte (PipeWire im Arch-Container)
+    fn sound_device_groups(&mut self) -> Vec<Group> {
+        use Ctl::*;
+        if self.sound_devs.is_none() && self.sound_rx.is_none() {
+            self.sound_load(None);
+        }
+        let Some(devs) = self.sound_devs.clone() else {
+            return vec![Group { title: "Geräte", rows: vec![row("Geräte", Text("Werden gesucht …".into()))] }];
+        };
+        if devs.is_empty() {
+            return vec![Group { title: "Geräte", rows: vec![row2("Keine Geräte gefunden", "Der Tondienst läuft im Arch-Container (Einstellungen → Apps)", Text(String::new()))] }];
+        }
+        let mut groups = Vec::new();
+        for (out, title) in [(true, "Ausgabe"), (false, "Eingabe")] {
+            let mut rows = Vec::new();
+            for (_, id, def, name) in devs.iter().filter(|d| d.0 == out) {
+                if *def {
+                    rows.push(row(name.clone(), Badge("Aktiv", Tone::Ok)));
+                } else {
+                    let a = self.add_action(Action::SoundDefault(*id));
+                    rows.push(row(name.clone(), Act("Verwenden".into(), a)));
+                }
+            }
+            if rows.is_empty() {
+                rows.push(row(if out { "Kein Ausgabegerät" } else { "Kein Mikrofon" }, Text(String::new())));
+            }
+            groups.push(Group { title, rows });
+        }
+        groups
+    }
+
+    /// Geräteliste im Hintergrund laden (vorher ggf. Standardgerät setzen)
+    fn sound_load(&mut self, set: Option<u32>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sound_rx = Some(rx);
+        std::thread::spawn(move || {
+            if let Some(id) = set {
+                let _ = Command::new(box_bin()).args(["ton", "standard", &id.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            }
+            let out = Command::new(box_bin()).args(["ton", "liste"]).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let devs = out
+                .lines()
+                .filter_map(|l| {
+                    let mut p = l.splitn(4, '\t');
+                    let out = match p.next()? {
+                        "aus" => true,
+                        "ein" => false,
+                        _ => return None,
+                    };
+                    let id = p.next()?.parse().ok()?;
+                    let def = p.next()? == "*";
+                    Some((out, id, def, p.next()?.to_string()))
+                })
+                .collect();
+            let _ = tx.send(devs);
+        });
+    }
+
+    fn sound_busy(&self) -> bool {
+        self.sound_rx.is_some()
+    }
+
+    fn poll_sound(&mut self) {
+        if let Some(Ok(d)) = self.sound_rx.as_ref().map(|r| r.try_recv()) {
+            self.sound_devs = Some(d);
+            self.sound_rx = None;
+            self.dirty = true;
+        }
     }
 
     /// Seite „Netzwerk“: Kabel und WLAN (Zustand von lucent-net)
@@ -1657,7 +1739,7 @@ impl App {
                 Action::FlatInstall(id) => format!("Installiere {}", self.store.name_of(id)),
                 Action::FlatRemove(id) => format!("Entferne {}", self.store.name_of(id)),
                 Action::FlatUpdate => "Flathub-Apps werden aktualisiert".to_string(),
-                Action::FlatRun(_) | Action::FlatSearch => String::new(),
+                Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) => String::new(),
             };
             v.push(row2(what, j.last.clone(), Text("läuft …".into())));
         } else if let Some((m, _)) = &self.status {
@@ -1719,7 +1801,7 @@ impl App {
         let mut pw_override: Option<String> = None;
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
-            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::FlatSearch => return,
+            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) => return,
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -1992,7 +2074,7 @@ impl App {
                 self.store_open();
                 (format!("{n} wurde entfernt"), true)
             }
-            (Action::FlatRun(_) | Action::FlatSearch, true) => (String::new(), true),
+            (Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_), true) => (String::new(), true),
             (Action::FlatUpdate, true) => ("Flathub-Apps sind auf dem neuesten Stand".into(), true),
             (_, false) => (err, false),
         });
@@ -2225,6 +2307,15 @@ fn main() {
             }
             app.poll_store();
         }
+        if app.page == Page::Sound {
+            // Vorschau: Geräteliste abwarten (LUCENT_BOX kann ein Testskript sein)
+            app.sound_load(None);
+            let t = std::time::Instant::now();
+            while app.sound_busy() && t.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                app.poll_sound();
+            }
+        }
         app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         // LUCENT_HOEHE: höhere Vorschau (um lange Seiten ganz zu sehen)
         let hh = std::env::var("LUCENT_HOEHE").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
@@ -2291,9 +2382,10 @@ fn run() -> Result<(), String> {
     loop {
         let mut extra = vec![lsys::PollFd::new(notify)];
         extra.extend(app.job_fds());
-        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.store_busy() { 100 } else { -1 }, &mut extra)?;
+        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.store_busy() || app.sound_busy() { 100 } else { -1 }, &mut extra)?;
         app.poll_gallery();
         app.poll_store();
+        app.poll_sound();
         app.poll_bt();
         if extra.len() > 1 {
             app.pump_job();

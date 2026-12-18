@@ -529,6 +529,102 @@ fn valid_app_id(id: &str) -> bool {
 }
 
 /// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
+/// Tongeräte über PipeWire (wpctl) im Container:
+/// `ton liste` → Zeilen „aus|ein<TAB>ID<TAB>*|-<TAB>Name“, `ton standard ID`
+fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    if !ready(root) || !Path::new(root).join("usr/bin/wpctl").exists() {
+        println!("dienst=nein");
+        return 0;
+    }
+    enter(root, apps);
+    session_services(u);
+    // PipeWire braucht beim ersten Start einen Moment
+    let sock = format!("{}/pipewire-0", runtime_dir(u));
+    for _ in 0..40 {
+        if Path::new(&sock).exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let wpctl = |args: &[&str]| {
+        let mut c = Command::new("wpctl");
+        c.args(args).stdin(std::process::Stdio::null());
+        as_user(&mut c, u);
+        c
+    };
+    match sub {
+        "liste" => {
+            // WirePlumber meldet neue Geräte kurz nach dem Start: notfalls kurz warten
+            for i in 0..10 {
+                let out = wpctl(&["status"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let devs = parse_wpctl(&out);
+                if !devs.is_empty() || i == 9 {
+                    for (out_dev, id, def, name) in devs {
+                        println!("{}\t{id}\t{}\t{name}", if out_dev { "aus" } else { "ein" }, if def { "*" } else { "-" });
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            0
+        }
+        "standard" => {
+            let Some(id) = rest.get(1).filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_digit())) else { die("welches Gerät?") };
+            run(&mut wpctl(&["set-default", id])).code().unwrap_or(1)
+        }
+        _ => die("ton: liste | standard ID"),
+    }
+}
+
+/// Ausgabe von `wpctl status` lesen: (Ausgabe?, ID, Standard?, Name) für Audio-Sinks/-Sources
+fn parse_wpctl(text: &str) -> Vec<(bool, u32, bool, String)> {
+    let mut out = Vec::new();
+    let mut audio = false;
+    let mut sect: Option<bool> = None;
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.trim().is_empty() {
+            audio = line.trim() == "Audio";
+            sect = None;
+            continue;
+        }
+        if !audio {
+            continue;
+        }
+        if line.contains('├') || line.contains('└') {
+            sect = if line.contains("Sinks:") { Some(true) } else if line.contains("Sources:") { Some(false) } else { None };
+            continue;
+        }
+        let Some(is_out) = sect else { continue };
+        let t: String = line.chars().filter(|c| !matches!(c, '│' | '├' | '└' | '─')).collect();
+        let t = t.trim();
+        let (def, t) = match t.strip_prefix('*') {
+            Some(r) => (true, r.trim()),
+            None => (false, t),
+        };
+        let Some((id, rest)) = t.split_once(". ") else { continue };
+        let Ok(id) = id.trim().parse::<u32>() else { continue };
+        let name = rest.split(" [").next().unwrap_or(rest).trim().to_string();
+        if !name.is_empty() {
+            out.push((is_out, id, def, name));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod ton_tests {
+    #[test]
+    fn wpctl_status_lesen() {
+        let t = "PipeWire 'pipewire-0' [1.2.7, lucent@pc, cookie:1]\n └─ Clients:\n        33. WirePlumber\n\nAudio\n ├─ Devices:\n │      42. Built-in Audio                      [alsa]\n │\n ├─ Sinks:\n │  *   48. Built-in Audio Analog Stereo        [vol: 0.40]\n │      51. HDMI / DisplayPort 1                [vol: 1.00]\n │\n ├─ Sources:\n │  *   49. Built-in Audio Analog Stereo        [vol: 1.00]\n │\n ├─ Filters:\n │\n └─ Streams:\n\nVideo\n ├─ Sinks:\n │  *   70. Fake                         \n";
+        let d = super::parse_wpctl(t);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0], (true, 48, true, "Built-in Audio Analog Stereo".to_string()));
+        assert_eq!(d[1], (true, 51, false, "HDMI / DisplayPort 1".to_string()));
+        assert_eq!(d[2], (false, 49, true, "Built-in Audio Analog Stereo".to_string()));
+    }
+}
+
 fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     let ids: Vec<String> = rest.iter().skip(1).cloned().collect();
@@ -1199,6 +1295,7 @@ fn main() {
             }
         }
         "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
+        "ton" => std::process::exit(sound_command(root, apps, &u, &rest)),
         "apps" => {
             if !ready(root) {
                 die("noch nicht eingerichtet (lucent-box einrichten)");
