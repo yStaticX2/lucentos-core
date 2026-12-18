@@ -311,7 +311,8 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             Group {
                 title: "Tastatur",
                 rows: vec![
-                    row("Belegung", Seg("input.keyboard", &[("de", "Deutsch"), ("us", "US-Englisch")])),
+                    row("Belegung", Seg("input.keyboard", &[("de", "Deutsch"), ("de-mac", "Deutsch (Mac)"), ("us", "US-Englisch")])),
+                    row2("Tastenkürzel wie am Mac", "⌘C kopieren, ⌘Q beenden, ⌘Leertaste Suche, ⌥ für Sonderzeichen", Switch("input.mac")),
                     row("Verzögerung", Range("input.repeat_delay", 150.0, 800.0, 0, " ms")),
                     row("Wiederholrate", Range("input.repeat_rate", 10.0, 60.0, 0, " /s")),
                 ],

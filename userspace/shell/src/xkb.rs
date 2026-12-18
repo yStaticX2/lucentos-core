@@ -3,7 +3,7 @@
 //! Die Apps übersetzen Tastencodes selbst mit libxkbcommon; der Compositor schickt ihnen
 //! dazu eine vollständige Belegung, erzeugt aus denselben Tabellen wie lucent-ui.
 
-use lucent_ui::keymap::{layout_entry, Layout};
+use lucent_ui::keymap::{layout_entry, level4, Layout};
 use std::fmt::Write;
 
 /// Modifikator-Masken (Reihenfolge der echten xkb-Modifikatoren)
@@ -125,9 +125,9 @@ fn fixed(layout: Layout) -> Vec<(u16, &'static str, String)> {
         (80, "ONE_LEVEL", "KP_2".into()),
         (81, "ONE_LEVEL", "KP_3".into()),
         (82, "ONE_LEVEL", "KP_0".into()),
-        (83, "ONE_LEVEL", if layout == Layout::De { "KP_Separator".into() } else { "KP_Decimal".into() }),
+        (83, "ONE_LEVEL", if layout.has_level3() { "KP_Separator".into() } else { "KP_Decimal".into() }),
     ];
-    v.push((100, "ONE_LEVEL", if layout == Layout::De { "ISO_Level3_Shift".into() } else { "Alt_R".into() }));
+    v.push((100, "ONE_LEVEL", if layout.has_level3() { "ISO_Level3_Shift".into() } else { "Alt_R".into() }));
     for i in 0..10u16 {
         v.push((59 + i, "ONE_LEVEL", format!("F{}", i + 1)));
     }
@@ -182,13 +182,17 @@ xkb_compatibility "lucent" {
 "#,
     );
 
-    let name = if layout == Layout::De { "German" } else { "English (US)" };
+    let name = match layout {
+        Layout::De => "German",
+        Layout::DeMac => "German (Macintosh)",
+        Layout::Us => "English (US)",
+    };
     let _ = writeln!(s, "xkb_symbols \"lucent\" {{\n  name[Group1] = \"{name}\";");
     for &c in &codes {
         if let Some((n, sh, ag)) = layout_entry(layout, c) {
             let alpha = n.is_alphabetic() && n.to_uppercase().next() == Some(sh) && n != sh;
             let (ty, syms) = match ag {
-                Some(a) => (if alpha { "FOUR_LEVEL_ALPHABETIC" } else { "FOUR_LEVEL" }, format!("{}, {}, {}, NoSymbol", keysym(n), keysym(sh), keysym(a))),
+                Some(a) => (if alpha { "FOUR_LEVEL_ALPHABETIC" } else { "FOUR_LEVEL" }, format!("{}, {}, {}, {}", keysym(n), keysym(sh), keysym(a), level4(layout, c).map(keysym).unwrap_or_else(|| "NoSymbol".into()))),
                 None if alpha => ("ALPHABETIC", format!("{}, {}", keysym(n), keysym(sh))),
                 None => ("TWO_LEVEL", format!("{}, {}", keysym(n), keysym(sh))),
             };
@@ -197,7 +201,7 @@ xkb_compatibility "lucent" {
             let _ = writeln!(s, "  key <K{c}> {{ type = \"{ty}\", symbols[Group1] = [ {syms} ] }};");
         }
     }
-    let altgr = if layout == Layout::De { "  modifier_map Mod5 { <K100> };\n  modifier_map Mod1 { <K56> };\n" } else { "  modifier_map Mod1 { <K56>, <K100> };\n" };
+    let altgr = if layout.has_level3() { "  modifier_map Mod5 { <K100> };\n  modifier_map Mod1 { <K56> };\n" } else { "  modifier_map Mod1 { <K56>, <K100> };\n" };
     s.push_str("  modifier_map Shift { <K42>, <K54> };\n  modifier_map Lock { <K58> };\n  modifier_map Control { <K29>, <K97> };\n  modifier_map Mod2 { <K69> };\n  modifier_map Mod4 { <K125>, <K126> };\n");
     s.push_str(altgr);
     s.push_str("};\n};\n");
@@ -237,5 +241,8 @@ mod tests {
         assert_eq!(k.matches('{').count(), k.matches('}').count());
         let u = keymap(Layout::Us);
         assert!(u.contains("[ z, Z ]") && u.contains("Alt_R"));
+        let m = keymap(Layout::DeMac);
+        assert!(m.contains("key <K38> { type = \"FOUR_LEVEL_ALPHABETIC\", symbols[Group1] = [ l, L, at, U FB02 ] };".replace("U FB02", "UFB02").as_str()));
+        assert!(m.contains("[ 7, slash, bar, backslash ]"));
     }
 }

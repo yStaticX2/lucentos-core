@@ -190,6 +190,11 @@ pub struct Desktop {
     pub mods: Mods,
     layout: Layout,
     super_alone: bool,
+    /// Mac-Bedienung (input.mac): ⌘ und ⌥ gehören dem Compositor, er übersetzt sie
+    mac_cmd: bool,
+    mac_opt: bool,
+    /// Taste → beim Loslassen zu sendende Ereignisse
+    mac_held: Vec<(u16, Vec<(u16, bool)>)>,
     damage: Rect,
     pub actions: Vec<Action>,
     clock_text: String,
@@ -288,6 +293,9 @@ impl Desktop {
             title_click: (0, 0),
             mods: Mods::default(),
             super_alone: false,
+            mac_cmd: false,
+            mac_opt: false,
+            mac_held: Vec::new(),
             damage: Rect::new(0, 0, w, h),
             actions: Vec::new(),
             clock_text: String::new(),
@@ -2078,6 +2086,159 @@ impl Desktop {
 
     /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        if self.settings.bool("input.mac") {
+            return self.mac_key(code, pressed, now);
+        }
+        self.key_inner(code, pressed, now)
+    }
+
+    /// Bedienung wie auf dem Mac: ⌘ ist die Befehlstaste (⌘C = Kopieren usw.), ⌥ die
+    /// Wahltaste (Sonderzeichen, wortweise springen). Beide gehen nie direkt an die Apps;
+    /// stattdessen erzeugt der Compositor die passenden Strg-/AltGr-Tastendrücke.
+    fn mac_key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        const CTRL: u16 = 29;
+        const SHIFT: u16 = 42;
+        const ALT: u16 = 56;
+        const ALTGR: u16 = 100;
+        match code {
+            125 | 126 => {
+                self.mac_cmd = pressed;
+                return true;
+            }
+            56 | 100 => {
+                self.mac_opt = pressed;
+                // Sperrbildschirm: ⌥ als AltGr (Passwörter mit @ usw.)
+                if self.lock.is_some() {
+                    return self.key_inner(ALTGR, pressed, now);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if !pressed {
+            if let Some(i) = self.mac_held.iter().position(|h| h.0 == code) {
+                let (_, seq) = self.mac_held.remove(i);
+                for (c, p) in seq {
+                    self.key_inner(c, p, now);
+                }
+                return true;
+            }
+            return self.key_inner(code, false, now);
+        }
+        if self.lock.is_some() {
+            return self.key_inner(code, true, now);
+        }
+        let key = keymap::translate(self.layout, code, &Mods::default());
+        let ctrl = self.mods.ctrl;
+        let shift = self.mods.shift;
+        // Ereignisse senden: `down` jetzt, `up` beim Loslassen von `code`
+        let send = |d: &mut Self, down: Vec<(u16, bool)>, up: Vec<(u16, bool)>| {
+            for (c, p) in down {
+                d.key_inner(c, p, now);
+            }
+            d.mac_held.push((code, up));
+            true
+        };
+        if self.mac_cmd {
+            // Systemkürzel
+            match key {
+                Key::Char(' ') => {
+                    self.open_search(now);
+                    return true;
+                }
+                Key::Tab => return send(self, vec![(ALT, true), (15, true), (15, false), (ALT, false)], vec![]),
+                Key::Char('q') if ctrl => {
+                    self.actions.push(Action::Lock);
+                    return true;
+                }
+                Key::Char('q') => {
+                    if let Some(id) = self.focused() {
+                        self.actions.push(Action::Close(id));
+                    }
+                    return true;
+                }
+                Key::Char('m') | Key::Char('h') => {
+                    if let Some(id) = self.focused() {
+                        self.minimize(id, now);
+                    }
+                    return true;
+                }
+                Key::Char('f') if ctrl => {
+                    self.toggle_tile(Tile::Max);
+                    return true;
+                }
+                Key::Char('c') if ctrl => {
+                    self.actions.push(Action::Launch("/bin/lucent-assist".into()));
+                    return true;
+                }
+                Key::Char(',') => {
+                    self.actions.push(Action::Launch("/bin/lucent-settings".into()));
+                    return true;
+                }
+                _ => {}
+            }
+            // Textbewegung wie am Mac
+            let c_down = if ctrl { vec![] } else { vec![(CTRL, true)] };
+            let c_up = if ctrl { vec![] } else { vec![(CTRL, false)] };
+            match key {
+                Key::Left => return send(self, vec![(102, true)], vec![(102, false)]),
+                Key::Right => return send(self, vec![(107, true)], vec![(107, false)]),
+                Key::Up | Key::Down => {
+                    let k = if key == Key::Up { 102 } else { 107 };
+                    return send(self, [c_down.clone(), vec![(k, true)]].concat(), [vec![(k, false)], c_up.clone()].concat());
+                }
+                Key::Backspace => {
+                    // bis zum Zeilenanfang löschen: markieren, dann löschen
+                    let mut d = if shift { vec![] } else { vec![(SHIFT, true)] };
+                    d.extend([(102, true), (102, false)]);
+                    if !shift {
+                        d.push((SHIFT, false));
+                    }
+                    d.push((14, true));
+                    return send(self, d, vec![(14, false)]);
+                }
+                _ => {}
+            }
+            // Alles andere: ⌘X → Strg+X (im Terminal ⌘C/⌘V → Strg+Umschalt+C/V)
+            let term = self.focused().and_then(|id| self.windows.iter().find(|w| w.id == id)).map(|w| w.app_id == "terminal" || w.app_id == "foot").unwrap_or(false);
+            if term && matches!(key, Key::Char('c') | Key::Char('v')) && !shift {
+                return send(self, [c_down.clone(), vec![(SHIFT, true), (code, true)]].concat(), [vec![(code, false), (SHIFT, false)], c_up].concat());
+            }
+            return send(self, [c_down, vec![(code, true)]].concat(), [vec![(code, false)], c_up].concat());
+        }
+        if self.mac_opt {
+            match key {
+                Key::Left | Key::Right | Key::Backspace | Key::Delete => {
+                    let (d, u) = if ctrl { (vec![], vec![]) } else { (vec![(CTRL, true)], vec![(CTRL, false)]) };
+                    return send(self, [d, vec![(code, true)]].concat(), [vec![(code, false)], u].concat());
+                }
+                Key::Char(_) => return send(self, vec![(ALTGR, true), (code, true)], vec![(code, false), (ALTGR, false)]),
+                _ => return send(self, vec![(ALT, true), (code, true)], vec![(code, false), (ALT, false)]),
+            }
+        }
+        // ⌃← / ⌃→ / ⌃1…4: Arbeitsflächen wie die Spaces am Mac
+        if ctrl && !shift {
+            match key {
+                Key::Left if self.ws > 0 => {
+                    self.switch_ws(self.ws - 1);
+                    return true;
+                }
+                Key::Right if self.ws + 1 < WORKSPACES => {
+                    self.switch_ws(self.ws + 1);
+                    return true;
+                }
+                Key::Left | Key::Right => return true,
+                _ => {}
+            }
+            if (2..2 + WORKSPACES as u16).contains(&code) {
+                self.switch_ws((code - 2) as u8);
+                return true;
+            }
+        }
+        self.key_inner(code, true, now)
+    }
+
+    fn key_inner(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
         if self.lock.is_some() {
             if was_mod {
@@ -2485,4 +2646,42 @@ fn net_info() -> NetInfo {
         name != "lo" && std::fs::read_to_string(e.path().join("operstate")).map(|s| s.trim() == "up").unwrap_or(false)
     });
     NetInfo { up, wired: false }
+}
+
+#[cfg(test)]
+mod mac_tests {
+    use super::*;
+
+    fn keys(d: &mut Desktop, seq: &[(u16, bool)]) -> Vec<(u16, bool)> {
+        d.actions.clear();
+        for &(c, p) in seq {
+            d.key(c, p, 0);
+        }
+        d.actions.iter().filter_map(|a| if let Action::KeyToClient(_, c, p) = a { Some((*c, *p)) } else { None }).collect()
+    }
+
+    #[test]
+    fn befehlstaste() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "true");
+        d.layout = Layout::DeMac;
+        d.add_window("Text", "gedit", 400, 300, true, 0);
+        // ⌘C → Strg+C, ⌘ selbst kommt nie an
+        assert_eq!(keys(&mut d, &[(125, true), (46, true), (46, false), (125, false)]), vec![(29, true), (46, true), (46, false), (29, false)]);
+        // ⌘← → Pos1
+        assert_eq!(keys(&mut d, &[(125, true), (105, true), (105, false), (125, false)]), vec![(102, true), (102, false)]);
+        // ⌥L → AltGr+L (= @ in der Mac-Belegung)
+        assert_eq!(keys(&mut d, &[(56, true), (38, true), (38, false), (56, false)]), vec![(100, true), (38, true), (38, false), (100, false)]);
+        // ⌥← → Strg+← (wortweise)
+        assert_eq!(keys(&mut d, &[(56, true), (105, true), (105, false), (56, false)]), vec![(29, true), (105, true), (105, false), (29, false)]);
+        // Normale Taste unverändert
+        assert_eq!(keys(&mut d, &[(30, true), (30, false)]), vec![(30, true), (30, false)]);
+        // ⌘Leertaste öffnet die Suche statt an die App zu gehen
+        assert!(keys(&mut d, &[(125, true), (57, true), (57, false), (125, false)]).is_empty());
+        // Terminal: ⌘V → Strg+Umschalt+V
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "true");
+        d.add_window("Terminal", "terminal", 400, 300, true, 0);
+        assert_eq!(keys(&mut d, &[(125, true), (47, true), (47, false), (125, false)]), vec![(29, true), (42, true), (47, true), (47, false), (42, false), (29, false)]);
+    }
 }

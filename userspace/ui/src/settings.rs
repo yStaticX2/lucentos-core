@@ -38,7 +38,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("windows.shadows", "true"),
     ("anim.enabled", "true"),
     ("anim.speed", "1.0"),
-    ("input.keyboard", "de"),
+    // Mac-Fassung (ARM64): Mac-Belegung und ⌘-Kürzel von Anfang an
+    ("input.keyboard", if cfg!(target_arch = "aarch64") { "de-mac" } else { "de" }),
+    ("input.mac", if cfg!(target_arch = "aarch64") { "true" } else { "false" }),
     ("input.pointer_speed", "0"),
     ("input.natural_scroll", "false"),
     ("input.left_handed", "false"),

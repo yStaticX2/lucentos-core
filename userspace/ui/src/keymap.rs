@@ -59,15 +59,90 @@ impl Mods {
 pub enum Layout {
     De,
     Us,
+    /// Deutsch wie auf dem Mac: ⌥ (Wahltaste) statt AltGr, z. B. ⌥L = @, ⌥5 = [
+    DeMac,
 }
 
 impl Layout {
     pub fn parse(s: &str) -> Layout {
         if s.starts_with("us") {
             Layout::Us
+        } else if s == "de-mac" {
+            Layout::DeMac
         } else {
             Layout::De
         }
+    }
+
+    /// Hat eine dritte Ebene (AltGr bzw. ⌥)
+    pub fn has_level3(self) -> bool {
+        matches!(self, Layout::De | Layout::DeMac)
+    }
+}
+
+/// Mac-Belegung Deutsch: Grundzeichen wie PC-Deutsch, dritte Ebene = ⌥ wie unter macOS
+fn de_mac(code: u16) -> Option<(char, char, Option<char>)> {
+    let (n, s, _) = de(code)?;
+    let opt = match code {
+        2 => '¡',
+        3 => '“',
+        4 => '¶',
+        5 => '¢',
+        6 => '[',
+        7 => ']',
+        8 => '|',
+        9 => '{',
+        10 => '}',
+        11 => '≠',
+        12 => '¿',
+        16 => '«',
+        17 => '∑',
+        18 => '€',
+        19 => '®',
+        20 => '†',
+        21 => 'Ω',
+        22 => '¨',
+        23 => '⁄',
+        24 => 'ø',
+        25 => 'π',
+        26 => '•',
+        27 => '±',
+        30 => 'å',
+        31 => '‚',
+        32 => '∂',
+        33 => 'ƒ',
+        34 => '©',
+        35 => 'ª',
+        36 => 'º',
+        37 => '∆',
+        38 => '@',
+        39 => 'œ',
+        40 => 'æ',
+        43 => '‘',
+        86 => '≤',
+        44 => '¥',
+        45 => '≈',
+        46 => 'ç',
+        47 => '√',
+        48 => '∫',
+        49 => '~',
+        50 => 'µ',
+        51 => '∞',
+        52 => '…',
+        53 => '–',
+        _ => return Some((n, s, None)),
+    };
+    Some((n, s, Some(opt)))
+}
+
+/// Vierte Ebene (Umschalt + AltGr/⌥), nur wo es sie braucht
+pub fn level4(layout: Layout, code: u16) -> Option<char> {
+    match (layout, code) {
+        (Layout::DeMac, 8) => Some('\\'),
+        (Layout::DeMac, 38) => Some('ﬂ'),
+        (Layout::DeMac, 86) => Some('≥'),
+        (Layout::DeMac, 9) => Some('['),
+        _ => None,
     }
 }
 
@@ -187,6 +262,7 @@ pub fn layout_entry(layout: Layout, code: u16) -> Option<(char, char, Option<cha
     match layout {
         Layout::De => de(code),
         Layout::Us => us(code),
+        Layout::DeMac => de_mac(code),
     }
 }
 
@@ -243,12 +319,14 @@ pub fn translate(layout: Layout, code: u16, mods: &Mods) -> Key {
     if let Some(c) = keypad(code) {
         return Key::Char(c);
     }
-    let entry = match layout {
-        Layout::De => de(code),
-        Layout::Us => us(code),
-    };
+    let entry = layout_entry(layout, code);
     match entry {
         Some((n, s, ag)) => {
+            if (mods.altgr || (mods.ctrl && mods.alt)) && mods.shift {
+                if let Some(c) = level4(layout, code) {
+                    return Key::Char(c);
+                }
+            }
             if mods.altgr || (mods.ctrl && mods.alt) {
                 if let Some(c) = ag {
                     return Key::Char(c);
@@ -258,5 +336,22 @@ pub fn translate(layout: Layout, code: u16, mods: &Mods) -> Key {
             Key::Char(if shifted { s } else { n })
         }
         None => Key::Other(code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_belegung() {
+        let opt = Mods { altgr: true, ..Default::default() };
+        let opt_shift = Mods { altgr: true, shift: true, ..Default::default() };
+        assert_eq!(translate(Layout::DeMac, 38, &opt), Key::Char('@'));
+        assert_eq!(translate(Layout::DeMac, 6, &opt), Key::Char('['));
+        assert_eq!(translate(Layout::DeMac, 8, &opt_shift), Key::Char('\\'));
+        assert_eq!(translate(Layout::DeMac, 21, &Mods::default()), Key::Char('z'));
+        assert_eq!(translate(Layout::De, 16, &opt), Key::Char('@'));
+        assert_eq!(Layout::parse("de-mac"), Layout::DeMac);
     }
 }

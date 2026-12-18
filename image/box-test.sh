@@ -13,6 +13,8 @@ APPS=/data/box/apps
 fehler() { echo "FEHLER: $*" >&2; FEHLER=1; }
 
 sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
+# Ubuntu 24.04 sperrt User-Namespaces per AppArmor (LucentOS hat diese Sperre nicht)
+[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
 sudo cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs.pem
 sudo install -m 0755 "$BIN/lucent-fetch" /usr/local/bin/lucent-fetch
 

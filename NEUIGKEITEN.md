@@ -3,6 +3,10 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 18.12.2026
+- Neu: LucentOS für den Mac – als App „LucentOS“ neben macOS (Apple Silicon)
+- Mac-Bedienung: ⌘C/⌘V/⌘X kopieren und einfügen, ⌘Q beendet, ⌘Leertaste sucht, ⌘Tab wechselt Fenster, ⌘←/→ springt an Zeilenanfang/-ende, ⌥←/→ wortweise, ⌃←/→ wechselt die Arbeitsfläche. Sonderzeichen wie am Mac mit ⌥ (⌥L = @, ⌥5 = [, ⌥8 = {). Auf dem Mac von Anfang an an, auf dem PC unter Einstellungen → Maus & Tastatur zuschaltbar (Belegung „Deutsch (Mac)“)
+
 ## 17.12.2026
 - Behoben: Steam meldete „user namespaces“ fehlen – der Arch-Container erlaubt sie jetzt (wichtig auch für die Sandbox von Browsern)
 - Neu: Bluetooth (Einstellungen → Bluetooth) – Geräte suchen, koppeln, verbinden und trennen: Kopfhörer, Lautsprecher, Mäuse, Tastaturen und Controller. Beim ersten Öffnen wird Bluetooth im Arch-Container eingerichtet (dauert etwa eine halbe Minute)

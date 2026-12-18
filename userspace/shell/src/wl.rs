@@ -1569,7 +1569,7 @@ impl Server {
     }
 
     fn track_mods(&mut self, code: u16, pressed: bool) {
-        let altgr = if self.layout == Layout::De { xkb::MOD5 } else { xkb::MOD1 };
+        let altgr = if self.layout.has_level3() { xkb::MOD5 } else { xkb::MOD1 };
         let bit = match code {
             42 | 54 => xkb::SHIFT,
             29 | 97 => xkb::CONTROL,
