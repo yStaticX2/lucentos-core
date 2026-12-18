@@ -16,7 +16,7 @@ Rechtsklick auf die App → **Öffnen** → **Öffnen**. Das ist nur beim ersten
 
 ## Bedienung
 
-- Die **⌘-Taste** ist in LucentOS die Super-Taste (z. B. ⌘+Leertaste = Suche, ⌘+C = Claude).
+- Die **⌘-Taste** ist in LucentOS die Super-Taste (z. B. ⌘+Leertaste = Suche, ⌘+C = Kopieren).
 - **Ausschalten:** in LucentOS über die Leiste (Energie → Ausschalten) – die App beendet sich dann
   von selbst. Das Fenster zu schließen fragt nach, ob sofort ausgeschaltet werden soll.
 - **Vollbild:** grüner Knopf oben links im Fenster oder Menü *Fenster → Vollbild*.

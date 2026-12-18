@@ -28,6 +28,25 @@ pub fn panel(cv: &mut Canvas, r: Rect, radius: f32, pal: &Palette, strong: bool)
 
 /// Inhalt unter `r` (in Form eines abgerundeten Rechtecks) weichzeichnen.
 pub fn blur_behind(cv: &mut Canvas, r: Rect, radius: f32, blur: f32, vibrancy: f32, brightness: f32) {
+    blur_shape(cv, r, radius, true, blur, vibrancy, brightness);
+}
+
+/// Glas in Kreisform (Mitte, Radius) – echter Kreis statt weicher Superellipse
+pub fn circle(cv: &mut Canvas, cx: f32, cy: f32, rad: f32, pal: &Palette, strong: bool) {
+    let r = Rect::new((cx - rad).round() as i32, (cy - rad).round() as i32, (2.0 * rad).round() as i32, (2.0 * rad).round() as i32);
+    let rad = r.w as f32 / 2.0;
+    if pal.blur > 0.5 {
+        blur_shape(cv, r, rad, false, pal.blur, pal.vibrancy, pal.brightness);
+    }
+    let surface = if strong { pal.surface_strong } else { pal.surface };
+    cv.fill_rrect(r, rad, &Paint::Solid(surface), false);
+    cv.fill_rrect(r, rad, &pal.sheen, false);
+    let edge = Paint::VGradient(vec![(0.0, pal.glow), (0.12, pal.border), (1.0, pal.border.mul_alpha(0.7))]);
+    cv.stroke_rrect(r, rad, 1.0, &edge, false);
+}
+
+fn blur_shape(cv: &mut Canvas, r: Rect, radius: f32, smooth: bool, blur: f32, vibrancy: f32, brightness: f32) {
+    let full = r;
     let r = r.intersect(&cv.clip());
     if r.is_empty() {
         return;
@@ -44,7 +63,8 @@ pub fn blur_behind(cv: &mut Canvas, r: Rect, radius: f32, blur: f32, vibrancy: f
         adjust(&mut small, vibrancy, brightness);
     }
     // Zurückschreiben, maskiert durch die Form.
-    let shape = RRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32, radius, true);
+    // Form immer vom ganzen Rechteck (nicht vom beschnittenen Teil)
+    let shape = RRect::new(full.x as f32, full.y as f32, full.w as f32, full.h as f32, radius, smooth);
     let fx = small.w as f32 / src.w as f32;
     let fy = small.h as f32 / src.h as f32;
     let corner = (radius * 1.2).ceil() as i32 + 1;
@@ -53,9 +73,9 @@ pub fn blur_behind(cv: &mut Canvas, r: Rect, radius: f32, blur: f32, vibrancy: f
         let y0 = (sy.floor() as i32).clamp(0, small.h - 1);
         let y1 = (y0 + 1).min(small.h - 1);
         let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-        let corner_row = py < r.y + corner || py >= r.bottom() - corner;
+        let corner_row = py < full.y + corner || py >= full.bottom() - corner;
         for px in r.x..r.right() {
-            let cov = if corner_row || px < r.x + 1 || px >= r.right() - 1 {
+            let cov = if corner_row || px < full.x + 1 || px >= full.right() - 1 {
                 shape.coverage(px as f32 + 0.5, py as f32 + 0.5)
             } else {
                 1.0

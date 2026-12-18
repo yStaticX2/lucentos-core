@@ -145,6 +145,17 @@ struct MenuEntry {
     action: Option<Action>, // None = Trennlinie
 }
 
+/// Fensterwechsler (Alt+Tab / ⌘Tab): Fenster als Kreise auf einem Ring
+struct Switcher {
+    /// zuletzt benutztes zuerst
+    ids: Vec<u32>,
+    sel: usize,
+    anim: Anim,
+    /// Drehung des Rings zur Auswahl hin (Bruchteil eines Schritts)
+    turn: Anim,
+    closing: bool,
+}
+
 enum Overlay {
     None,
     Search { query: String, sel: usize, hits: Vec<Hit>, all: bool },
@@ -195,6 +206,7 @@ pub struct Desktop {
     mac_opt: bool,
     /// Taste → beim Loslassen zu sendende Ereignisse
     mac_held: Vec<(u16, Vec<(u16, bool)>)>,
+    switcher: Option<Switcher>,
     damage: Rect,
     pub actions: Vec<Action>,
     clock_text: String,
@@ -296,6 +308,7 @@ impl Desktop {
             mac_cmd: false,
             mac_opt: false,
             mac_held: Vec::new(),
+            switcher: None,
             damage: Rect::new(0, 0, w, h),
             actions: Vec::new(),
             clock_text: String::new(),
@@ -780,11 +793,6 @@ impl Desktop {
             }
         }
         hits.truncate(7);
-        // Alles andere: Claude fragen
-        if q.chars().count() >= 3 && calc::eval(q).is_none() {
-            let title = format!("Claude fragen: „{q}“");
-            hits.push(Hit { title, sub: "Assistent", icon: HitIcon::App("assist".into(), None), action: Some(Action::Launch(format!("/bin/lucent-assist {q}"))) });
-        }
     }
 
     /// Inhalt der Suche ohne Glas (wird für die Animation skaliert gezeichnet).
@@ -953,6 +961,226 @@ impl Desktop {
         }
         if let Some(b) = before {
             fade_over(cv, &b, r, opacity);
+        }
+    }
+
+    // ------------------------------------------------------------ Fensterwechsler
+
+    fn switcher_open(&self) -> bool {
+        self.switcher.as_ref().map(|s| !s.closing).unwrap_or(false)
+    }
+
+    /// Alt+Tab / ⌘Tab: Wechsler öffnen bzw. eins weiter (rückwärts mit Umschalt)
+    fn switcher_step(&mut self, back: bool, now: u64) {
+        if !self.switcher_open() {
+            // Zuletzt benutzte zuerst: aktuelle Arbeitsfläche, dann die anderen
+            let mut ids: Vec<u32> = Vec::new();
+            for cur in [true, false] {
+                for w in self.windows.iter().rev() {
+                    if !w.closing && w.popup.is_none() && (w.ws == self.ws) == cur {
+                        ids.push(w.id);
+                    }
+                }
+            }
+            if ids.is_empty() {
+                return;
+            }
+            let sel = if ids.len() > 1 { if back { ids.len() - 1 } else { 1 } } else { 0 };
+            let open = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(340), curve: anim::SPRING };
+            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim { from: 0.0, to: 0.0, start_ms: now, dur_ms: 0, curve: anim::FLUID }, closing: false });
+            self.damage_all();
+            return;
+        }
+        self.switcher_move(if back { -1 } else { 1 }, now);
+    }
+
+    fn switcher_move(&mut self, d: i32, now: u64) {
+        let dur = self.anim_ms(260);
+        if let Some(sw) = &mut self.switcher {
+            let n = sw.ids.len() as i32;
+            if n < 2 {
+                return;
+            }
+            sw.sel = ((sw.sel as i32 + d).rem_euclid(n)) as usize;
+            // Ring dreht sich vom alten Platz weiter (weich, ohne Sprung)
+            let left = sw.turn.value(now);
+            sw.turn = Anim { from: left - d as f32, to: 0.0, start_ms: now, dur_ms: dur, curve: anim::FLUID };
+        }
+        let r = self.switcher_area();
+        self.add_damage(r);
+    }
+
+    /// Tasten, solange der Wechsler offen ist. true = verbraucht
+    fn switcher_key(&mut self, key: Key, now: u64) -> bool {
+        match key {
+            Key::Escape => self.switcher_close(now),
+            Key::Right | Key::Down => self.switcher_move(1, now),
+            Key::Left | Key::Up => self.switcher_move(-1, now),
+            Key::Enter => self.switcher_commit(now),
+            _ => return false,
+        }
+        true
+    }
+
+    fn switcher_close(&mut self, now: u64) {
+        let dur = self.anim_ms(160);
+        if let Some(sw) = &mut self.switcher {
+            if sw.closing {
+                return;
+            }
+            sw.closing = true;
+            sw.anim = Anim { from: sw.anim.value(now).min(1.0), to: 0.0, start_ms: now, dur_ms: dur, curve: anim::EXIT };
+        }
+        self.damage_all();
+    }
+
+    /// Gewähltes Fenster nach vorn holen und schließen
+    fn switcher_commit(&mut self, now: u64) {
+        if !self.switcher_open() {
+            return;
+        }
+        let id = self.switcher.as_ref().map(|s| s.ids[s.sel]);
+        self.switcher_close(now);
+        let Some(id) = id else { return };
+        let Some(ws) = self.windows.iter().find(|w| w.id == id && !w.closing).map(|w| w.ws) else { return };
+        if ws != self.ws {
+            self.switch_ws(ws);
+        }
+        self.restore(id, now);
+        self.focus(id);
+    }
+
+    /// Mitte, Ringradius und Kreisgröße
+    fn switcher_geo(&self, n: usize) -> (f32, f32, f32, f32) {
+        let s = self.s;
+        let cx = self.w as f32 / 2.0;
+        let cy = self.h as f32 / 2.0;
+        let ring = (self.h.min(self.w) as f32 * 0.30).min(300.0 * s);
+        // Kreise werden kleiner, wenn viele Fenster auf den Ring müssen
+        let fit = std::f32::consts::PI * ring / n.max(1) as f32 * 0.82;
+        let disc = (64.0 * s).min(fit).max(28.0 * s);
+        (cx, cy, ring, disc)
+    }
+
+    fn switcher_area(&self) -> Rect {
+        let n = self.switcher.as_ref().map(|s| s.ids.len()).unwrap_or(1);
+        let (cx, cy, ring, disc) = self.switcher_geo(n);
+        let r = (ring + disc * 0.75 + 30.0 * self.s) as i32;
+        // unten zusätzlich Platz für den Titel
+        Rect::new(cx as i32 - r, cy as i32 - r, 2 * r, 2 * r + self.px(80.0))
+    }
+
+    /// Position von Eintrag i auf dem Ring (die Auswahl steht oben)
+    fn switcher_pos(&self, i: usize, sel: usize, n: usize, turn: f32, spread: f32) -> (f32, f32) {
+        let (cx, cy, ring, _) = self.switcher_geo(n);
+        let k = (i as f32 - sel as f32 - turn).rem_euclid(n as f32);
+        let a = -std::f32::consts::FRAC_PI_2 + k / n as f32 * std::f32::consts::TAU;
+        (cx + a.cos() * ring * spread, cy + a.sin() * ring * spread)
+    }
+
+    fn switcher_hit(&self, x: f32, y: f32) -> Option<usize> {
+        let sw = self.switcher.as_ref()?;
+        let n = sw.ids.len();
+        let (cx, cy, ring, disc) = self.switcher_geo(n);
+        for i in 0..n {
+            let (px, py) = self.switcher_pos(i, sw.sel, n, 0.0, 1.0);
+            let rad = if i == sw.sel { disc * 0.62 } else { disc * 0.5 };
+            if (x - px).hypot(y - py) <= rad {
+                return Some(i);
+            }
+        }
+        // Klick in die große Mitte nimmt die aktuelle Auswahl
+        if (x - cx).hypot(y - cy) <= ring * 0.62 {
+            return Some(sw.sel);
+        }
+        None
+    }
+
+    /// Bild kreisrund ausschneiden (Kantenglättung über den Abstand zum Rand)
+    fn circle_image(src: &Image, d: i32) -> Image {
+        let mut img = lucent_ui::wallpaper::cover(src, d, d);
+        let r = d as f32 / 2.0;
+        for y in 0..d {
+            for x in 0..d {
+                let dist = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+                let cov = (r - dist + 0.5).clamp(0.0, 1.0);
+                if cov < 1.0 {
+                    let i = (y * d + x) as usize;
+                    img.px[i] = lucent_ui::canvas::scale_px(img.px[i], (cov * 256.0) as u32);
+                }
+            }
+        }
+        img
+    }
+
+    fn draw_switcher(&mut self, cv: &mut Canvas, now: u64) {
+        let Some(sw) = &self.switcher else { return };
+        let (ids, sel, t, turn) = (sw.ids.clone(), sw.sel, sw.anim.value(now), sw.turn.value(now));
+        let n = ids.len();
+        let s = self.s;
+        let (cx, cy, ring, disc) = self.switcher_geo(n);
+        let op = t.clamp(0.0, 1.0);
+        // Bildschirm leicht abdunkeln, damit der Ring hervortritt
+        cv.fill_rect(cv.clip(), Color::BLACK.with_alpha(0.32 * op));
+        // Glasscheibe hinter dem Ring
+        let spread = 0.7 + 0.3 * t;
+        let back_r = ((ring + disc * 0.75) * spread) as i32;
+        if back_r > 4 {
+            let br = Rect::new(cx as i32 - back_r, cy as i32 - back_r, 2 * back_r, 2 * back_r);
+            let before = if op < 1.0 { Some(cv.snapshot(br)) } else { None };
+            cv.shadow(br, back_r as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
+            glass::circle(cv, cx, cy, back_r as f32, &self.pal, false);
+            // Kreisbahn, auf der die Fenster liegen
+            let rr = (ring * spread) as i32;
+            let track = Rect::new(cx as i32 - rr, cy as i32 - rr, 2 * rr, 2 * rr);
+            cv.stroke_rrect(track, rr as f32, 1.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.10)), false);
+            if let Some(b) = before {
+                fade_over(cv, &b, br, op);
+            }
+        }
+        // Große Vorschau des gewählten Fensters in der Mitte
+        let sel_id = ids[sel];
+        let center_d = (ring * 1.18 * spread) as i32;
+        if center_d > 8 {
+            let thumb = self.windows.iter().find(|w| w.id == sel_id).and_then(|w| w.content.as_ref()).map(|c| Self::circle_image(c, center_d));
+            let (x0, y0) = (cx as i32 - center_d / 2, cy as i32 - center_d / 2);
+            match thumb {
+                Some(img) => cv.draw_image(&img, x0, y0, op),
+                None => cv.fill_circle(cx, cy, center_d as f32 / 2.0, self.pal.fg.with_alpha(0.08 * op)),
+            }
+            let rr = Rect::new(x0, y0, center_d, center_d);
+            cv.stroke_rrect(rr.inset(-self.px(3.0)), center_d as f32 / 2.0 + 3.0 * s, 2.5 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+        }
+        // Fenster als Kreise auf dem Ring
+        for i in 0..n {
+            let (px, py) = self.switcher_pos(i, sel, n, turn, spread);
+            let chosen = i == sel;
+            let d = if chosen { disc * 1.24 } else { disc };
+            let w = self.windows.iter().find(|w| w.id == ids[i]);
+            let app = w.and_then(|w| self.apps.iter().position(|a| a.matches(&w.app_id)));
+            let r = Rect::new((px - d / 2.0) as i32, (py - d / 2.0) as i32, d as i32, d as i32);
+            cv.shadow(r, d / 2.0, 10.0 * s, 3.0 * s, Color::BLACK.with_alpha(0.35 * op));
+            glass::circle(cv, px, py, d / 2.0, &self.pal, true);
+            if chosen {
+                cv.fill_rrect(r, d / 2.0, &Paint::Solid(self.pal.accent.with_alpha(0.85 * op)), false);
+                cv.stroke_rrect(r.inset(-self.px(3.0)), d / 2.0 + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+            }
+            let isz = (d * 0.56) as i32;
+            match app {
+                Some(a) => apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), px as i32 - isz / 2, py as i32 - isz / 2, isz),
+                None => self.icons.draw(cv, Icon::Logo, px as i32 - isz / 2, py as i32 - isz / 2, isz, Color::WHITE.mul_alpha(op)),
+            }
+        }
+        // Titel unter dem Ring
+        let title = self.windows.iter().find(|w| w.id == sel_id).map(|w| w.title.clone()).unwrap_or_default();
+        if let Some(f) = self.fonts.bold() {
+            let fs = 15.0 * s;
+            let t = f.ellipsize(&title, fs, ring * 1.6);
+            let tw = f.measure(&t, fs);
+            let ty = cy + (ring + disc * 0.75) * spread + 44.0 * s;
+            let pill = Rect::new((cx - tw / 2.0) as i32 - self.px(14.0), (ty - fs) as i32 - self.px(6.0), tw as i32 + self.px(28.0), (fs * 1.4) as i32 + self.px(10.0));
+            glass::panel(cv, pill, pill.h as f32 / 2.0, &self.pal, true);
+            f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text.mul_alpha(op));
         }
     }
 
@@ -1656,6 +1884,7 @@ impl Desktop {
             self.windows.retain(|w| !(w.closing && !w.open.running(now)));
             self.draw_bar(cv);
             self.draw_overlay(cv, now);
+            self.draw_switcher(cv, now);
             self.draw_mode_confirm(cv);
             self.draw_news(cv);
         }
@@ -1714,6 +1943,20 @@ impl Desktop {
         if self.ws_anim.running(now) {
             self.damage_all();
             any = true;
+        }
+        if let Some(sw) = &self.switcher {
+            if sw.closing && !sw.anim.running(now) {
+                self.switcher = None;
+                self.damage_all();
+            } else if sw.anim.running(now) {
+                // Abdunkeln betrifft den ganzen Bildschirm
+                self.damage_all();
+                any = true;
+            } else if sw.turn.running(now) {
+                let r = self.switcher_area();
+                self.add_damage(r);
+                any = true;
+            }
         }
         self.update_bar_reveal(now);
         if self.autohide() && self.bar_vis.running(now) {
@@ -1867,6 +2110,21 @@ impl Desktop {
 
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
         if self.lock.is_some() {
+            return;
+        }
+        if self.switcher_open() {
+            if pressed {
+                let (x, y) = self.pointer;
+                match self.switcher_hit(x, y) {
+                    Some(i) => {
+                        if let Some(sw) = &mut self.switcher {
+                            sw.sel = i;
+                        }
+                        self.switcher_commit(now);
+                    }
+                    None => self.switcher_close(now),
+                }
+            }
             return;
         }
         if self.mode_confirm.is_some() {
@@ -2103,10 +2361,16 @@ impl Desktop {
         match code {
             125 | 126 => {
                 self.mac_cmd = pressed;
+                if !pressed {
+                    self.switcher_commit(now);
+                }
                 return true;
             }
             56 | 100 => {
                 self.mac_opt = pressed;
+                if !pressed {
+                    self.switcher_commit(now);
+                }
                 // Sperrbildschirm: ⌥ als AltGr (Passwörter mit @ usw.)
                 if self.lock.is_some() {
                     return self.key_inner(ALTGR, pressed, now);
@@ -2129,6 +2393,9 @@ impl Desktop {
             return self.key_inner(code, true, now);
         }
         let key = keymap::translate(self.layout, code, &Mods::default());
+        if self.switcher_open() && self.switcher_key(key, now) {
+            return true;
+        }
         let ctrl = self.mods.ctrl;
         let shift = self.mods.shift;
         // Ereignisse senden: `down` jetzt, `up` beim Loslassen von `code`
@@ -2146,7 +2413,10 @@ impl Desktop {
                     self.open_search(now);
                     return true;
                 }
-                Key::Tab => return send(self, vec![(ALT, true), (15, true), (15, false), (ALT, false)], vec![]),
+                Key::Tab => {
+                    self.switcher_step(shift, now);
+                    return true;
+                }
                 Key::Char('q') if ctrl => {
                     self.actions.push(Action::Lock);
                     return true;
@@ -2165,10 +2435,6 @@ impl Desktop {
                 }
                 Key::Char('f') if ctrl => {
                     self.toggle_tile(Tile::Max);
-                    return true;
-                }
-                Key::Char('c') if ctrl => {
-                    self.actions.push(Action::Launch("/bin/lucent-assist".into()));
                     return true;
                 }
                 Key::Char(',') => {
@@ -2240,6 +2506,10 @@ impl Desktop {
 
     fn key_inner(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
+        // Alt losgelassen: gewähltes Fenster nach vorn
+        if !pressed && matches!(code, 56 | 100) && !self.settings.bool("input.mac") {
+            self.switcher_commit(now);
+        }
         if self.lock.is_some() {
             if was_mod {
                 self.actions.push(Action::ModKey(code, pressed));
@@ -2302,10 +2572,6 @@ impl Desktop {
                     self.actions.push(Action::Launch("/bin/lucent-settings".into()));
                     return true;
                 }
-                Key::Char('c') | Key::Char('C') => {
-                    self.actions.push(Action::Launch("/bin/lucent-assist".into()));
-                    return true;
-                }
                 Key::Char('q') | Key::Char('Q') => {
                     if let Some(id) = self.focused() {
                         self.actions.push(Action::Close(id));
@@ -2357,11 +2623,10 @@ impl Desktop {
             }
         }
         if pressed && self.mods.alt && key == Key::Tab {
-            // Alt+Tab: unterstes Fenster nach oben holen
-            if let Some(id) = self.windows.iter().find(|w| w.ws == self.ws && !w.closing && w.popup.is_none()).map(|w| w.id) {
-                self.restore(id, now);
-                self.focus(id);
-            }
+            self.switcher_step(self.mods.shift, now);
+            return true;
+        }
+        if pressed && self.switcher_open() && self.switcher_key(key, now) {
             return true;
         }
 
@@ -2574,6 +2839,10 @@ impl Desktop {
     }
     pub fn finish_animations(&mut self) {
         self.ov_anim = Anim::fixed(1.0);
+        if let Some(sw) = &mut self.switcher {
+            sw.anim = Anim::fixed(1.0);
+            sw.turn = Anim::fixed(0.0);
+        }
         for w in &mut self.windows {
             w.open = Anim::fixed(1.0);
         }
@@ -2678,10 +2947,49 @@ mod mac_tests {
         assert_eq!(keys(&mut d, &[(30, true), (30, false)]), vec![(30, true), (30, false)]);
         // ⌘Leertaste öffnet die Suche statt an die App zu gehen
         assert!(keys(&mut d, &[(125, true), (57, true), (57, false), (125, false)]).is_empty());
+        // ⌘Tab (⌘ gehalten): Wechsler, beim Loslassen von ⌘ wechselt das Fenster
+        d.add_window("Zwei", "files", 400, 300, true, 0);
+        let vorne = d.focused();
+        keys(&mut d, &[(125, true), (15, true), (15, false)]);
+        assert!(d.switcher_open());
+        keys(&mut d, &[(125, false)]);
+        assert!(!d.switcher_open());
+        assert_ne!(d.focused(), vorne);
         // Terminal: ⌘V → Strg+Umschalt+V
         let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
         d.settings.set("input.mac", "true");
         d.add_window("Terminal", "terminal", 400, 300, true, 0);
         assert_eq!(keys(&mut d, &[(125, true), (47, true), (47, false), (125, false)]), vec![(29, true), (42, true), (47, true), (47, false), (42, false), (29, false)]);
+    }
+}
+
+#[cfg(test)]
+mod wechsler_tests {
+    use super::*;
+
+    #[test]
+    fn alt_tab_im_kreis() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        let a = d.add_window("A", "files", 400, 300, true, 0);
+        let b = d.add_window("B", "settings", 400, 300, true, 0);
+        let c = d.add_window("C", "terminal", 400, 300, true, 0);
+        assert_eq!(d.focused(), Some(c));
+        // Alt halten, zweimal Tab: C → B → A, Alt los → A vorn
+        d.key(56, true, 0);
+        d.key(15, true, 0);
+        d.key(15, false, 0);
+        d.key(15, true, 0);
+        d.key(15, false, 0);
+        assert!(d.switcher_open());
+        d.key(56, false, 0);
+        assert!(!d.switcher_open());
+        assert_eq!(d.focused(), Some(a));
+        // Esc bricht ab, nichts ändert sich
+        d.key(56, true, 0);
+        d.key(15, true, 0);
+        d.key(1, true, 0);
+        d.key(56, false, 0);
+        assert_eq!(d.focused(), Some(a));
+        let _ = b;
     }
 }

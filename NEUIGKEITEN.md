@@ -4,6 +4,8 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 18.12.2026
+- Neuer Fensterwechsler: Alt+Tab (am Mac ⌘Tab) zeigt alle Fenster als Kreise auf einem Ring, das gewählte groß in der Mitte. Tab/Umschalt+Tab oder Pfeiltasten wählen, Loslassen wechselt, Esc bricht ab, Klick geht auch
+- Claude-Assistent entfernt
 - Neu: LucentOS für den Mac – als App „LucentOS“ neben macOS (Apple Silicon)
 - Mac-Bedienung: ⌘C/⌘V/⌘X kopieren und einfügen, ⌘Q beendet, ⌘Leertaste sucht, ⌘Tab wechselt Fenster, ⌘←/→ springt an Zeilenanfang/-ende, ⌥←/→ wortweise, ⌃←/→ wechselt die Arbeitsfläche. Sonderzeichen wie am Mac mit ⌥ (⌥L = @, ⌥5 = [, ⌥8 = {). Auf dem Mac von Anfang an an, auf dem PC unter Einstellungen → Maus & Tastatur zuschaltbar (Belegung „Deutsch (Mac)“)
 

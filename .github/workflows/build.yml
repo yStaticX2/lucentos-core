@@ -92,7 +92,7 @@ jobs:
         run: |
           mkdir -p out/preview
           cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
-          for s in desktop search calc menu windows lock notify tiles; do
+          for s in desktop search calc menu windows lock notify tiles wechsler; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           # Leistung: ein Fenster über 300 Bilder ziehen (Ziel: deutlich unter 6 ms für 165 Hz)
@@ -109,9 +109,6 @@ jobs:
           HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-look-150.png look work/fonts 1.5
           # Hintergrund-Seite samt Online-Galerie (Wikimedia Commons); ohne Netz bleibt die Galerie leer
           HOME=$RUNNER_TEMP LUCENT_GALERIE=1 LUCENT_HOEHE=1400 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/einstellungen-hintergrund.png hintergrund work/fonts || true
-          cargo build --release -p lucent-assist --manifest-path userspace/Cargo.toml
-          userspace/target/release/lucent-assist --preview out/preview/assistent.png work/fonts
-          userspace/target/release/lucent-assist --preview out/preview/assistent-schluessel.png work/fonts schluessel
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test

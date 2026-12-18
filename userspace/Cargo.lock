@@ -15,17 +15,6 @@ name = "lsys"
 version = "0.1.0"
 
 [[package]]
-name = "lucent-assist"
-version = "0.1.0"
-dependencies = [
- "lsys",
- "lucent-crypto",
- "lucent-fetch",
- "lucent-ui",
- "lucent-wayland",
-]
-
-[[package]]
 name = "lucent-box"
 version = "0.1.0"
 dependencies = [

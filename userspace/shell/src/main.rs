@@ -120,6 +120,16 @@ fn preview(args: &[String]) {
             }
             d.preview_quick(desktop::QuickKind::Apps);
         }
+        "wechsler" => {
+            // Fensterwechsler: fünf Fenster, Alt gehalten, zweimal Tab
+            for (t, a, bg) in [("Dateien – Downloads", "files", "lagune"), ("Firefox", "firefox", "abendrot"), ("Einstellungen", "settings", "graphit"), ("Steam", "steam", "nebel"), ("Terminal", "terminal", "ozean")] {
+                let id = d.add_window(t, a, 760, 480, true, 0);
+                d.set_content(id, lucent_ui::wallpaper::builtin(bg, 760, 480));
+            }
+            for (c, p) in [(56, true), (15, true), (15, false), (15, true), (15, false)] {
+                d.key(c, p, 0);
+            }
+        }
         "tiles" => {
             // Zwei angedockte Fenster, ein drittes auf Arbeitsfläche 2
             let other = d.add_window("Dateien", "files", 600, 400, true, 0);
