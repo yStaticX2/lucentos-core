@@ -399,6 +399,9 @@ impl Xwm {
                 0 => {
                     // Fehler: zugehörige Anfrage mit Antwort verwerfen
                     let seq = u16le(&msg, 2);
+                    if std::env::var_os("LUCENT_XDEBUG").is_some() {
+                        eprintln!("xwm: X-Fehler {} bei Anfrage {}.{} (Folge {seq})", msg[1], msg[10], u16le(&msg, 8));
+                    }
                     self.drop_pending(seq);
                 }
                 1 => {
@@ -613,6 +616,9 @@ impl Xwm {
     }
 
     fn event(&mut self, m: &[u8]) {
+        if std::env::var_os("LUCENT_XDEBUG").is_some() {
+            eprintln!("xwm: Ereignis {} Fenster {:#x} {:#x} bereit={}", m[0] & 0x7f, u32le(m, 4), u32le(m, 8), self.ready);
+        }
         if !self.ready {
             return;
         }

@@ -28,7 +28,7 @@ done
 
 FIFO="$XDG_RUNTIME_DIR/cmd"
 mkfifo "$FIFO"
-LUCENT_XWAYLAND=Xwayland "$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
+LUCENT_XWAYLAND=Xwayland LUCENT_XDEBUG=1 "$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
 SPID=$!
 exec 3> "$FIFO"
 cmd() { echo "$*" >&3; }
@@ -108,7 +108,7 @@ if command -v Xwayland > /dev/null; then
     kill -0 $XC 2>/dev/null || { echo "FEHLER: xclock läuft nicht"; cat "$OUT/x11-xclock.log"; x11fail=1; }
     n="$(grep -c 'X11-Fenster „' "$OUT/shell.log")"
     echo "X11-Fenster in der Shell: $n"
-    [ "$n" -ge 2 ] || { echo "FEHLER: X11-Fenster erscheinen nicht als eigene Fenster"; x11fail=1; }
+    [ "$n" -ge 2 ] || { echo "FEHLER: X11-Fenster erscheinen nicht als eigene Fenster"; x11fail=1; grep -E 'xwm|Xwayland|\(EE\)|\(WW\)' "$OUT/shell.log" | head -120; }
     kill $XE $XC 2>/dev/null
     sleep 1
   fi

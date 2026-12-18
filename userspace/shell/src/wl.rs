@@ -1272,6 +1272,10 @@ impl Server {
 
     fn commit(&mut self, ci: usize, sid: u32, desk: &mut Desktop, now: u64) {
         if self.x.cid == Some(self.clients[ci].id) {
+            if std::env::var_os("LUCENT_XDEBUG").is_some() {
+                let st = self.clients[ci].surf(sid).map(|s| (matches!(s.role, Role::X11(_)), s.p_buf.is_some()));
+                eprintln!("xwm: Xwayland-Oberfläche {sid} commit (X11-Rolle, Puffer) = {st:?}");
+            }
             if let Some(xid) = self.x.pending.remove(&sid) {
                 if let Some(s) = self.clients[ci].surf_mut(sid) {
                     if matches!(s.role, Role::None) {
@@ -1725,7 +1729,11 @@ impl Server {
         let Some(evs) = self.x.wm.as_mut().map(|wm| std::mem::take(&mut wm.events)) else { return };
         let Some(ci) = self.x.cid.and_then(|c| self.ci(c)) else { return };
         let scale = self.scale;
+        let dbg = std::env::var_os("LUCENT_XDEBUG").is_some();
         for e in evs {
+            if dbg {
+                eprintln!("xwm → Shell: {e:?}");
+            }
             match e {
                 XEvent::Surface(xid, sid) => {
                     self.x.surf.insert(xid, sid);
