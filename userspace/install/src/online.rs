@@ -38,7 +38,7 @@ pub fn has_token() -> bool {
 fn headers(accept: &'static str) -> Vec<(String, String)> {
     let mut h = vec![("Accept".to_string(), accept.to_string()), ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string())];
     let t = read_trim(&token_file());
-    if !t.is_empty() {
+    if !t.is_empty() && !ANON.load(std::sync::atomic::Ordering::Relaxed) {
         h.push(("Authorization".to_string(), format!("Bearer {t}")));
     }
     h
@@ -48,7 +48,27 @@ fn roots() -> lucent_crypto::x509::Roots {
     lucent_crypto::x509::Roots::load(lucent_fetch::ROOTS)
 }
 
+/// Ohne Token anfragen (öffentliches Repo, Token abgelaufen oder zurückgezogen)
+static ANON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn get_text(url: &str) -> Result<String, String> {
+    match get_text_once(url) {
+        // Abgelehnter Token: öffentliches Repo geht auch ohne – dann den alten Token löschen
+        Err(e) if e.contains("Lesezugang prüfen") && e.contains(" 401 ") && !ANON.load(std::sync::atomic::Ordering::Relaxed) => {
+            ANON.store(true, std::sync::atomic::Ordering::Relaxed);
+            let r = get_text_once(url);
+            if r.is_ok() {
+                let _ = std::fs::remove_file(token_file());
+            } else {
+                ANON.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            r.map_err(|_| e)
+        }
+        r => r,
+    }
+}
+
+fn get_text_once(url: &str) -> Result<String, String> {
     let h = headers("application/vnd.github+json");
     let hr: Vec<(&str, &str)> = h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (_, body) = lucent_fetch::get_with(url, &roots(), &hr).map_err(|e| {
@@ -158,7 +178,8 @@ pub fn check(quiet: bool) {
             code = 1;
         }
     }
-    if !has_token() {
+    // Nach dem Lesezugang nur fragen, wenn es ohne ihn nicht geht
+    if !has_token() && code != 0 {
         t.push_str("zugang=nein\n");
     }
     crate::klog(&format!("Update-Prüfung: {}", t.lines().filter(|l| l.starts_with("stand=") || l.starts_with("fehler=") || l.starts_with("build=")).collect::<Vec<_>>().join(" ")));
