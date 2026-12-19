@@ -1,0 +1,20 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition auf 1917 MB vergrößert
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 1)
+lucent-init: Gerätedatenbank: 3 Ton, 8 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: Neuigkeiten für Build 202612191214 gezeigt
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +1.0 s)
+lucent-install: Partitionstabelle anlegen
+lucent-install: EFI-Partition formatieren
+lucent-install: System kopieren
+lucent-install: Datenpartition anlegen
+lucent-install: Daten übernehmen
+lucent-install: Starteintrag anlegen
+lucent-install: Starteintrag Boot0008
+lucent-install: fertig

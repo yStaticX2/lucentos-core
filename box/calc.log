@@ -1,0 +1,12 @@
+
+** (gnome-calculator:48420): WARNING **: 12:29:23.950: imf-provider.vala:85: Failed to read exchange rates: Datei »/home/runner/.cache/gnome-calculator/rms_five.xls« konnte nicht geöffnet werden: Datei oder Verzeichnis nicht gefunden
+
+** (gnome-calculator:48420): WARNING **: 12:29:23.950: currency-provider.vala:105: Cannot use Schatzamt der Vereinten Nationen rates as we don't have USD rate yet, retrying
+
+** (gnome-calculator:48420): WARNING **: 12:29:23.950: currency-provider.vala:105: Cannot use Europäische Zentralbank rates as we don't have EUR rate yet, retrying
+
+** (gnome-calculator:48420): WARNING **: 12:29:23.950: currency-provider.vala:105: Cannot use Bank von Kanada rates as we don't have CAD rate yet, retrying
+
+** (gnome-calculator:48420): WARNING **: 12:29:24.906: currency-provider.vala:105: Cannot use Bank von Kanada rates as we don't have CAD rate yet, retrying
+
+** (gnome-calculator:48420): WARNING **: 12:29:24.906: currency-provider.vala:105: Cannot use Europäische Zentralbank rates as we don't have EUR rate yet, retrying

@@ -1,0 +1,33 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition auf 1917 MB vergrößert
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 1)
+lucent-init: Gerätedatenbank: 8 Ton, 8 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: Neuigkeiten für Build 202612191214 gezeigt
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +0.8 s)
+lucent-init: Passwort geändert
+lucent-shell: Bildschirmmodus 1280x800@75 → 1024x768@60, Neustart
+lucent-term: Verbindung zum Compositor verloren
+lucent-shell: 1024x768 @ 60 Hz
+lucent-shell: 1280x800 @ 75 Hz
+lucent-init: starte neu
+[  159.537517] lucent-init: 
+[  162.548223] lucent-init: 
+[  162.549476] lucent-init: 
+[  162.551479] lucent-init: 
+[  163.161154] reboot: Restarting system
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 2)
+lucent-init: Gerätedatenbank: 8 Ton, 8 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +1.2 s)

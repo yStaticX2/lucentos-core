@@ -1,0 +1,3 @@
+xkbcommon: ERROR: Couldn't read XKB file (unknown file): Invalid argument
+xkbcommon: ERROR: Failed to parse input xkb file
+Couldn't create xkb keymap

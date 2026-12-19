@@ -1,0 +1,84 @@
+lucent-shell: X11 bereit auf :0 (Xwayland startet bei Bedarf)
+lucent-shell: kopflos 1280x800, Wayland-Socket bereit
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/fremd-foot.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/fremd-gtk4-demo.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/fremd-gtk4-demo-max.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/vollbild.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/vollbild-aus.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/fremd-gtk4-widgets.png geschrieben (1 Fenster)
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/fremd-gtk4-menue.png geschrieben (2 Fenster)
+lucent-shell: Xwayland gestartet (:0)
+Failed to initialize glamor, falling back to sw
+The XKEYBOARD keymap compiler (xkbcomp) reports:
+> Warning:          Could not resolve keysym XF86CameraAccessEnable
+> Warning:          Could not resolve keysym XF86CameraAccessDisable
+> Warning:          Could not resolve keysym XF86CameraAccessToggle
+> Warning:          Could not resolve keysym XF86NextElement
+> Warning:          Could not resolve keysym XF86PreviousElement
+> Warning:          Could not resolve keysym XF86AutopilotEngageToggle
+> Warning:          Could not resolve keysym XF86MarkWaypoint
+> Warning:          Could not resolve keysym XF86Sos
+> Warning:          Could not resolve keysym XF86NavChart
+> Warning:          Could not resolve keysym XF86FishingChart
+> Warning:          Could not resolve keysym XF86SingleRangeRadar
+> Warning:          Could not resolve keysym XF86DualRangeRadar
+> Warning:          Could not resolve keysym XF86RadarOverlay
+> Warning:          Could not resolve keysym XF86TraditionalSonar
+> Warning:          Could not resolve keysym XF86ClearvuSonar
+> Warning:          Could not resolve keysym XF86SidevuSonar
+> Warning:          Could not resolve keysym XF86NavInfo
+Errors from xkbcomp are not fatal to the X server
+xwm: Ereignis 34 Fenster 0xf80801 0x0 bereit=false
+xwm: Ereignis 34 Fenster 0x0 0x0 bereit=false
+lucent-shell: X11-Fenstermanager bereit
+xwm: Ereignis 16 Fenster 0x234 0x200001 bereit=true
+xwm: Ereignis 28 Fenster 0x234 0xf7 bereit=true
+xwm: Ereignis 28 Fenster 0x234 0xf6 bereit=true
+xwm: Ereignis 16 Fenster 0x234 0x40000a bereit=true
+xwm → Shell: Title(4194314)
+xwm: Ereignis 28 Fenster 0x40000a 0x112 bereit=true
+xwm: Ereignis 20 Fenster 0x234 0x40000a bereit=true
+xwm: Ereignis 28 Fenster 0x40000a 0xf0 bereit=true
+xwm: Ereignis 28 Fenster 0x40000a 0xf3 bereit=true
+xwm: Ereignis 19 Fenster 0x234 0x40000a bereit=true
+xwm: Ereignis 33 Fenster 0x40000a 0xef bereit=true
+xwm → Shell: Surface(4194314, 17)
+xwm: Xwayland-Oberfläche 17 commit (X11-Rolle, Puffer) = Some((true, true))
+lucent-shell: X11-Fenster „xeyes“
+xwm: Ereignis 28 Fenster 0x234 0xf8 bereit=true
+xwm: Ereignis 9 Fenster 0x40000a 0x0 bereit=true
+xwm: Xwayland-Oberfläche 17 commit (X11-Rolle, Puffer) = Some((true, true))
+xwm: Ereignis 22 Fenster 0x234 0x40000a bereit=true
+xwm: Ereignis 16 Fenster 0x234 0x60000a bereit=true
+xwm → Shell: Title(6291466)
+xwm: Ereignis 28 Fenster 0x60000a 0x111 bereit=true
+xwm: Ereignis 28 Fenster 0x60000a 0x111 bereit=true
+xwm: Ereignis 28 Fenster 0x60000a 0x112 bereit=true
+xwm: Ereignis 20 Fenster 0x234 0x60000a bereit=true
+xwm: Ereignis 28 Fenster 0x60000a 0xf3 bereit=true
+xwm: Ereignis 19 Fenster 0x234 0x60000a bereit=true
+xwm: Ereignis 33 Fenster 0x60000a 0xef bereit=true
+xwm → Shell: Surface(6291466, 11)
+xwm: Xwayland-Oberfläche 11 commit (X11-Rolle, Puffer) = Some((true, true))
+lucent-shell: X11-Fenster „xclock“
+xwm: Ereignis 28 Fenster 0x60000a 0xf0 bereit=true
+xwm: Ereignis 28 Fenster 0x60000a 0x134 bereit=true
+xwm: Ereignis 28 Fenster 0x234 0xf8 bereit=true
+xwm: Ereignis 10 Fenster 0x40000a 0x0 bereit=true
+xwm: Ereignis 9 Fenster 0x60000a 0x0 bereit=true
+xwm: Xwayland-Oberfläche 11 commit (X11-Rolle, Puffer) = Some((true, true))
+xwm: Ereignis 22 Fenster 0x234 0x60000a bereit=true
+xwm: Xwayland-Oberfläche 11 commit (X11-Rolle, Puffer) = Some((true, true))
+lucent-shell: /home/runner/work/lucentos-core/lucentos-core/out/wayland/x11-rootless.png geschrieben (2 Fenster)
+xwm: Ereignis 18 Fenster 0x234 0x40000a bereit=true
+xwm: Ereignis 17 Fenster 0x234 0x40000a bereit=true
+xwm: Ereignis 18 Fenster 0x234 0x60000a bereit=true
+xwm: Ereignis 10 Fenster 0x60000a 0x0 bereit=true
+xwm: Ereignis 17 Fenster 0x234 0x60000a bereit=true
+xwm → Shell: Gone(4194314)
+xwm → Shell: Gone(4194314)
+xwm → Shell: Gone(6291466)
+xwm → Shell: Gone(6291466)
+xwm: X-Fehler 3 bei Anfrage 18.0 (Folge 101)
+xwm: X-Fehler 3 bei Anfrage 18.0 (Folge 102)
+(EE) failed to read Wayland events: Broken pipe

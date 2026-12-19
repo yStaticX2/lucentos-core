@@ -1,0 +1,11 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0008 "LucentOS" from HD(1,GPT,26EDBB3C-CA74-432D-AE12-D5DFDBBD707B,0x800,0x100000)/\EFI\LucentOS\lucent.efi
+BdsDxe: starting Boot0008 "LucentOS" from HD(1,GPT,26EDBB3C-CA74-432D-AE12-D5DFDBBD707B,0x800,0x100000)/\EFI\LucentOS\lucent.efi
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition laut Starteintrag gewählt
+lucent-init: Datenpartition /dev/vdb2 eingehängt (Start Nr. 3)
+lucent-init: Gerätedatenbank: 3 Ton, 8 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +1.3 s)

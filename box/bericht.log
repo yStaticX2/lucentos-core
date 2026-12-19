@@ -1,0 +1,61 @@
+
+== System
+7.0.0-1018-aws
+
+== Grafik
+/dev/dri:
+by-path
+card0
+
+/dev/dri/by-path:
+pci-0000:00:03.0-platform-simple-framebuffer.0-card
+
+== Anzeige
+DISPLAY= WAYLAND=wayland-0
+ls: Zugriff auf '/usr/bin/Xwayland' nicht möglich: Datei oder Verzeichnis nicht gefunden
+/tmp/.X11-unix:
+insgesamt 0
+srwxrwxrwx 1 runner runner 0 19. Dez 12:16 X0
+
+== Eingabe
+N: Name="Power Button"
+U: Uniq=
+H: Handlers=kbd event0 
+N: Name="Sleep Button"
+U: Uniq=
+H: Handlers=kbd event1 
+N: Name="AT Translated Set 2 keyboard"
+U: Uniq=
+H: Handlers=sysrq kbd event2 leds 
+N: Name="ImPS/2 Generic Wheel Mouse"
+U: Uniq=
+H: Handlers=mouse0 event3 
+ls: Zugriff auf '/dev/hidraw*' nicht möglich: Datei oder Verzeichnis nicht gefunden
+ls: Zugriff auf '/dev/ntsync' nicht möglich: Datei oder Verzeichnis nicht gefunden
+crw------- 1 root root 10, 239 19. Dez 12:08 /dev/uhid
+
+/dev/input:
+insgesamt 0
+drwxr-xr-x 2 root root     140 19. Dez 12:08 by-path
+crw-rw---- 1 root audio 13, 64 19. Dez 12:08 event0
+crw-rw---- 1 root audio 13, 65 19. Dez 12:08 event1
+crw-rw---- 1 root audio 13, 66 19. Dez 12:08 event2
+crw-rw---- 1 root audio 13, 67 19. Dez 12:08 event3
+crw-rw---- 1 root audio 13, 63 19. Dez 12:08 mice
+crw-rw---- 1 root audio 13, 32 19. Dez 12:08 mouse0
+
+== Flatpak
+bash: Zeile 7: flatpak: Kommando nicht gefunden
+
+== Laufende Prozesse
+     48    1278 S    -                    oom_reaper
+    982    1258 Ss   -                    dbus-daemon
+  46956      82 Ss   ep_poll              dbus-daemon
+  47028      81 Ss   ep_poll              dbus-daemon
+  47785      64 Ss   ep_poll              dbus-daemon
+  48444       7 Ss   -                    fusermount3
+  48457       7 S    ep_poll              dbus-daemon
+
+== test.log
+Startzeile
+[1;34m==>[0m [1mGespeichert als Bericht.txt im eigenen Ordner (Dateien)[0m
