@@ -592,6 +592,7 @@ struct App {
     store_mode: bool,
     store: Store,
     bt: Bt,
+    pads: Pads,
 }
 
 impl App {
@@ -643,6 +644,7 @@ impl App {
             store_mode: false,
             store: Store::new(),
             bt: Bt::default(),
+            pads: Pads::default(),
         }
     }
 
@@ -2382,11 +2384,12 @@ fn run() -> Result<(), String> {
     loop {
         let mut extra = vec![lsys::PollFd::new(notify)];
         extra.extend(app.job_fds());
-        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.store_busy() || app.sound_busy() { 100 } else { -1 }, &mut extra)?;
+        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.page == Page::Bluetooth || app.store_busy() || app.sound_busy() { 100 } else { -1 }, &mut extra)?;
         app.poll_gallery();
         app.poll_store();
         app.poll_sound();
         app.poll_bt();
+        app.poll_pads();
         if extra.len() > 1 {
             app.pump_job();
         }
@@ -2977,6 +2980,39 @@ struct BtDev {
     name: String,
     paired: bool,
     connected: bool,
+    /// Schlüssel dauerhaft gespeichert (ohne ihn lehnt BlueZ Eingaben ab)
+    bonded: bool,
+    /// Der Kernel hat ein Eingabegerät dafür angelegt
+    input: bool,
+    /// Art laut BlueZ, z. B. „input-gaming“, „audio-headset“
+    kind: String,
+}
+
+impl BtDev {
+    /// Zustand in Worten
+    fn state(&self) -> &'static str {
+        let hid = self.kind.starts_with("input-");
+        match (self.bonded, self.connected, hid, self.input) {
+            (false, ..) => "Nicht vollständig gekoppelt – bitte neu koppeln",
+            (_, false, true, _) => "Gespeichert · nicht verbunden (Gerät einschalten, dann verbindet es sich)",
+            (_, false, ..) => "Gespeichert · nicht verbunden",
+            (_, true, true, true) => "Verbunden · Eingaben kommen an",
+            (_, true, true, false) => "Verbunden, aber ohne Eingaben – bitte trennen und neu verbinden",
+            _ => "Verbunden",
+        }
+    }
+
+    fn kind_name(&self) -> &'static str {
+        match self.kind.as_str() {
+            "input-gaming" => "Controller",
+            "input-keyboard" => "Tastatur",
+            "input-mouse" | "input-tablet" => "Maus",
+            "phone" => "Telefon",
+            "computer" => "Computer",
+            k if k.starts_with("audio-") => "Audio",
+            _ => "Gerät",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -2991,6 +3027,112 @@ struct Bt {
     rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
 }
 
+// Angeschlossene Controller (USB und Bluetooth) mit Live-Test: zeigt, ob Tasten ankommen
+
+#[derive(Default)]
+struct Pads {
+    list: Vec<Pad>,
+    /// Nächste Suche nach neuen Geräten
+    next: Option<std::time::Instant>,
+}
+
+struct Pad {
+    name: String,
+    event: String,
+    last: String,
+    file: Option<std::fs::File>,
+}
+
+/// Controller aus /proc/bus/input/devices: Name und eventN (Kernel meldet für sie auch „js“)
+fn parse_pads(t: &str) -> Vec<(String, String)> {
+    t.split("\n\n")
+        .filter_map(|b| {
+            let name = b.lines().find_map(|l| l.strip_prefix("N: Name="))?.trim_matches('"').to_string();
+            let h: Vec<&str> = b.lines().find_map(|l| l.strip_prefix("H: Handlers="))?.split_whitespace().collect();
+            // Bewegungssensoren und Touchpad des Controllers sind eigene Geräte
+            let part = ["Motion Sensors", "Touchpad"].iter().any(|x| name.ends_with(x));
+            let js = h.iter().any(|x| x.starts_with("js")) && !part;
+            let ev = h.iter().find(|x| x.starts_with("event"))?;
+            js.then(|| (name, ev.to_string()))
+        })
+        .collect()
+}
+
+fn pad_button(code: u16) -> String {
+    match code {
+        0x130 => "unten (A / Kreuz)".into(),
+        0x131 => "rechts (B / Kreis)".into(),
+        0x133 => "oben (Dreieck / X)".into(),
+        0x134 => "links (Viereck / Y)".into(),
+        0x136 => "L1".into(),
+        0x137 => "R1".into(),
+        0x138 => "L2".into(),
+        0x139 => "R2".into(),
+        0x13a => "Select / Create".into(),
+        0x13b => "Start / Options".into(),
+        0x13c => "PS / Home".into(),
+        0x13d => "linker Stick".into(),
+        0x13e => "rechter Stick".into(),
+        c => format!("Nr. {}", c as i32 - 0x120),
+    }
+}
+
+impl App {
+    /// Neue Controller finden und Tasten lesen (nur auf der Seite „Bluetooth“)
+    fn poll_pads(&mut self) {
+        use std::io::Read;
+        if self.page != Page::Bluetooth {
+            self.pads = Pads::default();
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.pads.next.is_none_or(|t| now >= t) {
+            self.pads.next = Some(now + std::time::Duration::from_secs(1));
+            let found = parse_pads(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+            let same = found.len() == self.pads.list.len() && found.iter().zip(&self.pads.list).all(|(f, p)| f.1 == p.event && f.0 == p.name && p.file.is_some());
+            if !same {
+                self.pads.list = found
+                    .into_iter()
+                    .map(|(name, event)| {
+                        #[cfg(unix)]
+                        let file = {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            std::fs::OpenOptions::new().read(true).custom_flags(lsys::O_NONBLOCK as i32).open(format!("/dev/input/{event}")).ok()
+                        };
+                        #[cfg(not(unix))]
+                        let file = None;
+                        let last = if file.is_some() { "Erkannt – drück eine Taste zum Testen" } else { "Erkannt, aber kein Zugriff auf die Eingaben" };
+                        Pad { name, event, last: last.into(), file }
+                    })
+                    .collect();
+                self.dirty = true;
+            }
+        }
+        for p in &mut self.pads.list {
+            let Some(f) = &mut p.file else { continue };
+            // struct input_event (64 Bit): Zeit 16 Bytes, Art u16, Code u16, Wert i32
+            let mut buf = [0u8; 24 * 64];
+            while let Ok(n) = f.read(&mut buf) {
+                if n < 24 {
+                    break;
+                }
+                for e in buf[..n].chunks_exact(24) {
+                    let (ty, code, val) = (u16::from_le_bytes([e[16], e[17]]), u16::from_le_bytes([e[18], e[19]]), i32::from_le_bytes([e[20], e[21], e[22], e[23]]));
+                    let t = match (ty, code) {
+                        (1, c) if val == 1 => format!("Funktioniert · Taste {}", pad_button(c)),
+                        (3, 16 | 17) if val != 0 => "Funktioniert · Steuerkreuz".into(),
+                        _ => continue,
+                    };
+                    if p.last != t {
+                        p.last = t;
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn parse_bt(out: &str, bt: &mut Bt) {
     bt.devices.clear();
     for l in out.lines() {
@@ -2999,9 +3141,10 @@ fn parse_bt(out: &str, bt: &mut Bt) {
         } else if let Some(v) = l.strip_prefix("strom=") {
             bt.powered = v == "1";
         } else if let Some(v) = l.strip_prefix("geraet=") {
-            let f: Vec<&str> = v.splitn(4, '\t').collect();
-            if f.len() == 4 {
-                bt.devices.push(BtDev { mac: f[0].into(), paired: f[1] == "1", connected: f[2] == "1", name: f[3].into() });
+            let f: Vec<&str> = v.splitn(7, '\t').collect();
+            if f.len() == 7 {
+                let on = |i: usize| f[i] == "1";
+                bt.devices.push(BtDev { mac: f[0].into(), paired: on(1), connected: on(2), bonded: on(3), input: on(4), kind: f[5].into(), name: f[6].into() });
             }
         }
     }
@@ -3063,7 +3206,7 @@ impl App {
         let (args, label): (Vec<&str>, String) = match &a {
             Action::BtPower(on) => (vec![if *on { "an" } else { "aus" }], if *on { "Schalte ein …" } else { "Schalte aus …" }.into()),
             Action::BtScan => (vec!["suchen"], "Suche Geräte (10 Sekunden) …".into()),
-            Action::BtPair(m) => (vec!["koppeln", m], "Kopple … (am Gerät den Kopplungsmodus einschalten)".into()),
+            Action::BtPair(m) => (vec!["koppeln", m], "Kopple … (kann bis zu einer Minute dauern)".into()),
             Action::BtConnect(m) => (vec!["verbinden", m], "Verbinde …".into()),
             Action::BtDisconnect(m) => (vec!["trennen", m], "Trenne …".into()),
             Action::BtRemove(m) => (vec!["entfernen", m], "Entferne …".into()),
@@ -3088,7 +3231,7 @@ impl App {
                     rows.push(row("Status", Text(b.clone())));
                 } else {
                     let i = self.add_action(Action::BtScan);
-                    rows.push(row("Geräte in der Nähe", Act("Suchen".into(), i)));
+                    rows.push(row2("Neues Gerät koppeln", "Gerät in den Kopplungsmodus bringen, dann suchen", Act("Suchen".into(), i)));
                 }
                 if let Some(e) = &self.bt.error {
                     rows.push(row2("Fehler", e.clone(), Text(String::new())));
@@ -3096,44 +3239,36 @@ impl App {
             }
         }
         groups.push(Group { title: "Bluetooth", rows });
+        let pads = self.pads.list.iter().map(|p| row2(p.name.clone(), p.last.clone(), Text(String::new()))).collect::<Vec<_>>();
+        let pads = if pads.is_empty() { vec![row2("Kein Controller erkannt", "Per USB-Kabel anschließen oder über Bluetooth koppeln", Text(String::new()))] } else { pads };
+        groups.push(Group { title: "Controller testen", rows: pads });
         if self.bt.adapter != Some(true) {
             return groups;
         }
         let devs = self.bt.devices.clone();
-        let mine: Vec<Row> = devs
-            .iter()
-            .filter(|d| d.paired)
-            .map(|d| {
-                let (sub, act) = if d.connected { ("Verbunden", Action::BtDisconnect(d.mac.clone())) } else { ("Nicht verbunden", Action::BtConnect(d.mac.clone())) };
-                let label = if d.connected { "Trennen" } else { "Verbinden" };
-                let i = self.add_action(act);
-                row2(d.name.clone(), sub, Act(label.into(), i))
-            })
-            .collect();
-        if !mine.is_empty() {
-            groups.push(Group { title: "Meine Geräte", rows: mine });
+        let idle = self.bt.busy.is_none();
+        let mut mine = Vec::new();
+        for d in devs.iter().filter(|d| d.paired) {
+            let (label, act) = match (d.bonded, d.connected) {
+                (false, _) => ("Neu koppeln", Action::BtPair(d.mac.clone())),
+                (_, true) => ("Trennen", Action::BtDisconnect(d.mac.clone())),
+                _ => ("Verbinden", Action::BtConnect(d.mac.clone())),
+            };
+            let i = self.add_action(act);
+            let del = self.add_action(Action::BtRemove(d.mac.clone()));
+            mine.push(row2(d.name.clone(), d.state(), Tools(vec![(label, idle.then_some(i)), ("Vergessen", idle.then_some(del))])));
         }
-        let near: Vec<Row> = devs
-            .iter()
-            .filter(|d| !d.paired)
-            .map(|d| {
-                let i = self.add_action(Action::BtPair(d.mac.clone()));
-                row2(d.name.clone(), d.mac.clone(), Act("Koppeln".into(), i))
-            })
-            .collect();
+        if mine.is_empty() {
+            mine.push(row2("Noch keine", "Gekoppelte Geräte bleiben hier gespeichert, auch nach einem Neustart", Text(String::new())));
+        }
+        groups.push(Group { title: "Gekoppelte Geräte", rows: mine });
+        let mut near = Vec::new();
+        for d in devs.iter().filter(|d| !d.paired) {
+            let i = self.add_action(Action::BtPair(d.mac.clone()));
+            near.push(row2(d.name.clone(), format!("{} · neu, noch nicht gekoppelt", d.kind_name()), Tools(vec![("Koppeln", idle.then_some(i))])));
+        }
         if !near.is_empty() {
-            groups.push(Group { title: "In der Nähe", rows: near });
-        }
-        let forget: Vec<Row> = devs
-            .iter()
-            .filter(|d| d.paired)
-            .map(|d| {
-                let i = self.add_action(Action::BtRemove(d.mac.clone()));
-                row(d.name.clone(), Act("Entfernen".into(), i))
-            })
-            .collect();
-        if !forget.is_empty() {
-            groups.push(Group { title: "Gekoppelte Geräte entfernen", rows: forget });
+            groups.push(Group { title: "Neue Geräte in der Nähe", rows: near });
         }
         groups
     }
@@ -3557,5 +3692,25 @@ impl App {
         }
         groups.push(Group { title, rows });
         groups
+    }
+}
+
+#[cfg(test)]
+mod bt_tests {
+    use super::*;
+
+    #[test]
+    fn geraete_lesen() {
+        let mut bt = Bt::default();
+        parse_bt("strom=1\ngeraet=AA:BB:CC:DD:EE:FF\t1\t1\t1\t1\tinput-gaming\tDualSense Wireless Controller\ngeraet=AA:BB:CC:DD:EE:00\t1\t1\t0\t0\tinput-gaming\tPad\n", &mut bt);
+        assert_eq!(bt.devices.len(), 2);
+        assert_eq!(bt.devices[0].state(), "Verbunden · Eingaben kommen an");
+        assert!(bt.devices[1].state().contains("neu koppeln"));
+    }
+
+    #[test]
+    fn controller_finden() {
+        let t = "I: Bus=0005\nN: Name=\"DualSense Wireless Controller\"\nU: Uniq=aa:bb\nH: Handlers=event20 js0 \n\nI: Bus=0005\nN: Name=\"DualSense Wireless Controller Motion Sensors\"\nH: Handlers=event21 js1 \n\nN: Name=\"AT Keyboard\"\nH: Handlers=sysrq kbd event0 \n\n";
+        assert_eq!(parse_pads(t), vec![("DualSense Wireless Controller".to_string(), "event20".to_string())]);
     }
 }

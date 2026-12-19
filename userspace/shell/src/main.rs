@@ -222,6 +222,10 @@ fn run() -> Result<(), String> {
     if std::path::Path::new("/data/arch/usr/bin/Xwayland").exists() {
         server.start_x(vec!["/bin/lucent-box".into(), "run".into(), "Xwayland".into()]);
     }
+    // Gekoppelte Bluetooth-Geräte (Controller, Kopfhörer) sollen sich von selbst verbinden
+    if std::path::Path::new("/data/arch/usr/bin/bluetoothctl").exists() {
+        apps::launch("/bin/lucent-box bt bereit");
+    }
     server.set_repeat(desk.settings.num("input.repeat_rate", 30.0) as i32, desk.settings.num("input.repeat_delay", 300.0) as i32);
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;

@@ -8,7 +8,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcA(h, m, w, l);
 }
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE p, LPSTR cmd, int show) {
-    FILE *f = fopen("Z:\\tmp\\lucent-d3d11.txt", "w");
+    char path[MAX_PATH]; // Ergebnis neben die Programmdatei schreiben
+    GetModuleFileNameA(NULL, path, sizeof path - 16);
+    strcpy(strrchr(path, '\\') + 1, "ergebnis.txt");
+    FILE *f = fopen(path, "w");
     WNDCLASSA wc = { .lpfnWndProc = proc, .hInstance = inst, .lpszClassName = "lucent" };
     RegisterClassA(&wc);
     int full = strstr(cmd, "voll") != NULL;

@@ -100,6 +100,12 @@ fn bus_props(dev: &Path) -> Props {
             add(&mut v, "ID_VENDOR", vendor);
             add(&mut v, "ID_MODEL", model);
         }
+        // Bluetooth-Eingabegeräte: HID-Gerät „0005:054C:0CE6.0001“ (Bus 5)
+        if v.is_empty() && name.starts_with("0005:") && name.len() >= 19 {
+            v.push(("ID_BUS".into(), "bluetooth".into()));
+            add(&mut v, "ID_VENDOR_ID", name[5..9].to_lowercase());
+            add(&mut v, "ID_MODEL_ID", name[10..14].to_lowercase());
+        }
         if pci {
             if v.is_empty() {
                 let id = |f: &str| clean(read(&d.join(f)).trim_start_matches("0x"));
@@ -176,6 +182,11 @@ pub fn scan() -> (usize, usize) {
 /// Kernel-Ereignis eintragen und an die Programme weitermelden
 pub fn handle(e: &Event) {
     let (sub, action, path) = (e.get("SUBSYSTEM"), e.get("ACTION"), e.get("DEVPATH"));
+    // hidraw: nur weitermelden (Steam und Wine warten darauf), keine Angaben nötig
+    if sub == "hidraw" {
+        send(&e.props);
+        return;
+    }
     if !matches!(sub, "sound" | "input") || path.contains("..") {
         return;
     }

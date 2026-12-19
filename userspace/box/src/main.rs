@@ -644,6 +644,39 @@ mod ton_tests {
     }
 }
 
+/// Protokoll einer App (~/.cache/lucent/apps/ID.log), bei jedem Start neu. Wird als Benutzer
+/// angelegt: root darf im Benutzerordner keinen untergeschobenen Verweisen folgen.
+fn app_log(u: &User, id: &str) -> Option<(std::process::Stdio, std::process::Stdio)> {
+    let dir = format!("{}/.cache/lucent/apps", u.home);
+    let mut c = Command::new("sh");
+    c.args(["-c", "mkdir -p \"$1\" && cat > \"$1/$2.log\"", "sh", &dir, id]).stdin(std::process::Stdio::piped());
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    as_user(&mut c, u);
+    let pipe = c.spawn().ok()?.stdin.take()?;
+    let second = std::os::fd::AsFd::as_fd(&pipe).try_clone_to_owned().ok()?;
+    Some((pipe.into(), second.into()))
+}
+
+/// Zeilen mit Anmeldedaten gehören in keinen Bericht
+fn harmless(l: &str) -> bool {
+    let l = l.to_lowercase();
+    !["auth", "token", "password", "passwort", "secret", "epicuserid", "epicusername", "cookie", "@"].iter().any(|x| l.contains(x))
+}
+
+/// Alles, was man wissen muss, wenn ein Spiel nicht startet (läuft als Benutzer im Container)
+const REPORT: &str = r#"
+t() { printf '\n== %s\n' "$1"; }
+t System; . /etc/os-release; uname -r
+t Grafik; ls /dev/dri /dev/dri/by-path 2>&1; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done 2>/dev/null
+t Anzeige; echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix 2>&1
+t Eingabe; grep -E '^(N|U|H):' /proc/bus/input/devices; ls -l /dev/input /dev/hidraw* /dev/uhid /dev/ntsync 2>&1
+t Flatpak; flatpak --user list --columns=ref,version 2>&1
+t "Laufende Prozesse"; ps -eo pid,etimes,stat,wchan:20,comm | grep -iE 'heroic|umu|python|wine|proton|pv-|pressure|bwrap|portal|flatpak|xwayland|rocket|reaper|steam|dbus|fuse' | head -50
+for f in "$HOME"/.cache/lucent/apps/*.log; do [ -f "$f" ] && { t "$(basename "$f")"; tail -n 60 "$f"; }; done
+L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"
+ls -t "$L"/*/launch.log 2>/dev/null | head -2 | while read -r f; do t "Heroic $(basename "$(dirname "$f")")"; tail -n 120 "$f"; done
+"#;
+
 fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     let ids: Vec<String> = rest.iter().skip(1).cloned().collect();
@@ -709,7 +742,14 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             if is_electron(&Path::new(&u.home).join(".local/share/flatpak/app").join(id).join("current/active/files"), 5) {
                 args.push("--disable-gpu");
             }
-            let e = flat(&args).exec();
+            let mut c = flat(&args);
+            // Ausgaben mitschreiben: daran sieht `lucent-box bericht`, warum etwas nicht startet
+            if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                if let Some((o, e)) = app_log(u, id) {
+                    c.stdout(o).stderr(e);
+                }
+            }
+            let e = c.exec();
             die(&format!("flatpak: {e}"));
         }
         _ => {
@@ -1101,73 +1141,230 @@ fn valid_mac(m: &str) -> bool {
     m.len() == 17 && m.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
 }
 
-/// Zustand für die Einstellungen ausgeben
+/// Merker: Bluetooth wurde in den Einstellungen ausgeschaltet (gilt auch nach dem Neustart)
+const BT_OFF: &str = "/var/lib/bluetooth/lucent-aus";
+
+/// Ja/Nein-Angabe und Geräteart aus `bluetoothctl info`
+fn bt_info(mac: &str) -> (bool, bool, String) {
+    parse_bt_info(&bt_ctl(&["info", mac]).1)
+}
+
+fn parse_bt_info(t: &str) -> (bool, bool, String) {
+    let get = |k: &str| t.lines().find_map(|l| l.trim().strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
+    (get("Paired:") == "yes", get("Bonded:") == "yes", get("Icon:"))
+}
+
+/// Adressen der Bluetooth-Geräte, von denen der Kernel Eingaben bekommt (Kleinbuchstaben)
+fn bt_inputs(devices: &str) -> Vec<String> {
+    devices.lines().filter_map(|l| l.strip_prefix("U: Uniq=")).map(|u| u.trim().to_lowercase()).filter(|u| u.len() == 17).collect()
+}
+
+/// Zustand für die Einstellungen ausgeben:
+/// geraet=MAC, gekoppelt, verbunden, Schlüssel gespeichert, liefert Eingaben, Art, Name
 fn bt_status() {
     let (_, show) = bt_ctl(&["show"]);
     println!("strom={}", if show.lines().any(|l| l.trim() == "Powered: yes") { 1 } else { 0 });
-    let paired = bt_macs("Paired");
     let connected = bt_macs("Connected");
+    let inputs = bt_inputs(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
     for (mac, name) in bt_macs("") {
-        let p = paired.iter().any(|d| d.0 == mac);
         let c = connected.iter().any(|d| d.0 == mac);
+        let (p, b, icon) = bt_info(&mac);
         // Namenlose Geräte (nur Adresse) sind beim Suchen nur Rauschen
         if !p && (name.is_empty() || name.replace('-', ":") == mac) {
             continue;
         }
-        println!("geraet={mac}\t{}\t{}\t{name}", p as u8, c as u8);
+        let i = inputs.contains(&mac.to_lowercase());
+        println!("geraet={mac}\t{}\t{}\t{}\t{}\t{icon}\t{name}", p as u8, c as u8, b as u8, i as u8);
     }
 }
 
+#[cfg(test)]
+mod bt_tests {
+    #[test]
+    fn info_und_eingaben_lesen() {
+        let t = "Device AA:BB:CC:DD:EE:FF (public)\n\tName: DualSense\n\tIcon: input-gaming\n\tPaired: yes\n\tBonded: no\n";
+        assert_eq!(super::parse_bt_info(t), (true, false, "input-gaming".to_string()));
+        assert_eq!(super::bt_inputs("U: Uniq=\nU: Uniq=AA:bb:CC:DD:EE:FF\n"), vec!["aa:bb:cc:dd:ee:ff".to_string()]);
+    }
+
+    #[test]
+    fn gespeicherte_kopplung() {
+        let d = std::env::temp_dir().join(format!("lucent-bt-{}", std::process::id()));
+        let dev = d.join("11:22:33:44:55:66/AA:BB:CC:DD:EE:FF");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("info"), "[General]\nName=x\n").unwrap();
+        assert!(!super::bt_has_bonds(&d));
+        std::fs::write(dev.join("info"), "[General]\nName=x\n\n[LinkKey]\nKey=00\n").unwrap();
+        assert!(super::bt_has_bonds(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Sind Geräte dauerhaft gekoppelt (Schlüssel auf der Platte)?
+fn bt_has_bonds(dir: &Path) -> bool {
+    let sub = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    sub(dir).iter().flat_map(|a| sub(a)).any(|d| std::fs::read_to_string(d.join("info")).map(|t| t.contains("[LinkKey]") || t.contains("LongTermKey]")).unwrap_or(false))
+}
+
+/// Angemeldeter Koppel-Helfer („Agent“). BlueZ speichert Schlüssel nur dauerhaft, solange
+/// einer da ist – ohne gespeicherten Schlüssel gilt ein Controller als verbunden, seine
+/// Eingaben werden aber abgelehnt. Er muss also vor dem Koppeln stehen und bis danach bleiben.
+struct BtAgent(std::process::Child);
+
+impl BtAgent {
+    fn start() -> Option<BtAgent> {
+        use std::io::Write;
+        let mut c = Command::new("/usr/bin/bluetoothctl");
+        c.args(["--agent", "NoInputNoOutput"]).env_clear().env("PATH", "/usr/bin");
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let mut a = BtAgent(c.spawn().ok()?);
+        for i in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if bt_ctl(&["show"]).1.lines().any(|l| l.trim() == "Pairable: yes") {
+                return Some(a);
+            }
+            if i % 8 == 3 {
+                if let Some(w) = a.0.stdin.as_mut() {
+                    let _ = w.write_all(b"default-agent\npairable on\n");
+                    let _ = w.flush();
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Drop for BtAgent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Dauerhaft koppeln, merken und verbinden
+fn bt_pair(mac: &str) -> Result<(), String> {
+    let last = |out: &str| out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let _agent = BtAgent::start().ok_or("Koppeln geht nicht: Bluetooth-Dienst nimmt keine Kopplung an")?;
+    let (paired, bonded, _) = bt_info(mac);
+    if paired && !bonded {
+        // Nur halb gekoppelt (Schlüssel nicht gespeichert): ganz von vorn
+        bt_ctl(&["remove", mac]);
+    }
+    if !(paired && bonded) {
+        // BlueZ vergisst gefundene Geräte nach kurzer Zeit: nötigenfalls erneut suchen
+        let known = || bt_macs("").iter().any(|d| d.0.eq_ignore_ascii_case(mac));
+        if !known() {
+            let mut scan = Command::new("/usr/bin/bluetoothctl");
+            scan.args(["--timeout", "25", "scan", "on"]).env_clear().env("PATH", "/usr/bin");
+            scan.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            let mut scan = scan.spawn().map_err(|e| e.to_string())?;
+            for _ in 0..48 {
+                if known() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let _ = scan.kill();
+            let _ = scan.wait();
+            if !known() {
+                return Err("Gerät nicht gefunden – Kopplungsmodus einschalten (PS5-Controller: Create + PS halten, bis das Licht schnell blinkt)".into());
+            }
+        }
+        let (ok, out) = bt_ctl(&["--agent", "NoInputNoOutput", "--timeout", "30", "pair", mac]);
+        let (paired, bonded, _) = bt_info(mac);
+        if !paired {
+            return Err(format!("Koppeln fehlgeschlagen – ist das Gerät im Kopplungsmodus? ({})", if ok { "keine Antwort".into() } else { last(&out) }));
+        }
+        if !bonded {
+            bt_ctl(&["remove", mac]);
+            return Err("Kopplung wurde nicht dauerhaft gespeichert – bitte noch einmal koppeln".into());
+        }
+    }
+    // Vertrauen: danach darf sich das Gerät von selbst verbinden (Taste am Controller)
+    bt_ctl(&["trust", mac]);
+    bt_connect(mac)
+}
+
+fn bt_connect(mac: &str) -> Result<(), String> {
+    let up = || bt_macs("Connected").iter().any(|d| d.0.eq_ignore_ascii_case(mac));
+    if !up() {
+        let (ok, _) = bt_ctl(&["--timeout", "20", "connect", mac]);
+        if !ok && !up() {
+            return Err("Verbinden fehlgeschlagen – Gerät einschalten (Controller: PS- bzw. Home-Taste drücken) und erneut versuchen".into());
+        }
+    }
+    Ok(())
+}
+
 fn bt_command(rest: &[String]) {
+    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    // Beim Anmelden: nur wenn schon Geräte gekoppelt sind, dann verbinden sie sich von selbst
+    if sub == "bereit" {
+        if Path::new("/usr/bin/bluetoothctl").exists() && !Path::new(BT_OFF).exists() && bt_has_bonds(Path::new("/var/lib/bluetooth")) {
+            for _ in 0..40 {
+                if bt_adapter() {
+                    bt_unblock();
+                    let _ = bt_services();
+                    bt_ctl(&["power", "on"]);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+        return;
+    }
     if !bt_adapter() {
         println!("adapter=0");
         return;
     }
+    let fresh = !proc_running("bluetoothd");
     if let Err(e) = bt_services() {
         die(&e);
     }
-    let sub = rest.first().map(String::as_str).unwrap_or("status");
+    if fresh && Path::new(BT_OFF).exists() {
+        bt_ctl(&["power", "off"]);
+    }
     let mac = rest.get(1).map(String::as_str).unwrap_or("");
     if !matches!(sub, "status" | "an" | "aus" | "suchen") && !valid_mac(mac) {
         die("ungültige Geräteadresse");
     }
-    let fail = |what: &str, out: &str| -> ! {
-        let why = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
-        die(&format!("{what} fehlgeschlagen{}", if why.is_empty() { String::new() } else { format!(": {why}") }));
+    let power_on = || {
+        let _ = std::fs::remove_file(BT_OFF);
+        bt_unblock();
+        bt_ctl(&["power", "on"])
     };
     match sub {
         "status" => {}
         "an" | "aus" => {
-            if sub == "an" {
-                bt_unblock();
-            }
-            let (ok, out) = bt_ctl(&["power", if sub == "an" { "on" } else { "off" }]);
+            let (ok, out) = if sub == "an" {
+                power_on()
+            } else {
+                let _ = std::fs::write(BT_OFF, "");
+                bt_ctl(&["power", "off"])
+            };
             if !ok {
-                fail("Schalten", &out);
+                die(&format!("Schalten fehlgeschlagen: {}", out.lines().last().unwrap_or("").trim()));
             }
         }
         "suchen" => {
-            bt_unblock();
-            bt_ctl(&["power", "on"]);
+            power_on();
             bt_ctl(&["--timeout", "10", "scan", "on"]);
         }
-        "koppeln" => {
-            bt_ctl(&["power", "on"]);
-            let (ok, out) = bt_ctl(&["--agent", "NoInputNoOutput", "--timeout", "30", "pair", mac]);
-            if !ok && !out.contains("AlreadyExists") {
-                fail("Koppeln", &out);
+        "koppeln" | "verbinden" => {
+            power_on();
+            // Alte, nur halb gespeicherte Kopplungen beim Verbinden gleich reparieren
+            let (_, bonded, _) = bt_info(mac);
+            if let Err(e) = if sub == "koppeln" || !bonded { bt_pair(mac) } else { bt_connect(mac) } {
+                die(&e);
             }
-            bt_ctl(&["trust", mac]);
-            let (ok, out) = bt_ctl(&["--timeout", "20", "connect", mac]);
-            if !ok {
-                fail("Verbinden", &out);
-            }
-        }
-        "verbinden" => {
-            bt_ctl(&["power", "on"]);
-            let (ok, out) = bt_ctl(&["--timeout", "20", "connect", mac]);
-            if !ok {
-                fail("Verbinden", &out);
+            // Das Eingabegerät erscheint erst einen Moment nach der Verbindung
+            if bt_info(mac).2.starts_with("input-") {
+                for _ in 0..20 {
+                    if bt_inputs(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default()).contains(&mac.to_lowercase()) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
         }
         "trennen" => {
@@ -1237,6 +1434,7 @@ fn help() {
          \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\
          \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\
          \x20 lucent-box icloud           iCloud Drive einrichten (Anmeldung im Terminal)\n\
+         \x20 lucent-box bericht          Bericht für die Fehlersuche (Bericht.txt im eigenen Ordner)\n\
          \x20 lucent-box bt status        Bluetooth (an, aus, suchen, koppeln/verbinden/trennen/entfernen MAC)\n\n\
          Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
          \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
@@ -1299,6 +1497,29 @@ fn main() {
             enter(root, apps);
             sync_password(&u);
             icloud_setup(&u);
+        }
+        "bericht" => {
+            if !ready(root) {
+                die("noch nicht eingerichtet (lucent-box einrichten)");
+            }
+            enter(root, apps);
+            let mut c = Command::new("bash");
+            c.args(["-c", REPORT]).stdin(std::process::Stdio::null());
+            as_user(&mut c, &u);
+            let out = c.output().unwrap_or_else(|e| die(&format!("bash: {e}")));
+            let text: String = String::from_utf8_lossy(&out.stdout).lines().filter(|l| harmless(l)).map(|l| format!("{l}\n")).collect();
+            // Als Benutzer speichern (siehe app_log)
+            let mut w = Command::new("tee");
+            w.arg(format!("{}/Bericht.txt", u.home)).stdin(std::process::Stdio::piped());
+            as_user(&mut w, &u);
+            if let Ok(mut ch) = w.spawn() {
+                use std::io::Write;
+                if let Some(mut i) = ch.stdin.take() {
+                    let _ = i.write_all(text.as_bytes());
+                }
+                let _ = ch.wait();
+            }
+            say("Gespeichert als Bericht.txt im eigenen Ordner (Dateien)");
         }
         "bt" => {
             if !ready(root) {
