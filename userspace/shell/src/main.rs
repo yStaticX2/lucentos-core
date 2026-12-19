@@ -97,6 +97,18 @@ fn preview(args: &[String]) {
             d.add_window("Dateien", "files", 900, 560, true, 0);
             d.preview_shot();
         }
+        "kontrolle-text" => {
+            let id = d.add_window("Terminal", "terminal", 1100, 560, true, 0);
+            let mut img = Image::new(1100, 560);
+            if let Some(f) = lucent_ui::font::Fonts::load(fonts).mono {
+                for i in 0..24 {
+                    f.draw(&mut img.canvas(), 12.0, 24.0 + i as f32 * 22.0, &"LucentOS ❯ lucent-files --laufwerk sda sdb ".repeat(3), 15.0, lucent_ui::Color::WHITE);
+                }
+            }
+            d.set_content(id, img);
+            d.finish_animations();
+            d.preview_quick(desktop::QuickKind::Control);
+        }
         "kontrolle" => d.preview_quick(desktop::QuickKind::Control),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
         "bluetooth" => d.preview_quick(desktop::QuickKind::Bluetooth),

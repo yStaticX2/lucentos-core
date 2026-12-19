@@ -259,7 +259,7 @@ impl System {
                 Event::Shot(Ok((data, thumb))) => {
                     desk.actions.push(Action::Clip(data.clone(), true, true));
                     desk.clip_add(data, Some(thumb));
-                    desk.notify("files", "Bildschirmfoto gespeichert", "Unter Bilder → Bildschirmfotos und in der Zwischenablage", now);
+                    desk.notify("files", "Bildschirmfoto gespeichert", "In Bilder und in der Zwischenablage", now);
                 }
                 Event::Shot(Err(e)) => desk.notify("files", "Bildschirmfoto nicht gespeichert", &e, now),
                 Event::Clip(data, thumb) => {

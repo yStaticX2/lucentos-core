@@ -66,8 +66,12 @@ fn liquid(cv: &mut Canvas, full: Rect, radius: f32, smooth: bool, pal: &Palette,
     let blur = pal.blur * 0.55;
     let pad = (blur as i32).max(reach as i32 + 2).min(48);
     let src = Rect::new(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad).intersect(&cv.bounds());
-    let sharp = cv.snapshot(src);
-    let mut soft = downscale(cv, src);
+    // Leicht weich, sonst zerfällt Schrift hinter dem Rand in bunte Streifen
+    // (halbe Auflösung; die weiche Mitte entsteht daraus)
+    let mut sharp = downscale(cv, src, 2);
+    let half = Rect::new(0, 0, sharp.w, sharp.h);
+    let mut soft = downscale(&sharp.canvas(), half, DOWN / 2);
+    box_blur(&mut sharp, 1);
     let rad = ((blur / DOWN as f32) / 2.0).round() as i32;
     for _ in 0..3 {
         box_blur(&mut soft, rad);
@@ -131,11 +135,11 @@ fn liquid(cv: &mut Canvas, full: Rect, radius: f32, smooth: bool, pal: &Palette,
                 // Kreisförmig gerundete Kante: zur Mitte hin flach, außen steil
                 let bend = 1.0 - (1.0 - t * t).sqrt();
                 let m = bend * reach;
-                let at = |k: f32| pick(&sharp, x - nx * m * k - src.x as f32, y - ny * m * k - src.y as f32);
+                let at = |k: f32| pick(&sharp, (x - nx * m * k - src.x as f32) / 2.0, (y - ny * m * k - src.y as f32) / 2.0);
                 let mut edge = at(1.0);
                 if bend > 0.12 {
                     // Farben brechen verschieden stark
-                    edge = (edge & 0xff00_ff00) | (at(0.86) & 0x00ff_0000) | (at(1.14) & 0x0000_00ff);
+                    edge = (edge & 0xff00_ff00) | (at(0.95) & 0x00ff_0000) | (at(1.05) & 0x0000_00ff);
                 }
                 // Gleiche Farben wie in der Mitte, sonst sähe man dort eine Kante
                 let edge = calm_px(adjust_px(edge, sat, bright), pal.dark);
@@ -262,7 +266,7 @@ fn blur_shape(cv: &mut Canvas, r: Rect, radius: f32, smooth: bool, pal: &Palette
     // Etwas Rand mitnehmen, damit die Kanten nicht ausbleichen.
     let pad = (blur as i32).min(48);
     let src = Rect::new(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad).intersect(&cv.bounds());
-    let mut small = downscale(cv, src);
+    let mut small = downscale(cv, src, DOWN);
     let rad = ((blur / DOWN as f32) / 2.0).max(1.0) as i32;
     box_blur(&mut small, rad);
     box_blur(&mut small, rad);
@@ -357,20 +361,20 @@ pub fn copy_rounded(cv: &mut Canvas, r: Rect, radius: f32, src: &Image) {
     }
 }
 
-fn downscale(cv: &Canvas, r: Rect) -> Image {
-    let w = (r.w + DOWN - 1) / DOWN;
-    let h = (r.h + DOWN - 1) / DOWN;
+fn downscale(cv: &Canvas, r: Rect, down: i32) -> Image {
+    let w = (r.w + down - 1) / down;
+    let h = (r.h + down - 1) / down;
     let mut img = Image::new(w.max(1), h.max(1));
     for y in 0..h {
         for x in 0..w {
             let (mut a, mut rr, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-            for dy in 0..DOWN {
-                let sy = r.y + y * DOWN + dy;
+            for dy in 0..down {
+                let sy = r.y + y * down + dy;
                 if sy >= r.bottom() {
                     break;
                 }
-                for dx in 0..DOWN {
-                    let sx = r.x + x * DOWN + dx;
+                for dx in 0..down {
+                    let sx = r.x + x * down + dx;
                     if sx >= r.right() {
                         break;
                     }
