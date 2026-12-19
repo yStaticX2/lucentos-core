@@ -30,38 +30,34 @@ curl -s -T b.txt http://10.0.2.2:8099/b.txt
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
 cat > "$W/d" <<'D'
-# Startzeiten von Flatpak-Apps, erst ohne, dann mit den Diensten, die auf einem echten PC dazukommen
-H=com.heroicgameslauncher.hgl; K=org.gnome.Calculator; exec > d.log 2>&1
+# Dieselben Heroic-Einstellungen wie auf dem echten PC, dann einzeln abgeschaltet
+exec > d.log 2>&1
+H=com.heroicgameslauncher.hgl; HC="$HOME/.var/app/$H/config/heroic"; V="$HC/tools"; E="$V/ergebnis.txt"
 export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-weg() { pkill -f 'heroic|gnome-calculator'; pkill bwrap; sleep 2; }
-start() { # Name, App, Optionen: Zeit bis zum ersten Fenster
-  local n=$1 a=$2 s i; shift 2; s=$(date +%s%N)
-  flatpak --user run --no-documents-portal --no-a11y-bus --env=WAYLAND_DEBUG=1 $a "$@" > "z-$n.log" 2>&1 &
-  for i in $(seq 1500); do grep -aq 'get_toplevel' "z-$n.log" && break; sleep 0.1; done
-  echo "ZEIT $n: $(( ($(date +%s%N) - s) / 1000000 )) ms"; }
-E="--disable-gpu-compositing --use-gl=angle --use-angle=swiftshader"
-weg; flatpak --user install -y --noninteractive flathub $K > /dev/null 2>&1
-echo "Dienste: $(ls /usr/share/dbus-1/services /usr/share/dbus-1/system-services | tr '\n' ' ')"
-start 1-rechner $K; weg; start 1-rechner-warm $K; weg; start 1-heroic $H $E; weg
-sudo pacman -S --noconfirm --needed bluez bluez-utils pipewire-audio > /dev/null 2>&1
-sudo mkdir -p /run/dbus; sudo dbus-uuidgen --ensure=/etc/machine-id
-sudo setsid dbus-daemon --system --nofork --nopidfile > sysbus.log 2>&1 < /dev/null &
-sleep 2; sudo setsid /usr/lib/bluetooth/bluetoothd -n > /dev/null 2>&1 < /dev/null &
-sleep 2; sudo dbus-monitor --system > mon-sys.log 2>&1 & dbus-monitor --session > mon-ses.log 2>&1 &
-sleep 1; start 2-rechner $K; weg; start 2-heroic $H $E; sleep 5; weg
-sudo pacman -S --noconfirm --needed xdg-desktop-portal xdg-desktop-portal-gtk > /dev/null 2>&1
-pkill -f 'xdg-desktop-portal|flatpak-portal|xdg-permission|xdg-document'; sleep 2
-start 3-rechner $K; weg; start 3-heroic $H $E; sleep 5; weg
-echo "== Systembus"; tail -40 sysbus.log
-echo "== System-Aufrufe"; grep -a 'method call\|error' mon-sys.log | cut -c1-230 | tail -60
-echo "== Sitzungs-Aufrufe"; grep -a 'method call\|error' mon-ses.log | grep -av 'GetNameOwner\|AddMatch\|RemoveMatch' | cut -c1-230 | tail -120
-for f in z-*.log; do echo "== $f"; grep -av '\->\|wl_\|xdg_\|zxdg\|zwp\|wp_' $f | cut -c1-230 | head -25; done
-echo "== Prozesse"; ps -eo pid,etimes,stat,args | grep -v '\]$' | cut -c1-160
+L="$HOME/.var/app/$H/.local/state/Heroic/logs/games"
+mkdir -p "$V/proton/Proton-CachyOS-latest" "$HOME/Games/Heroic/Prefixes"
+curl -sfL "$(cat cachy.url)" | tar -xJ --strip-components=1 -C "$V/proton/Proton-CachyOS-latest"
+ls "$V/proton/Proton-CachyOS-latest"; GE="$(echo "$V"/proton/GE-*)"
+weg() { pkill -f 'heroic|umu|spiel.exe'; pkill wineserver; pkill bwrap; sleep 3; }
+lauf() { # Name, Proton, GameMode, FPS
+  weg; rm -f "$E"; rm -rf "$L"
+  echo '{"lucenttest":{"autoInstallDxvkNvapi":true,"enableEsync":true,"enableFsync":true,"enableWoW64":false,"showFps":'$4',"useGameMode":'$3',"battlEyeRuntime":true,"eacRuntime":true,"wineVersion":{"bin":"'$2'/proton","name":"P","type":"proton"},"winePrefix":"'$HOME'/Games/Heroic/Prefixes/Rocket League '$1'"},"version":"v0","explicit":true}' > "$HC/GamesConfig/lucenttest.json"
+  local s=$(date +%s); flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader 'heroic://launch?appName=lucenttest&runner=sideload' > "h-$1.log" 2>&1 &
+  for i in $(seq 240); do grep -qs bilder=30 "$E" && break; sleep 0.5; done
+  echo "ZEIT $1: $(( $(date +%s) - s )) s – $(tr '\r\n' '  ' < "$E" 2>/dev/null)"
+  sed -n '/Launching/,$p' "$L"/*/launch.log | cut -c1-400 | tail -45; }
+C="$V/proton/Proton-CachyOS-latest"
+lauf wie-pc "$C" true true
+lauf ohne-gamemode "$C" false true
+lauf ohne-alles "$C" false false
+lauf ge-gamemode "$GE" true true
+weg
 D
 cat > "$W/c" <<'C'
 curl -s -T Bericht.txt http://10.0.2.2:8099/bericht.txt
 C
 
+gh api repos/CachyOS/proton-cachyos/releases --jq '[.[]|select(.tag_name|test("nightly"))][0].assets[]|select(.name|test("x86_64.tar.xz$"))|.browser_download_url' | head -1 > "$W/cachy.url"; cat "$W/cachy.url"
 echo 'curl -s -T d.log http://10.0.2.2:8099/d.txt' > "$W/e"
 
 L=$(sudo losetup -fP --show "$IMG"); mkdir -p "$W/mnt"
@@ -69,7 +65,7 @@ sudo udevadm settle
 P=""; for q in "$L"p*; do [ "$(sudo blkid -p -s TYPE -o value "$q")" = ext4 ] && P="$q"; done
 [ -n "$P" ] || { echo "keine Datenpartition"; sudo sfdisk -l "$L"; exit 1; }
 sudo mount "$P" "$W/mnt" || exit 1
-sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/d" "$W/e" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
+sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/d" "$W/e" "$W/cachy.url" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
 sudo umount "$W/mnt"; sudo losetup -d "$L"
 
 cat > "$W/empfang.py" <<'PY'
