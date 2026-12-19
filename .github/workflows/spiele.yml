@@ -8,6 +8,8 @@ on:
     inputs:
       lauf:
         description: Lauf mit dem zu testenden Image (leer = veröffentlichtes Image)
+      messen:
+        description: 1 = Startzeiten von Flatpak-Apps messen
 
 permissions:
   contents: read
@@ -51,6 +53,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       LAUF: ${{ inputs.lauf }}
+      MESSEN: ${{ inputs.messen }}
     steps:
       - uses: actions/checkout@v4
       - name: Werkzeuge und Image

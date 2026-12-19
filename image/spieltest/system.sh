@@ -29,16 +29,47 @@ curl -s -T b.txt http://10.0.2.2:8099/b.txt
 { cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
+cat > "$W/d" <<'D'
+# Startzeiten von Flatpak-Apps, erst ohne, dann mit den Diensten, die auf einem echten PC dazukommen
+H=com.heroicgameslauncher.hgl; K=org.gnome.Calculator; exec > d.log 2>&1
+export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+weg() { pkill -f 'heroic|gnome-calculator'; pkill bwrap; sleep 2; }
+start() { # Name, App, Optionen: Zeit bis zum ersten Fenster
+  local n=$1 a=$2 s i; shift 2; s=$(date +%s%N)
+  flatpak --user run --no-documents-portal --no-a11y-bus --env=WAYLAND_DEBUG=1 $a "$@" > "z-$n.log" 2>&1 &
+  for i in $(seq 1500); do grep -aq 'get_toplevel' "z-$n.log" && break; sleep 0.1; done
+  echo "ZEIT $n: $(( ($(date +%s%N) - s) / 1000000 )) ms"; }
+E="--disable-gpu-compositing --use-gl=angle --use-angle=swiftshader"
+weg; flatpak --user install -y --noninteractive flathub $K > /dev/null 2>&1
+echo "Dienste: $(ls /usr/share/dbus-1/services /usr/share/dbus-1/system-services | tr '\n' ' ')"
+start 1-rechner $K; weg; start 1-rechner-warm $K; weg; start 1-heroic $H $E; weg
+sudo pacman -S --noconfirm --needed bluez bluez-utils pipewire-audio > /dev/null 2>&1
+sudo mkdir -p /run/dbus; sudo dbus-uuidgen --ensure=/etc/machine-id
+sudo setsid dbus-daemon --system --nofork --nopidfile > sysbus.log 2>&1 < /dev/null &
+sleep 2; sudo setsid /usr/lib/bluetooth/bluetoothd -n > /dev/null 2>&1 < /dev/null &
+sleep 2; sudo dbus-monitor --system > mon-sys.log 2>&1 & dbus-monitor --session > mon-ses.log 2>&1 &
+sleep 1; start 2-rechner $K; weg; start 2-heroic $H $E; sleep 5; weg
+sudo pacman -S --noconfirm --needed xdg-desktop-portal xdg-desktop-portal-gtk > /dev/null 2>&1
+pkill -f 'xdg-desktop-portal|flatpak-portal|xdg-permission|xdg-document'; sleep 2
+start 3-rechner $K; weg; start 3-heroic $H $E; sleep 5; weg
+echo "== Systembus"; tail -40 sysbus.log
+echo "== System-Aufrufe"; grep -a 'method call\|error' mon-sys.log | cut -c1-230 | tail -60
+echo "== Sitzungs-Aufrufe"; grep -a 'method call\|error' mon-ses.log | grep -av 'GetNameOwner\|AddMatch\|RemoveMatch' | cut -c1-230 | tail -120
+for f in z-*.log; do echo "== $f"; grep -av '\->\|wl_\|xdg_\|zxdg\|zwp\|wp_' $f | cut -c1-230 | head -25; done
+echo "== Prozesse"; ps -eo pid,etimes,stat,args | grep -v '\]$' | cut -c1-160
+D
 cat > "$W/c" <<'C'
 curl -s -T Bericht.txt http://10.0.2.2:8099/bericht.txt
 C
+
+echo 'curl -s -T d.log http://10.0.2.2:8099/d.txt' > "$W/e"
 
 L=$(sudo losetup -fP --show "$IMG"); mkdir -p "$W/mnt"
 sudo udevadm settle
 P=""; for q in "$L"p*; do [ "$(sudo blkid -p -s TYPE -o value "$q")" = ext4 ] && P="$q"; done
 [ -n "$P" ] || { echo "keine Datenpartition"; sudo sfdisk -l "$L"; exit 1; }
 sudo mount "$P" "$W/mnt" || exit 1
-sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
+sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/d" "$W/e" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
 sudo umount "$W/mnt"; sudo losetup -d "$L"
 
 cat > "$W/empfang.py" <<'PY'
@@ -85,5 +116,6 @@ sleep 15; shot heroic
 mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash b"
 datei b.txt 300; zeit "$(cat "$OUT/b.txt" 2>/dev/null)"; shot spiel
 datei c.txt 20; sleep 1; text "lucent-box bericht; lucent-box run bash c"; datei bericht.txt 40
+[ "${MESSEN:-}" = 1 ] && { mon "sendkey alt-f4"; sleep 1; mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash d; lucent-box run bash e"; datei d.txt 1000; cat "$OUT/d.txt"; }
 grep -q 'bilder=30 present=00000000' "$OUT/b.txt" && ende ende 0
 echo "FEHLER: Spiel startet im echten System nicht"; ende ende 1
