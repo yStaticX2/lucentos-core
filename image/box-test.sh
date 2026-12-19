@@ -133,6 +133,15 @@ cat "$OUT/settings.log"
 echo "== Bluetooth"
 lucent-box bt status | tee "$OUT/bt.log"
 grep -q "^adapter=0" "$OUT/bt.log" || fehler "bt status ohne Adapter"
+lucent-box bt bereit || fehler "bt bereit ohne gekoppelte Geräte"
+
+# ---- Bericht für die Fehlersuche: vollständig, ohne Anmeldedaten
+mkdir -p "$HOME/.cache/lucent/apps"
+printf 'Startzeile\nAUTH_PASSWORD=geheim123\n' > "$HOME/.cache/lucent/apps/test.log"
+lucent-box bericht > "$OUT/bericht.log" 2>&1 || fehler "bericht"
+grep -q "== Eingabe" "$HOME/Bericht.txt" && grep -q "Startzeile" "$HOME/Bericht.txt" || { fehler "Bericht unvollständig"; tail -20 "$OUT/bericht.log"; }
+grep -q geheim123 "$HOME/Bericht.txt" && fehler "Anmeldedaten im Bericht"
+rm -f "$HOME/Bericht.txt" "$HOME/.cache/lucent/apps/test.log"
 
 # ---- iCloud-Mechanik: rclone im Container hängt per FUSE ein, das System liest über
 # den Link ~/iCloud (/proc/<rclone>/root/…). Statt iCloud ein lokaler Ordner als „icloud“.

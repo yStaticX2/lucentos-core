@@ -68,10 +68,11 @@ J
 LOGS="$HOME/.var/app/$ID/.local/state/Heroic/logs"
 heroic() { # Name, Startart (box = wie das Startmenü), Optionen
   n=$1; art=$2; shift 2; rm -f "$E"; rm -rf "$LOGS/games"; S=$(date +%s%N)
-  if [ "$art" = box ]; then lucent-box flathub starten $ID > "$OUT/$n.log" 2>&1 &
+  if [ "$art" = box ]; then # schreibt wie auf dem PC nach ~/.cache/lucent/apps
+    rm -f "$HOME/.cache/lucent/apps/$ID.log"; mkdir -p "$HOME/.cache/lucent/apps"
+    ln -sf "$HOME/.cache/lucent/apps/$ID.log" "$OUT/$n.log"; lucent-box flathub starten $ID > /dev/null 2>&1 &
   else lucent-box run flatpak --user run --no-documents-portal --no-a11y-bus $ID "$@" > "$OUT/$n.log" 2>&1 & fi
   warten 60 'Frontend Ready' "$OUT/$n.log"; zeit "$n: Heroic bereit nach $(( ($(date +%s%N) - S) / 1000000 )) ms"
-  warten 120 'Finished downloading.*umu\|umu.*installed\|No active download' "$LOGS/heroic.log" &
   lucent-box run flatpak --user run --no-documents-portal --no-a11y-bus $ID "$@" 'heroic://launch?appName=lucenttest&runner=sideload' > "$OUT/$n-2.log" 2>&1 &
   warten 100 bilder=30 "$E"
   zeit "$n: $(gut && echo SPIEL LAEUFT || echo SPIEL STARTET NICHT) ($(tr '\r\n' '  ' < "$E" 2>/dev/null))"
@@ -80,11 +81,8 @@ heroic() { # Name, Startart (box = wie das Startmenü), Optionen
   grep -c 'GPU access not allowed' "$OUT/$n.log"
   stopp
 }
-heroic h-ohne flat
-heroic h-disable-gpu flat --disable-gpu
-heroic h-compositing flat --disable-gpu-compositing
-heroic h-swiftshader flat --use-gl=angle --use-angle=swiftshader
 heroic h-box box; gut || fehler "Heroic startet das Spiel nicht"
 cp "$V"/steam-*.log "$OUT/" 2>/dev/null
+lucent-box bericht > "$OUT/bericht.txt" 2>&1; head -30 "$OUT/bericht.txt"
 echo "---- Shell ----"; grep -v 'xwm: Ereignis\|commit' "$OUT/shell.log" | tail -40
 exit $FEHLER

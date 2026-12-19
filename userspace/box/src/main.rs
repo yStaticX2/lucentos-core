@@ -532,7 +532,6 @@ fn valid_app_id(id: &str) -> bool {
     id.split('.').count() >= 2 && id.len() < 256 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
 /// Liegt in diesem Programmordner eine Electron-App?
 fn is_electron(dir: &Path, depth: u32) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
@@ -677,6 +676,7 @@ L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"
 ls -t "$L"/*/launch.log 2>/dev/null | head -2 | while read -r f; do t "Heroic $(basename "$(dirname "$f")")"; tail -n 120 "$f"; done
 "#;
 
+/// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
 fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     let ids: Vec<String> = rest.iter().skip(1).cloned().collect();
@@ -738,9 +738,11 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             // Ohne Dokumenten-Portal: es hängt sich nur im Dateibaum der zuerst gestarteten App ein,
             // alle weiteren Starts scheitern daran. Bedienungshilfen-Bus gibt es hier nicht.
             let mut args = vec!["run", "--no-documents-portal", "--no-a11y-bus", id.as_str()];
-            // Electron probiert die Grafikkarte sonst mehrmals vergeblich, bevor ein Fenster kommt
+            // Electron zeichnet sein Fenster über gemeinsamen Speicher, ohne die Grafikkarte zu
+            // probieren. Nicht „--disable-gpu“: Heroic fragt vor jedem Spielstart die Grafikkarte
+            // ab (app.getGPUInfo); damit schlägt das fehl und der Start bleibt für immer hängen.
             if is_electron(&Path::new(&u.home).join(".local/share/flatpak/app").join(id).join("current/active/files"), 5) {
-                args.push("--disable-gpu");
+                args.extend(["--disable-gpu-compositing", "--use-gl=angle", "--use-angle=swiftshader"]);
             }
             let mut c = flat(&args);
             // Ausgaben mitschreiben: daran sieht `lucent-box bericht`, warum etwas nicht startet

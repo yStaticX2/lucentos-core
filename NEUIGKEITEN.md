@@ -4,6 +4,12 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Behoben: Spiele in Heroic blieben bei „wird gestartet“ stehen und öffneten sich nie
+- Bluetooth: Geräte werden jetzt dauerhaft gekoppelt. Controller wie der DualSense galten vorher als verbunden, ihre Eingaben wurden aber abgelehnt. Bitte einmal „Neu koppeln“
+- Gekoppelte Geräte bleiben gespeichert und verbinden sich nach dem Neustart von selbst (beim Controller die PS- oder Home-Taste drücken)
+- Bluetooth-Seite übersichtlicher: „Gekoppelte Geräte“ mit Verbinden, Trennen und Vergessen, darunter „Neue Geräte in der Nähe“ mit Koppeln
+- Neu: Controller testen (Einstellungen → Bluetooth) zeigt sofort, ob Tasten ankommen, auch per USB-Kabel
+- Neu: „lucent-box bericht“ im Terminal sammelt alles für die Fehlersuche, wenn ein Spiel nicht startet
 - Echtes Vollbild für Spiele und Videos: ohne Leiste und Titelzeile, auch mit Super+F (am Mac ⌃⌘F) ein- und ausschaltbar
 - Spiele im Vollbild gehen auf kürzerem Weg auf den Bildschirm (weniger Rechenzeit pro Bild)
 - Ton: Geräte werden jetzt gefunden und lassen sich auswählen
