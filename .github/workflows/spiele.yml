@@ -5,9 +5,13 @@ on:
   push:
     branches: [spieltest]
   workflow_dispatch:
+    inputs:
+      lauf:
+        description: Lauf mit dem zu testenden Image (leer = veröffentlichtes Image)
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   spiele:
@@ -37,3 +41,29 @@ jobs:
           name: spiele
           retention-days: 3
           path: out/spiele
+
+  # Derselbe Weg im echten System: unser Kernel, unser init, unser Desktop (in QEMU)
+  system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAUF: ${{ inputs.lauf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge und Image
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 ovmf socat netpbm gcc-mingw-w64-x86-64 > /dev/null
+          [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm
+          mkdir -p work
+          if [ -n "$LAUF" ]; then gh run download "$LAUF" -n lucentos-core-image -D work; mv "$(find work -name lucentos-core.img | head -1)" work/test.img
+          else gh release download test -p lucentos-core.img.xz -D work; xz -dc work/lucentos-core.img.xz > work/test.img; fi
+      - name: Spiel im echten System starten
+        run: bash image/spieltest/system.sh work/test.img
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spiele-system
+          retention-days: 3
+          path: out/system
