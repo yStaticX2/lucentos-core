@@ -30,28 +30,44 @@ curl -s -T b.txt http://10.0.2.2:8099/b.txt
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
 cat > "$W/d" <<'D'
-# Dieselben Heroic-Einstellungen wie auf dem echten PC, dann einzeln abgeschaltet
+# Verhalten hinter einem Heimrouter, der Anfragen nach Namen ohne Punkt (Rechnername) nie beantwortet
 exec > d.log 2>&1
-H=com.heroicgameslauncher.hgl; HC="$HOME/.var/app/$H/config/heroic"; V="$HC/tools"; E="$V/ergebnis.txt"
+H=com.heroicgameslauncher.hgl; HC="$HOME/.var/app/$H/config/heroic"; E="$HC/tools/ergebnis.txt"
 export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-L="$HOME/.var/app/$H/.local/state/Heroic/logs/games"
-mkdir -p "$V/proton/Proton-CachyOS-latest" "$HOME/Games/Heroic/Prefixes"
-curl -sfL "$(cat cachy.url)" | tar -xJ --strip-components=1 -C "$V/proton/Proton-CachyOS-latest"
-ls "$V/proton/Proton-CachyOS-latest"; GE="$(echo "$V"/proton/GE-*)"
+cat > dns.py <<'PY'
+import socket,sys,threading,time
+up=sys.argv[1]; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",53)); log=open("dns.log","a",buffering=1)
+def fwd(q,a):
+    u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.settimeout(5); u.sendto(q,(up,53))
+    try: s.sendto(u.recv(4096),a)
+    except OSError: pass
+while True:
+    q,a=s.recvfrom(4096); n=[]; i=12
+    while q[i]: n.append(q[i+1:i+1+q[i]].decode("latin1")); i+=q[i]+1
+    drop=len(n)<2
+    log.write("%s %s%s\n"%(time.strftime("%T"),".".join(n)," VERWORFEN" if drop else ""))
+    if not drop: threading.Thread(target=fwd,args=(q,a),daemon=True).start()
+PY
+echo "resolv: $(cat /etc/resolv.conf)"; echo "hosts: $(cat /etc/hosts)"; grep ^hosts /etc/nsswitch.conf; hostname
+N=$(awk '/nameserver/{print $2; exit}' /etc/resolv.conf)
 weg() { pkill -f 'heroic|umu|spiel.exe'; pkill wineserver; pkill bwrap; sleep 3; }
-lauf() { # Name, Proton, GameMode, FPS
-  weg; rm -f "$E"; rm -rf "$L"
-  echo '{"lucenttest":{"autoInstallDxvkNvapi":true,"enableEsync":true,"enableFsync":true,"enableWoW64":false,"showFps":'$4',"useGameMode":'$3',"battlEyeRuntime":true,"eacRuntime":true,"wineVersion":{"bin":"'$2'/proton","name":"P","type":"proton"},"winePrefix":"'$HOME'/Games/Heroic/Prefixes/Rocket League '$1'"},"version":"v0","explicit":true}' > "$HC/GamesConfig/lucenttest.json"
-  local s=$(date +%s); flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader 'heroic://launch?appName=lucenttest&runner=sideload' > "h-$1.log" 2>&1 &
-  for i in $(seq 240); do grep -qs bilder=30 "$E" && break; sleep 0.5; done
-  echo "ZEIT $1: $(( $(date +%s) - s )) s – $(tr '\r\n' '  ' < "$E" 2>/dev/null)"
-  sed -n '/Launching/,$p' "$L"/*/launch.log | cut -c1-400 | tail -45; }
-C="$V/proton/Proton-CachyOS-latest"
-lauf wie-pc "$C" true true
-lauf ohne-gamemode "$C" false true
-lauf ohne-alles "$C" false false
-lauf ge-gamemode "$GE" true true
-weg
+lauf() { # Name
+  weg; rm -f "$E"; echo "== $1" >> dns.log
+  local s=$(date +%s%N) i
+  WAYLAND_DEBUG=1 flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader > "f-$1.log" 2>&1 &
+  for i in $(seq 2000); do grep -aq get_toplevel "f-$1.log" && break; sleep 0.1; done
+  echo "ZEIT $1 Fenster: $(( ($(date +%s%N) - s) / 1000000 )) ms"; weg; s=$(date +%s%N)
+  flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader 'heroic://launch?appName=lucenttest&runner=sideload' > "h-$1.log" 2>&1 &
+  for i in $(seq 1500); do grep -qs bilder=30 "$E" && break; sleep 0.2; done
+  echo "ZEIT $1 Spiel: $(( ($(date +%s%N) - s) / 1000000 )) ms – $(tr '\r\n' '  ' < "$E" 2>/dev/null)"; }
+lauf normal
+command -v python3 || sudo pacman -S --noconfirm --needed python > /dev/null 2>&1
+sudo setsid python3 dns.py "$N" > dns.err 2>&1 < /dev/null &
+sleep 1; echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf > /dev/null
+lauf router
+echo "127.0.0.1 localhost lucentos" | sudo tee -a /etc/hosts > /dev/null
+lauf router-mit-hosts
+weg; echo "== Anfragen"; cat dns.err; sort dns.log | cut -d' ' -f2- | uniq -c | sort -rn | head -5; cat dns.log | head -150
 D
 cat > "$W/c" <<'C'
 curl -s -T Bericht.txt http://10.0.2.2:8099/bericht.txt
