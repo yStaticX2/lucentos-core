@@ -100,7 +100,7 @@ shot usb-sticks
 mon "device_del uexfat"
 sleep 3
 shot usb-abgezogen
-mon "sendkey alt-f4"
+mon "sendkey meta_l-q"
 sleep 2
 
 # Terminal links andocken, Arbeitsfläche 2 und zurück

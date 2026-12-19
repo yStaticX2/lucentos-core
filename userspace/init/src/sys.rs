@@ -83,7 +83,7 @@ pub fn drain_uevents(fd: i32) -> Vec<crate::udev::Event> {
             break;
         }
         if let Some(e) = crate::udev::Event::parse(&buf[..n]) {
-            if matches!(e.get("SUBSYSTEM"), "drm" | "input" | "sound" | "backlight" | "hidraw") {
+            if matches!(e.get("SUBSYSTEM"), "drm" | "input" | "sound" | "backlight" | "hidraw" | "block") {
                 out.push(e);
             }
         }
