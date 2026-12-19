@@ -19,7 +19,10 @@ NET="$ROOT/userspace/target/x86_64-unknown-linux-musl/release/lucent-net"
 
 modprobe -r mac80211_hwsim 2>/dev/null
 modprobe mac80211_hwsim radios=5 || { echo "kein mac80211_hwsim"; exit 1; }
-sleep 1
+# Land setzen, bevor jemand funkt: ohne Land erlaubt Linux auf 5 GHz keinen Zugangspunkt
+iw reg reload; iw reg set DE
+for i in $(seq 1 50); do iw reg get | grep -q 'country DE' && break; sleep 0.2; done
+iw reg get | head -12
 iw dev | grep Interface
 ip netns add sta
 PHY=$(cat /sys/class/net/wlan2/phy80211/name)
@@ -145,12 +148,10 @@ sleep 1
 grep -q "$(printf LucentTest | xxd -p)" $T/wifi.conf && fehler "Vergessen geht nicht"
 
 echo "== Zwei Bänder: 5 GHz geht vor, 2,4 GHz springt ein"
-iw reg set DE; sleep 1
 cat > $T/ap-5ghz.conf <<EOF
 interface=wlan4
 driver=nl80211
 ssid=LucentTest
-country_code=DE
 hw_mode=a
 channel=36
 ieee80211n=1
@@ -162,7 +163,7 @@ EOF
 ip addr add 192.168.79.1/24 dev wlan4
 hostapd -B -P $T/hostapd5.pid -f $OUT/hostapd-5ghz.log $T/ap-5ghz.conf || fehler "5-GHz-Zugangspunkt startet nicht"
 dnsmasq --interface=wlan4 --bind-interfaces --port=0 --dhcp-range=192.168.79.50,192.168.79.99,1h --pid-file=$T/dnsmasq5.pid
-warte 'iw dev wlan4 info | grep -q "channel 36"' 70 || fehler "5 GHz funkt nicht"
+warte 'iw dev wlan4 info | grep -q "channel 36"' 70 || { fehler "5 GHz funkt nicht"; cat $OUT/hostapd-5ghz.log; iw reg get; iw phy "$(cat /sys/class/net/wlan4/phy80211/name)" info | grep "MHz \["; }
 in_ns "$NET" wlan verbinden LucentTest lucent-geheim-123
 warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 40 && echo "5 GHz gewählt: ok" || fehler "5 GHz nicht bevorzugt"
 warte 'grep -q "^ip=192.168.79." $T/run/net' 20 || fehler "keine Adresse über 5 GHz"
