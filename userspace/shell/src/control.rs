@@ -1,0 +1,573 @@
+//! Kontrollzentrum: WLAN, Bluetooth, Wiedergabe, Helligkeit und Lautstärke auf einzelnen
+//! Glasscheiben, die über dem Bild schweben.
+
+use super::*;
+
+/// Was gerade abgespielt wird
+#[derive(Clone, Default)]
+pub struct Media {
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub next: bool,
+    pub prev: bool,
+    /// Länge und Stelle in Millisekunden (Länge 0 = unbekannt), gemessen zur Zeit `at`
+    pub len: u64,
+    pub pos: u64,
+    pub at: u64,
+    pub art: Option<std::sync::Arc<Image>>,
+}
+
+impl PartialEq for Media {
+    fn eq(&self, o: &Media) -> bool {
+        (&self.app, &self.title, &self.artist, self.playing, self.next, self.prev, self.len, self.pos) == (&o.app, &o.title, &o.artist, o.playing, o.next, o.prev, o.len, o.pos)
+    }
+}
+
+pub(super) struct BtDevice {
+    pub mac: String,
+    pub name: String,
+    pub connected: bool,
+}
+
+/// Stand der Geräte, wie ihn das System zuletzt gemeldet hat
+#[derive(Default)]
+pub(super) struct Control {
+    /// Bluetooth-Chip vorhanden und eingerichtet
+    pub bt_adapter: bool,
+    pub bt_ready: bool,
+    pub bt_on: bool,
+    pub bt_devices: Vec<BtDevice>,
+    pub bt_busy: Option<String>,
+    pub bt_error: Option<String>,
+    pub bright: Option<u8>,
+    bright_drag: bool,
+    pub media: Option<Media>,
+    /// Ausgabegeräte: ID, gewählt, Name
+    pub outputs: Vec<(u32, bool, String)>,
+    /// Letztes Nachzeichnen des Fortschritts
+    tick: u64,
+}
+
+/// Bedienbare Stellen
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cc {
+    WifiSwitch,
+    WifiList,
+    BtSwitch,
+    BtList,
+    Prev,
+    Play,
+    Next,
+    Bright,
+    Mute,
+    Volume,
+    Outputs,
+    Dnd,
+    Dark,
+}
+
+struct Geo {
+    wifi: Rect,
+    bt: Rect,
+    media: Rect,
+    bright: Rect,
+    volume: Rect,
+    dnd: Rect,
+    dark: Rect,
+}
+
+impl Desktop {
+    pub(super) fn control_size(&self) -> (i32, i32) {
+        // zwei Kacheln, zwei Regler, zwei Schalter und fünf Lücken
+        (self.px(352.0), self.px(58.0) * 3 + self.px(68.0) * 2 + self.px(10.0) * 4)
+    }
+
+    fn control_geo(&self, r: Rect) -> Geo {
+        let (g, h, sh) = (self.px(10.0), self.px(58.0), self.px(68.0));
+        let half = (r.w - g) / 2;
+        let x2 = r.x + half + g;
+        let y3 = r.y + 2 * (h + g);
+        let y5 = y3 + 2 * (sh + g);
+        Geo {
+            wifi: Rect::new(r.x, r.y, half, h),
+            bt: Rect::new(r.x, r.y + h + g, half, h),
+            media: Rect::new(x2, r.y, r.right() - x2, 2 * h + g),
+            bright: Rect::new(r.x, y3, r.w, sh),
+            volume: Rect::new(r.x, y3 + sh + g, r.w, sh),
+            dnd: Rect::new(r.x, y5, half, h),
+            dark: Rect::new(x2, y5, r.right() - x2, h),
+        }
+    }
+
+    /// Runder Schalter links in einer Kachel
+    fn tile_knob(&self, t: Rect) -> Rect {
+        let d = self.px(36.0);
+        Rect::new(t.x + self.px(11.0), t.y + (t.h - d) / 2, d, d)
+    }
+
+    /// Schiene eines Reglers
+    fn tile_track(&self, t: Rect) -> Rect {
+        Rect::new(t.x + self.px(14.0), t.bottom() - self.px(36.0), t.w - self.px(28.0), self.px(24.0))
+    }
+
+    fn media_buttons(&self, t: Rect) -> [Rect; 3] {
+        let d = self.px(32.0);
+        let y = t.bottom() - self.px(13.0) - d;
+        let c = t.x + t.w / 2 - d / 2;
+        let step = self.px(42.0);
+        [Rect::new(c - step, y, d, d), Rect::new(c, y, d, d), Rect::new(c + step, y, d, d)]
+    }
+
+    /// Alle bedienbaren Stellen; die vordere gewinnt
+    fn control_spots(&self) -> Vec<(Rect, Cc)> {
+        let g = self.control_geo(self.quick_rect());
+        let mut v = Vec::new();
+        if std::path::Path::new(&run_file("wifi")).exists() {
+            v.push((self.tile_knob(g.wifi), Cc::WifiSwitch));
+        }
+        v.push((g.wifi, Cc::WifiList));
+        if self.control.bt_adapter && self.control.bt_ready {
+            v.push((self.tile_knob(g.bt), Cc::BtSwitch));
+        }
+        v.push((g.bt, Cc::BtList));
+        if let Some(m) = &self.control.media {
+            let b = self.media_buttons(g.media);
+            if m.prev {
+                v.push((b[0], Cc::Prev));
+            }
+            v.push((b[1], Cc::Play));
+            if m.next {
+                v.push((b[2], Cc::Next));
+            }
+        }
+        if self.control.bright.is_some() {
+            v.push((self.tile_track(g.bright), Cc::Bright));
+        }
+        if self.vol_card.is_some() {
+            let t = self.tile_track(g.volume);
+            v.push((Rect::new(t.x, t.y, t.h + self.px(4.0), t.h), Cc::Mute));
+            v.push((t, Cc::Volume));
+            v.push((Rect::new(g.volume.x + g.volume.w / 3, g.volume.y, g.volume.w * 2 / 3, self.px(30.0)), Cc::Outputs));
+        }
+        v.push((g.dnd, Cc::Dnd));
+        v.push((g.dark, Cc::Dark));
+        v
+    }
+
+    pub(super) fn control_hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.control_spots().iter().position(|(r, _)| r.contains(x as i32, y as i32))
+    }
+
+    pub(super) fn control_click(&mut self, x: f32, y: f32, now: u64) {
+        let Some((_, what)) = self.control_hit(x, y).map(|i| self.control_spots().swap_remove(i)) else { return };
+        match what {
+            Cc::WifiSwitch if self.net.up && !self.net.wired => self.actions.push(Action::NetCommand("disconnect".into())),
+            Cc::WifiSwitch | Cc::WifiList => self.open_quick(QuickKind::Wifi, now),
+            Cc::BtSwitch => self.bt_switch(),
+            Cc::BtList => self.open_quick(QuickKind::Bluetooth, now),
+            Cc::Prev => self.actions.push(Action::Media("Previous")),
+            Cc::Next => self.actions.push(Action::Media("Next")),
+            Cc::Play => {
+                self.actions.push(Action::Media("PlayPause"));
+                // Sofort umschalten, die Bestätigung des Players folgt
+                if let Some(m) = &mut self.control.media {
+                    m.pos = m.position(now);
+                    m.at = now;
+                    m.playing = !m.playing;
+                }
+            }
+            Cc::Bright => {
+                self.control.bright_drag = true;
+                self.slide_to(x);
+            }
+            Cc::Volume => {
+                self.vol_drag = true;
+                self.slide_to(x);
+            }
+            Cc::Mute => self.toggle_mute(),
+            Cc::Outputs => self.open_quick(QuickKind::Sound, now),
+            Cc::Dnd => self.flip_setting("notifications.dnd", "true", "false"),
+            Cc::Dark => self.flip_setting("appearance.scheme", "light", "dark"),
+        }
+        self.overlay_damage();
+    }
+
+    fn flip_setting(&mut self, key: &str, a: &str, b: &str) {
+        let v = if self.settings.get(key) == a { b } else { a };
+        self.settings.set(key, v);
+        let _ = self.settings.save();
+        self.pal = Palette::from_settings(&self.settings);
+        self.damage_all();
+    }
+
+    pub(super) fn bt_switch(&mut self) {
+        let on = !self.control.bt_on;
+        self.control.bt_busy = Some(if on { "Einschalten …" } else { "Ausschalten …" }.into());
+        self.control.bt_error = None;
+        self.actions.push(Action::Bt(if on { "an" } else { "aus" }.into()));
+        self.overlay_damage();
+    }
+
+    /// Wird gerade an einem Regler gezogen?
+    pub(super) fn sliding(&self) -> bool {
+        self.vol_drag || self.control.bright_drag
+    }
+
+    pub(super) fn slide_end(&mut self) {
+        self.vol_drag = false;
+        if std::mem::take(&mut self.control.bright_drag) {
+            if let Some(v) = self.control.bright {
+                self.actions.push(Action::Brightness(v, true));
+            }
+        }
+    }
+
+    /// Regler an Zeigerposition setzen
+    pub(super) fn slide_to(&mut self, x: f32) {
+        if self.quick_kind() != Some(QuickKind::Control) {
+            return;
+        }
+        let g = self.control_geo(self.quick_rect());
+        let t = self.tile_track(if self.vol_drag { g.volume } else { g.bright });
+        // Die Füllung beginnt als runder Punkt (so breit wie hoch)
+        let pct = ((x - t.x as f32 - t.h as f32 / 2.0) / (t.w - t.h) as f32 * 100.0).round().clamp(0.0, 100.0) as i32;
+        if self.vol_drag {
+            self.set_volume(pct);
+        } else {
+            self.set_brightness(pct, false);
+        }
+    }
+
+    pub(super) fn set_brightness(&mut self, pct: i32, done: bool) {
+        if self.control.bright.is_none() {
+            return;
+        }
+        // Ganz dunkel fände man den Regler nicht wieder
+        let v = pct.clamp(10, 100) as u8;
+        if self.control.bright != Some(v) || done {
+            self.control.bright = Some(v);
+            self.actions.push(Action::Brightness(v, done));
+            self.overlay_damage();
+        }
+    }
+
+    /// Mausrad über einem Regler. true = verbraucht
+    pub(super) fn control_wheel(&mut self, x: f32, y: f32, up: bool) -> bool {
+        if self.quick_kind() != Some(QuickKind::Control) || !self.quick_rect().contains(x as i32, y as i32) {
+            return false;
+        }
+        let g = self.control_geo(self.quick_rect());
+        let step = if up { 5 } else { -5 };
+        if g.bright.contains(x as i32, y as i32) {
+            if let Some(b) = self.control.bright {
+                self.set_brightness(b as i32 + step, true);
+            }
+        } else if g.volume.contains(x as i32, y as i32) {
+            self.refresh_volume();
+            self.set_volume(self.vol.0 as i32 + step);
+        }
+        true
+    }
+
+    // ------------------------------------------------------------ Meldungen des Systems
+
+    fn control_changed(&mut self) {
+        if self.quick_kind().is_some_and(|k| k != QuickKind::Apps) {
+            self.overlay_damage();
+        }
+    }
+
+    /// Ausgabe von `lucent-box bt status`
+    pub fn control_bt(&mut self, adapter: bool, ready: bool, status: &str) {
+        let c = &mut self.control;
+        (c.bt_adapter, c.bt_ready, c.bt_busy) = (adapter, ready, None);
+        c.bt_on = status.lines().any(|l| l == "strom=1");
+        c.bt_devices = status
+            .lines()
+            .filter_map(|l| l.strip_prefix("geraet="))
+            .filter_map(|l| {
+                // MAC, gekoppelt, verbunden, Schlüssel gespeichert, liefert Eingaben, Art, Name
+                let f: Vec<&str> = l.splitn(7, '\t').collect();
+                (f.len() == 7 && f[1] == "1").then(|| BtDevice { mac: f[0].into(), connected: f[2] == "1", name: f[6].into() })
+            })
+            .collect();
+        c.bt_devices.sort_by_key(|d| !d.connected);
+        self.control_changed();
+    }
+
+    pub fn control_bt_error(&mut self, e: String) {
+        self.control.bt_busy = None;
+        self.control.bt_error = Some(e);
+        self.control_changed();
+    }
+
+    /// Ausgabe von `lucent-box ton liste`
+    pub fn control_outputs(&mut self, t: &str) {
+        self.control.outputs = t
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.splitn(4, '\t').collect();
+                (f.len() == 4 && f[0] == "aus").then(|| Some((f[1].parse().ok()?, f[2] == "*", f[3].to_string())))?
+            })
+            .collect();
+        self.control_changed();
+    }
+
+    pub fn control_media(&mut self, m: Option<Media>) {
+        self.control.media = m.filter(|m| !m.title.is_empty() || m.playing);
+        self.control_changed();
+    }
+
+    /// Weder Bildschirm noch Grafikkarte lassen sich regeln
+    pub fn control_brightness_off(&mut self) {
+        self.control.bright = None;
+        self.control_changed();
+    }
+
+    pub fn control_brightness(&mut self, v: u8) {
+        if !self.control.bright_drag {
+            self.control.bright = Some(v.clamp(1, 100));
+            self.control_changed();
+        }
+    }
+
+    /// Fortschritt der Wiedergabe jede Sekunde nachführen. Gibt die nächste Zeit dafür zurück.
+    fn media_tick_at(&self) -> Option<u64> {
+        let runs = self.control.media.as_ref().is_some_and(|m| m.playing && m.len > 0);
+        (runs && self.quick_kind() == Some(QuickKind::Control) && !self.ov_closing).then_some(self.control.tick + 1000)
+    }
+
+    pub(super) fn control_deadline(&self) -> Option<u64> {
+        self.media_tick_at()
+    }
+
+    pub(super) fn control_tick(&mut self, now: u64) {
+        if self.media_tick_at().is_some_and(|t| now >= t) {
+            self.control.tick = now;
+            self.overlay_damage();
+        }
+    }
+
+    // ------------------------------------------------------------ Zeichnen
+
+    pub(super) fn draw_control(&mut self, cv: &mut Canvas, r: Rect, hover: Option<usize>) {
+        let s = self.s;
+        let g = self.control_geo(r);
+        let hot = hover.and_then(|i| self.control_spots().get(i).map(|h| h.1));
+        let pal = self.pal.clone();
+        let radius = 22.0 * s;
+        for t in [g.wifi, g.bt, g.media, g.bright, g.volume, g.dnd, g.dark] {
+            let c = pal.shadow.mul_alpha(0.55);
+            self.shadow(cv, t, radius, 16.0 * s, 5.0 * s, c);
+            glass::panel(cv, t, radius, &pal, true);
+        }
+
+        // Kacheln mit Schalter
+        let (on, icon, title, sub) = match (self.net.wired, self.net.up) {
+            (true, _) => (true, Icon::Ethernet, "Netzwerk", "Kabel".to_string()),
+            (_, true) => (true, Icon::Wifi, "WLAN", wifi_name().unwrap_or_else(|| "Verbunden".into())),
+            _ => (false, Icon::WifiOff, "WLAN", "Nicht verbunden".to_string()),
+        };
+        self.tile(cv, g.wifi, icon, title, &sub, on, (hot == Some(Cc::WifiList), hot == Some(Cc::WifiSwitch)));
+        let c = &self.control;
+        let on = c.bt_on && c.bt_ready;
+        let sub = match (&c.bt_busy, c.bt_devices.iter().find(|d| d.connected)) {
+            (Some(b), _) => b.clone(),
+            _ if !c.bt_adapter => "Nicht vorhanden".into(),
+            _ if !c.bt_ready => "Nicht eingerichtet".into(),
+            (_, Some(d)) if on => d.name.clone(),
+            _ if on => "Ein".into(),
+            _ => "Aus".into(),
+        };
+        self.tile(cv, g.bt, Icon::Bluetooth, "Bluetooth", &sub, on, (hot == Some(Cc::BtList), hot == Some(Cc::BtSwitch)));
+        let dnd = self.settings.bool("notifications.dnd");
+        self.tile(cv, g.dnd, Icon::Moon, "Nicht stören", if dnd { "Ein" } else { "Aus" }, dnd, (hot == Some(Cc::Dnd), false));
+        let dark = pal.dark;
+        self.tile(cv, g.dark, Icon::Contrast, "Dunkel", if dark { "Ein" } else { "Aus" }, dark, (hot == Some(Cc::Dark), false));
+
+        // Regler
+        let b = self.control.bright;
+        self.slider(cv, g.bright, "Helligkeit", if b.is_some() { "" } else { "Nicht regelbar" }, Icon::Sun, b, false);
+        let (vol, muted) = self.vol;
+        let has = self.vol_card.is_some();
+        let dev = self.control.outputs.iter().find(|o| o.1).map(|o| o.2.clone()).or_else(|| self.vol_card.clone()).unwrap_or_else(|| "Keine Soundkarte".into());
+        let icon = if muted || vol == 0 { Icon::Mute } else { Icon::Volume };
+        self.slider(cv, g.volume, "Lautstärke", &format!("{dev}{}", if has { "  ›" } else { "" }), icon, has.then_some(if muted { 0 } else { vol }), hot == Some(Cc::Outputs));
+
+        self.draw_media(cv, g.media, hot);
+    }
+
+    fn tile(&mut self, cv: &mut Canvas, t: Rect, icon: Icon, title: &str, sub: &str, on: bool, hot: (bool, bool)) {
+        let s = self.s;
+        if hot.0 {
+            cv.fill_rrect(t, 22.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.06)), true);
+        }
+        let k = self.tile_knob(t);
+        let rad = k.w as f32 / 2.0 * if hot.1 { 1.05 } else { 1.0 };
+        let (cx, cy) = (k.x as f32 + k.w as f32 / 2.0, k.y as f32 + k.h as f32 / 2.0);
+        cv.fill_circle(cx, cy, rad, if on { self.pal.accent } else { self.pal.fg.with_alpha(if hot.1 { 0.24 } else { 0.16 }) });
+        let isz = self.px(19.0);
+        self.icons.draw(cv, icon, k.x + (k.w - isz) / 2, k.y + (k.h - isz) / 2, isz, if on { Color::WHITE } else { self.pal.text });
+        let tx = (k.right() + self.px(9.0)) as f32;
+        let maxw = (t.right() - self.px(10.0)) as f32 - tx;
+        let mid = t.y as f32 + t.h as f32 / 2.0;
+        if let Some(f) = self.fonts.bold() {
+            f.draw(cv, tx, mid - 3.0 * s, &f.ellipsize(title, 13.5 * s, maxw), 13.5 * s, self.pal.text);
+        }
+        if let Some(f) = self.fonts.ui() {
+            f.draw(cv, tx, mid + 13.0 * s, &f.ellipsize(sub, 12.0 * s, maxw), 12.0 * s, self.pal.fg.with_alpha(0.68));
+        }
+    }
+
+    fn slider(&mut self, cv: &mut Canvas, t: Rect, title: &str, right: &str, icon: Icon, value: Option<u8>, hot: bool) {
+        let s = self.s;
+        let base = t.y as f32 + 22.0 * s;
+        let mut tw = 0.0;
+        if let Some(f) = self.fonts.bold() {
+            tw = f.measure(title, 13.0 * s);
+            f.draw(cv, t.x as f32 + 16.0 * s, base, title, 13.0 * s, self.pal.text);
+        }
+        if let Some(f) = self.fonts.ui() {
+            let r = f.ellipsize(right, 12.0 * s, t.w as f32 - tw - 50.0 * s);
+            let w = f.measure(&r, 12.0 * s);
+            f.draw(cv, t.right() as f32 - 16.0 * s - w, base, &r, 12.0 * s, if hot { self.pal.text } else { self.pal.fg.with_alpha(0.68) });
+        }
+        let tr = self.tile_track(t);
+        let rad = tr.h as f32 / 2.0;
+        // Eingelassene Rille: dunkel mit feiner heller Unterkante
+        cv.fill_rrect(tr, rad, &Paint::Solid(Color::BLACK.with_alpha(if self.pal.dark { 0.30 } else { 0.12 })), false);
+        cv.stroke_rrect(tr, rad, 1.0, &Paint::VGradient(vec![(0.0, Color::BLACK.with_alpha(0.20)), (1.0, Color::WHITE.with_alpha(0.22))]), false);
+        let mut ink = self.pal.fg.with_alpha(0.45);
+        if let Some(v) = value {
+            let w = tr.h + ((tr.w - tr.h) as f32 * v as f32 / 100.0).round() as i32;
+            let fill = Rect::new(tr.x, tr.y, w, tr.h);
+            cv.fill_rrect(fill, rad, &Paint::VGradient(vec![(0.0, Color::WHITE), (1.0, Color::rgb(226, 228, 234))]), false);
+            ink = Color::rgb(70, 72, 80);
+        }
+        let isz = self.px(15.0);
+        self.icons.draw(cv, icon, tr.x + (tr.h - isz) / 2 + self.px(1.0), tr.y + (tr.h - isz) / 2, isz, ink);
+    }
+
+    fn draw_media(&mut self, cv: &mut Canvas, t: Rect, hot: Option<Cc>) {
+        let s = self.s;
+        let sz = self.px(44.0);
+        let a = Rect::new(t.x + self.px(12.0), t.y + self.px(12.0), sz, sz);
+        let m = self.control.media.clone();
+        let shape = RRect::new(a.x as f32, a.y as f32, sz as f32, sz as f32, 9.0 * s, true);
+        match m.as_ref().and_then(|m| m.art.as_ref()) {
+            Some(img) => blit_rounded(cv, &lucent_ui::wallpaper::cover(img, sz, sz), a, &shape, 9.0 * s, true, false),
+            None => {
+                cv.fill_rrect(a, 9.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.14)), true);
+                let isz = self.px(22.0);
+                self.icons.draw(cv, Icon::Music, a.x + (sz - isz) / 2, a.y + (sz - isz) / 2, isz, self.pal.fg.with_alpha(0.7));
+            }
+        }
+        let (title, artist) = match &m {
+            Some(m) => (if m.title.is_empty() { m.app.clone() } else { m.title.clone() }, if m.artist.is_empty() { m.app.clone() } else { m.artist.clone() }),
+            None => ("Wiedergabe".into(), "Es läuft nichts".into()),
+        };
+        let tx = (a.right() + self.px(10.0)) as f32;
+        let maxw = (t.right() - self.px(10.0)) as f32 - tx;
+        if let Some(f) = self.fonts.bold() {
+            f.draw(cv, tx, a.y as f32 + 18.0 * s, &f.ellipsize(&title, 13.0 * s, maxw), 13.0 * s, self.pal.text);
+        }
+        if let Some(f) = self.fonts.ui() {
+            f.draw(cv, tx, a.y as f32 + 35.0 * s, &f.ellipsize(&artist, 12.0 * s, maxw), 12.0 * s, self.pal.fg.with_alpha(0.68));
+        }
+        let b = self.media_buttons(t);
+        let (playing, prev, next) = m.as_ref().map(|m| (m.playing, m.prev, m.next)).unwrap_or_default();
+        for (r, what, icon, on) in [(b[0], Cc::Prev, Icon::Prev, prev), (b[1], Cc::Play, if playing { Icon::Pause } else { Icon::Play }, m.is_some()), (b[2], Cc::Next, Icon::Next, next)] {
+            if hot == Some(what) {
+                cv.fill_circle(r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0, r.w as f32 / 2.0, self.pal.fg.with_alpha(0.14));
+            }
+            let isz = self.px(if what == Cc::Play { 22.0 } else { 19.0 });
+            self.icons.draw(cv, icon, r.x + (r.w - isz) / 2, r.y + (r.h - isz) / 2, isz, self.pal.fg.with_alpha(if on { 1.0 } else { 0.3 }));
+        }
+        if let Some(m) = m.filter(|m| m.len > 0) {
+            let bar = Rect::new(t.x + self.px(14.0), a.bottom() + self.px(9.0), t.w - self.px(28.0), self.px(3.0).max(2));
+            cv.fill_rrect(bar, bar.h as f32 / 2.0, &Paint::Solid(self.pal.fg.with_alpha(0.20)), false);
+            let w = (bar.w as f64 * m.position(self.frame_now) as f64 / m.len as f64) as i32;
+            if w > 0 {
+                cv.fill_rrect(Rect::new(bar.x, bar.y, w.max(bar.h), bar.h), bar.h as f32 / 2.0, &Paint::Solid(self.pal.fg.with_alpha(0.85)), false);
+            }
+        }
+    }
+
+    /// Für die Vorschau
+    pub fn preview_control(&mut self) {
+        self.net = NetInfo { up: true, ..NetInfo::default() };
+        self.vol = (62, false);
+        self.vol_card = Some("Kopfhörer".into());
+        self.control_bt(true, true, "strom=1\ngeraet=AA:BB:CC:DD:EE:FF\t1\t1\t1\t1\tinput-gaming\tDualSense\ngeraet=AA:BB:CC:DD:EE:01\t1\t0\t1\t0\taudio-headset\tWH-1000XM5\n");
+        self.control.bright = Some(80);
+        let art = lucent_ui::wallpaper::builtin("abendrot", 160, 160);
+        self.control.media = Some(Media { app: "Firefox".into(), title: "Nachtfahrt".into(), artist: "Lichtermeer".into(), playing: true, next: true, prev: true, len: 200_000, pos: 70_000, at: 10_000, art: Some(std::sync::Arc::new(art)) });
+    }
+}
+
+impl Media {
+    fn position(&self, now: u64) -> u64 {
+        let p = self.pos + if self.playing { now.saturating_sub(self.at) } else { 0 };
+        p.min(self.len)
+    }
+}
+
+pub(super) fn run_file(name: &str) -> String {
+    format!("{}/{name}", std::env::var("LUCENT_RUN").unwrap_or_else(|_| "/run/lucent".into()))
+}
+
+fn wifi_name() -> Option<String> {
+    let t = std::fs::read_to_string(run_file("net")).ok()?;
+    t.lines().find_map(|l| l.strip_prefix("ssid=")).filter(|s| !s.is_empty()).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regler_und_schalter() {
+        let mut d = Desktop::new(1920, 1080, "");
+        d.preview_control();
+        d.open_quick(QuickKind::Control, 0);
+        d.finish_animations();
+        d.actions.clear();
+        // Kacheln liegen ohne Überschneidung im Kontrollzentrum und auf dem Bildschirm
+        let r = d.quick_rect();
+        let g = d.control_geo(r);
+        let all = [g.wifi, g.bt, g.media, g.bright, g.volume, g.dnd, g.dark];
+        for (i, a) in all.iter().enumerate() {
+            assert_eq!(a.intersect(&r), *a);
+            assert!(all[i + 1..].iter().all(|b| !a.overlaps(b)));
+        }
+        assert!(r.x >= 0 && r.right() <= 1920);
+        // Helligkeit ziehen: ganz links bleibt etwas Licht, ganz rechts ist es voll
+        let t = d.tile_track(g.bright);
+        d.control_click((t.x + t.w / 2) as f32, t.y as f32 + 2.0, 1);
+        assert!((48..=52).contains(&d.control.bright.unwrap()));
+        assert!(d.sliding());
+        d.slide_to(0.0);
+        assert_eq!(d.control.bright, Some(10));
+        d.slide_to(5000.0);
+        d.slide_end();
+        assert_eq!(d.actions.last(), Some(&Action::Brightness(100, true)));
+        assert!(!d.sliding());
+        // Schalter und Liste in derselben Kachel
+        let k = d.tile_knob(g.bt);
+        d.control_click(k.x as f32 + 5.0, k.y as f32 + 18.0, 1);
+        assert_eq!(d.actions.last(), Some(&Action::Bt("aus".into())));
+        d.control_click(g.bt.right() as f32 - 5.0, k.y as f32, 1);
+        assert_eq!(d.quick_kind(), Some(QuickKind::Bluetooth));
+    }
+
+    #[test]
+    fn wiedergabe() {
+        let m = Media { playing: true, len: 1000, pos: 400, at: 100, ..Media::default() };
+        assert_eq!((m.position(50), m.position(300), m.position(9000)), (400, 600, 1000));
+        let mut d = Desktop::new(800, 600, "");
+        d.control_media(Some(Media::default()));
+        assert!(d.control.media.is_none(), "leerer Player zählt nicht");
+    }
+}

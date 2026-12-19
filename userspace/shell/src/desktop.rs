@@ -20,6 +20,13 @@ use lucent_ui::time::{DateTime, Zone};
 
 #[path = "quick.rs"]
 mod quick;
+#[path = "control.rs"]
+mod control;
+pub use control::Media;
+#[path = "clip.rs"]
+mod clip;
+#[path = "shot.rs"]
+mod shot;
 pub use quick::{News, QuickKind};
 
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
@@ -58,6 +65,21 @@ pub enum Action {
     Configure(u32, i32, i32, Tile),
     /// Klick neben ein Popup-Menü: alle Menüs schließen
     DismissPopups,
+    /// `lucent-box bt …`
+    Bt(String),
+    /// Ausgabegerät für den Ton wählen
+    Output(u32),
+    /// Befehl an das Programm, das gerade spielt
+    Media(&'static str),
+    /// Helligkeit in Prozent; true = fertig eingestellt, merken
+    Brightness(u8, bool),
+    /// Inhalt für die Zwischenablage, ist ein Bild, sofort gelten (sonst nur, wenn die App endet)
+    Clip(std::sync::Arc<Vec<u8>>, bool, bool),
+    /// Bildschirmfoto: auswählen lassen / fertiges Bild speichern
+    Shot,
+    ShotSave,
+    /// Kontrollzentrum geöffnet: Stand der Geräte holen
+    ControlOpened,
 }
 
 /// Andock-Zustand eines Fensters
@@ -128,8 +150,8 @@ enum BarKind {
     App(usize),
     Workspaces,
     Tray,
-    Wifi,
-    Volume,
+    Clipboard,
+    Control,
     Clock,
     Search,
     Power,
@@ -241,6 +263,11 @@ pub struct Desktop {
     vol: (u8, bool),
     vol_drag: bool,
     vol_card: Option<String>,
+    control: control::Control,
+    clips: clip::Clips,
+    shot: Option<shot::Shot>,
+    shot_held: Option<u16>,
+    shot_done: Option<Image>,
     /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
     mode_confirm: Option<(String, u64)>,
     /// Fenster „LucentOS wurde aktualisiert“
@@ -347,6 +374,11 @@ impl Desktop {
             vol: (0, false),
             vol_drag: false,
             vol_card: None,
+            control: Default::default(),
+            clips: Default::default(),
+            shot: None,
+            shot_held: None,
+            shot_done: None,
             mode_confirm: None,
             news: None,
             net: NetInfo::default(),
@@ -495,7 +527,7 @@ impl Desktop {
             return 1;
         }
         // Offenes WLAN-Menü: Suchergebnisse und Verbindungsstand laufend zeigen
-        if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Wifi, .. }) {
+        if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Wifi | QuickKind::Control, .. }) {
             self.overlay_damage();
             return 1;
         }
@@ -625,9 +657,8 @@ impl Desktop {
 
         // Module in der eingestellten Reihenfolge (Einstellungen → Leiste)
         let mut kinds: Vec<(BarKind, i32)> = Vec::new();
-        let layout = self.settings.get("bar.layout").to_string();
-        for m in layout.split(',').map(|m| m.trim()) {
-            match m {
+        for m in lucent_ui::settings::bar_modules(&self.settings) {
+            match m.as_str() {
                 "logo" => kinds.push((BarKind::Logo, self.px(40.0))),
                 "workspaces" => kinds.push((BarKind::Workspaces, self.px(64.0))),
                 "apps" => {
@@ -637,8 +668,8 @@ impl Desktop {
                 }
                 "sep" => kinds.push((BarKind::Sep, self.px(13.0))),
                 "tray" => kinds.push((BarKind::Tray, self.px(30.0))),
-                "wifi" => kinds.push((BarKind::Wifi, self.px(37.0))),
-                "volume" => kinds.push((BarKind::Volume, self.px(37.0))),
+                "clipboard" => kinds.push((BarKind::Clipboard, self.px(34.0))),
+                "control" => kinds.push((BarKind::Control, self.px(37.0))),
                 "clock" => kinds.push((BarKind::Clock, clock_w)),
                 "search" => kinds.push((BarKind::Search, self.px(34.0))),
                 "power" => kinds.push((BarKind::Power, self.px(34.0))),
@@ -665,7 +696,7 @@ impl Desktop {
         let gap = self.px(2.0);
         if self.bar_full() {
             // Links Logo, Arbeitsflächen und Apps; rechts Status und Uhr
-            let right = |k: &BarKind| matches!(k, BarKind::Tray | BarKind::Wifi | BarKind::Volume | BarKind::Clock | BarKind::Search | BarKind::Power);
+            let right = |k: &BarKind| matches!(k, BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
             let trim = |mut v: Vec<(BarKind, i32)>| {
                 while v.first().is_some_and(|l| l.0 == BarKind::Sep) {
                     v.remove(0);
@@ -784,25 +815,18 @@ impl Desktop {
                         }
                     }
                 }
-                BarKind::Wifi => {
-                    let sz = self.px(17.0);
-                    let c = if self.net.up { self.pal.text } else { self.pal.text.mul_alpha(0.55) };
-                    let icon = match (self.net.wired, self.net.up) {
-                        (true, _) => Icon::Ethernet,
-                        (false, true) => Icon::Wifi,
-                        (false, false) => Icon::WifiOff,
-                    };
-                    self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, c);
+                BarKind::Clipboard => {
+                    let sz = self.px(16.0);
+                    self.icons.draw(cv, Icon::Clipboard, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Tray => {
                     let sz = self.px(15.0);
                     let open = matches!(self.overlay, Overlay::Quick { kind: QuickKind::Apps, .. });
                     self.icons.draw(cv, if open { Icon::ChevronDown } else { Icon::ChevronUp }, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
-                BarKind::Volume => {
-                    let sz = self.px(17.0);
-                    let ic = if self.vol.1 || (self.mixer.is_some() && self.vol.0 == 0) { Icon::Mute } else { Icon::Volume };
-                    self.icons.draw(cv, ic, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
+                BarKind::Control => {
+                    let sz = self.px(18.0);
+                    self.icons.draw(cv, Icon::Control, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Clock => {
                     if let Some(f) = self.fonts.bold() {
@@ -868,7 +892,7 @@ impl Desktop {
         }
     }
 
-    fn overlay_damage(&mut self) {
+    pub fn overlay_damage(&mut self) {
         let pad = self.px(40.0);
         let r = self.overlay_rect().inset(-pad);
         let last = self.ov_last;
@@ -932,7 +956,8 @@ impl Desktop {
             hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
-        let sys: [(&str, &str, Icon, Action); 4] = [
+        let sys: [(&str, &str, Icon, Action); 5] = [
+            ("Bildschirmfoto", "bildschirmfoto screenshot foto aufnahme", Icon::Image, Action::Shot),
             ("Sperren", "sperren lock bildschirm", Icon::Lock, Action::Lock),
             ("Ruhemodus", "ruhemodus schlafen energie sparen standby suspend sleep", Icon::Moon, Action::Sleep),
             ("Neu starten", "neu starten neustart reboot restart", Icon::Restart, Action::Reboot),
@@ -1084,8 +1109,24 @@ impl Desktop {
         let r = Rect::new(full.x + (full.w - sw) / 2, full.y + (full.h - sh) / 2, sw, sh);
         let radius = match self.overlay {
             Overlay::Search { .. } => (self.settings.num("windows.radius", 14.0) + 8.0) * self.s,
-            _ => 14.0 * self.s,
+            _ => 18.0 * self.s,
         };
+        if let Overlay::Quick { kind: QuickKind::Control, hover } = self.overlay {
+            // Einzelne Scheiben statt einer Fläche: alles in der jeweiligen Größe zeichnen.
+            // In Stufen, damit die Schrift nicht für jedes Bild neu gerastert wird.
+            let step = (scale * 64.0).round() / 64.0;
+            let r = Rect::new(full.x + (full.w as f32 * (1.0 - step) / 2.0) as i32, full.y, (full.w as f32 * step) as i32, (full.h as f32 * step) as i32);
+            let area = r.inset(-self.px(40.0)).intersect(&cv.bounds());
+            let before = (opacity < 1.0).then(|| cv.snapshot(area));
+            let s = self.s;
+            self.s = s * step;
+            self.draw_control(cv, r, hover);
+            self.s = s;
+            if let Some(b) = before {
+                fade_over(cv, &b, area, opacity);
+            }
+            return;
+        }
         let before = if opacity < 1.0 { Some(cv.snapshot(r)) } else { None };
         glass::panel(cv, r, radius * scale, &self.pal, true);
         if (scale - 1.0).abs() < 0.005 {
@@ -1670,6 +1711,9 @@ impl Desktop {
     /// Kurzer Weg für Spiele: Ist nur dieses eine Bild zu sehen, geht es ohne Umweg über
     /// den gezeichneten Desktop direkt in den Bildschirmpuffer.
     pub fn direct(&self, now: u64) -> Option<Rc<Image>> {
+        if self.shot.is_some() {
+            return None;
+        }
         let w = self.covering(now)?;
         let img = w.content.as_ref().filter(|c| (c.w, c.h) == (self.w, self.h))?;
         let alone = self.lock.is_none()
@@ -1887,6 +1931,9 @@ impl Desktop {
     /// Fensterkante unter dem Zeiger (auch knapp außerhalb des Rahmens).
     /// Zeigerform hier (Formnummern wie wp_cursor_shape; `client` = Wunsch der App darunter)
     pub fn cursor_shape(&self, client: u32) -> u32 {
+        if self.shot.is_some() {
+            return 8; // Fadenkreuz
+        }
         if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news.is_some() || self.mode_confirm.is_some() {
             return 1;
         }
@@ -2106,7 +2153,7 @@ impl Desktop {
         if self.wall_blur.as_ref().is_some_and(|(_, k)| *k == key) {
             return;
         }
-        let img = glass::blurred(&self.wallpaper, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+        let img = glass::blurred(&self.wallpaper, &self.pal);
         self.wall_blur = Some((img, key));
     }
 
@@ -2218,7 +2265,7 @@ impl Desktop {
                     glass::copy_rounded(cv, r, radius, img);
                 }
             } else {
-                glass::blur_behind(cv, r, radius, self.pal.blur, self.pal.vibrancy, self.pal.brightness);
+                glass::blur_behind(cv, r, radius, &self.pal);
             }
         }
         cv.fill_rrect(r, radius, &Paint::Solid(bg), true);
@@ -2275,8 +2322,12 @@ impl Desktop {
             }
         }
 
-        let border = if active { self.pal.glow.mul_alpha(0.8) } else { self.pal.border.mul_alpha(0.6) };
-        cv.stroke_rrect(r, radius, 1.0, &Paint::Solid(border), true);
+        if self.pal.mode == lucent_ui::theme::GlassMode::Liquid {
+            glass::rim(cv, r, radius, self.pal.glow.a * if active { 1.0 } else { 0.55 });
+        } else {
+            let border = if active { self.pal.glow.mul_alpha(0.8) } else { self.pal.border.mul_alpha(0.6) };
+            cv.stroke_rrect(r, radius, 1.0, &Paint::Solid(border), true);
+        }
 
         if let Some(b) = before {
             fade_over(cv, &b, r.inset(-self.px(48.0)), opacity);
@@ -2289,7 +2340,7 @@ impl Desktop {
     pub fn render(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         self.frame_now = now;
         cv.set_clip(damage);
-        let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false);
+        let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
         let full = self.covering(now).map(|w| w.id);
         if !covered {
@@ -2341,6 +2392,9 @@ impl Desktop {
             let geo = self.notes_geo();
             self.notes.draw(cv, &geo, &self.fonts, &self.pal, now);
         }
+        if self.shot.is_some() {
+            self.draw_shot(cv, now);
+        }
         let dim = self.dim.value(now);
         if dim > 0.001 {
             cv.fill_rect(damage, Color::BLACK.with_alpha(0.55 * dim));
@@ -2361,6 +2415,10 @@ impl Desktop {
     /// Laufen Animationen? Dann braucht es weitere Bilder.
     pub fn animating(&mut self, now: u64) -> bool {
         let mut any = false;
+        if self.shot_animating(now) {
+            self.damage_all();
+            any = true;
+        }
         let before = self.notes.list.len();
         let visible = self.lock.is_none();
         let animate = self.settings.bool("anim.enabled");
@@ -2440,6 +2498,10 @@ impl Desktop {
             self.add_damage(Rect::new(x as i32 - 66, y as i32 - 66, 132, 132));
         }
         if self.lock.is_some() {
+            return;
+        }
+        if self.shot.is_some() {
+            self.damage_all();
             return;
         }
         let now = self.last_input;
@@ -2525,7 +2587,7 @@ impl Desktop {
             self.bar_lift = (hover, Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(260), curve: anim::SPRING });
             self.bar_changed();
         }
-        if self.vol_drag {
+        if self.sliding() {
             self.slide_to(x);
         }
         if let Overlay::Quick { kind, hover } = self.overlay {
@@ -2572,6 +2634,9 @@ impl Desktop {
             }
             return;
         }
+        if self.shot.is_some() {
+            return self.shot_button(code, pressed);
+        }
         if self.switcher_open() {
             if pressed {
                 let (x, y) = self.pointer;
@@ -2611,8 +2676,8 @@ impl Desktop {
             }
         }
         let (x, y) = self.pointer;
-        if !pressed && self.vol_drag {
-            self.vol_drag = false;
+        if !pressed && self.sliding() {
+            self.slide_end();
             return;
         }
         if !pressed {
@@ -2659,8 +2724,10 @@ impl Desktop {
             Overlay::Quick { kind, .. } => {
                 // Klick auf das eigene Leisten-Symbol schließt; auf das andere wechselt
                 let other = self.bar_items().into_iter().find(|it| it.rect.contains(x as i32, y as i32)).and_then(|it| match it.kind {
-                    BarKind::Wifi => Some(QuickKind::Wifi),
-                    BarKind::Volume => Some(QuickKind::Volume),
+                    BarKind::Clipboard => Some(QuickKind::Clipboard),
+                    // auch aus einer Unterseite heraus schließt das Symbol
+                    BarKind::Control if kind.in_control() => Some(kind),
+                    BarKind::Control => Some(QuickKind::Control),
                     BarKind::Tray => Some(QuickKind::Apps),
                     _ => None,
                 });
@@ -2718,8 +2785,8 @@ impl Desktop {
                 }
                 BarKind::Clock | BarKind::Search => self.open_search(now),
                 BarKind::Power => self.open_menu(now),
-                BarKind::Wifi => self.open_quick(QuickKind::Wifi, now),
-                BarKind::Volume => self.open_quick(QuickKind::Volume, now),
+                BarKind::Clipboard => self.open_quick(QuickKind::Clipboard, now),
+                BarKind::Control => self.open_quick(QuickKind::Control, now),
                 BarKind::Tray => self.open_quick(QuickKind::Apps, now),
                 BarKind::Workspaces => {
                     let r = it.rect;
@@ -2791,13 +2858,21 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
-        if self.lock.is_some() {
+        if self.lock.is_some() || self.shot.is_some() {
             return;
         }
         let (x, y) = self.pointer;
-        // Mausrad über dem Lautsprecher in der Leiste oder dem Ton-Menü: Lautstärke
-        let over_vol = self.bar_items().iter().any(|it| it.kind == BarKind::Volume && it.rect.contains(x as i32, y as i32))
-            || (matches!(self.overlay, Overlay::Quick { kind: QuickKind::Volume, .. }) && self.quick_rect().contains(x as i32, y as i32));
+        if dy != 0.0 && self.control_wheel(x, y, dy < 0.0) {
+            return;
+        }
+        if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Clipboard, .. }) && self.quick_rect().contains(x as i32, y as i32) {
+            if dy != 0.0 {
+                self.clip_wheel(dy > 0.0);
+            }
+            return;
+        }
+        // Mausrad über dem Kontrollzentrum in der Leiste: Lautstärke
+        let over_vol = self.bar_items().iter().any(|it| it.kind == BarKind::Control && it.rect.contains(x as i32, y as i32));
         if over_vol {
             if dy != 0.0 {
                 self.refresh_volume();
@@ -2824,6 +2899,13 @@ impl Desktop {
 
     /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        if self.shot_hotkey(code, pressed) {
+            return true;
+        }
+        if self.shot.is_some() && pressed && !matches!(code, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
+            self.shot_key(keymap::translate(self.layout, code, &Mods::default()));
+            return true;
+        }
         if self.settings.bool("input.mac") {
             return self.mac_key(code, pressed, now);
         }
@@ -2915,6 +2997,11 @@ impl Desktop {
                 }
                 Key::Char('f') if ctrl => {
                     self.toggle_full();
+                    return true;
+                }
+                // ⌘V allein bleibt Einfügen
+                Key::Char('v') if shift => {
+                    self.open_quick(QuickKind::Clipboard, now);
                     return true;
                 }
                 Key::Char('t') if ctrl => {
@@ -3086,6 +3173,14 @@ impl Desktop {
                     self.toggle_full();
                     return true;
                 }
+                Key::Char('a') | Key::Char('A') => {
+                    self.open_quick(QuickKind::Control, now);
+                    return true;
+                }
+                Key::Char('v') | Key::Char('V') => {
+                    self.open_quick(QuickKind::Clipboard, now);
+                    return true;
+                }
                 Key::Char('t') | Key::Char('T') => {
                     self.toggle_tiling(now);
                     return true;
@@ -3164,6 +3259,8 @@ impl Desktop {
             Overlay::Menu { .. } | Overlay::Quick { .. } => {
                 if pressed && key == Key::Escape {
                     self.close_overlay(now);
+                } else if pressed && matches!(self.overlay, Overlay::Quick { kind: QuickKind::Clipboard, .. }) {
+                    self.clip_key(key, now);
                 }
                 true
             }
@@ -3202,7 +3299,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline()].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand
@@ -3246,6 +3343,7 @@ impl Desktop {
 
     /// Prüft die Ruhezeiten. Gibt true zurück, wenn der Bildschirm jetzt ausgehen soll.
     pub fn idle_tick(&mut self, now: u64) -> bool {
+        self.control_tick(now);
         if self.last_input == 0 {
             self.last_input = now;
         }

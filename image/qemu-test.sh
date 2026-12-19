@@ -103,6 +103,23 @@ shot usb-abgezogen
 mon "sendkey meta_l-q"
 sleep 2
 
+# Kontrollzentrum (Super+A) und Zwischenablage (Super+V)
+mon "sendkey meta_l-a"; sleep 3
+shot kontrollzentrum
+mon "sendkey esc"; sleep 1
+tippe l u c e n t slash s e t t i n g s spc slash slash y w i s c h e n a b l a g e spc s e t y e spc k o p i e r t ret
+sleep 8
+mon "sendkey meta_l-v"; sleep 2
+shot zwischenablage
+mon "sendkey esc"; sleep 1
+
+# Bildschirmfoto: Home-Taste, dann Enter
+mon "sendkey home"; sleep 2
+shot fotowerkzeug
+mon "sendkey ret"; sleep 3
+shot foto-gespeichert
+sleep 4
+
 # Terminal links andocken, Arbeitsfläche 2 und zurück
 mon "sendkey meta_l-left"
 sleep 2

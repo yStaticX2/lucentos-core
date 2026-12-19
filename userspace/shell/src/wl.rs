@@ -327,6 +327,21 @@ impl Client {
     }
 }
 
+type OwnClip = (std::sync::Arc<Vec<u8>>, bool);
+/// Kennung für Inhalte, die der Desktop selbst anbietet (Clients beginnen bei 1)
+const OWN: (u32, u32) = (0, 0);
+const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+
+/// In einem Faden, denn die App liest, wann sie will
+fn write_clip(fd: i32, data: std::sync::Arc<Vec<u8>>) {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    std::thread::spawn(move || {
+        let _ = f.write_all(&data);
+    });
+}
+
 pub struct Server {
     pub listen_fd: i32,
     clients: Vec<Client>,
@@ -350,6 +365,13 @@ pub struct Server {
     repeat: (i32, i32),
     /// Zwischenablage: (Client, Quelle)
     selection: Option<(u32, u32)>,
+    /// Eigener Inhalt der Zwischenablage (aus dem Verlauf oder von einer beendeten App)
+    own: Option<OwnClip>,
+    /// Kopie der aktuellen Auswahl, falls die App endet
+    backup: Option<OwnClip>,
+    /// Kopiertes für den Verlauf abholen: Leseende und ob es ein Bild ist
+    pub record: bool,
+    pub captures: Vec<(i32, bool)>,
     start: std::time::Instant,
     out_w: i32,
     out_h: i32,
@@ -408,6 +430,10 @@ impl Server {
             layout: Layout::De,
             repeat: (30, 300),
             selection: None,
+            own: None,
+            backup: None,
+            record: false,
+            captures: Vec::new(),
             start: std::time::Instant::now(),
             out_w: w,
             out_h: h,
@@ -589,6 +615,7 @@ impl Server {
             }
             if self.selection.map(|s| s.0) == Some(cid) {
                 self.selection = None;
+                self.own = self.backup.take(); // Kopiertes überlebt das Ende der App
             }
             self.clients.remove(i);
             if self.x.cid == Some(cid) {
@@ -994,6 +1021,9 @@ impl Server {
                     }
                 }
                 self.selection = new;
+                self.own = None;
+                self.backup = None;
+                self.capture();
                 if let Some(ti) = kb_client.and_then(|t| self.ci(t)) {
                     self.offer_selection(ti);
                 }
@@ -1005,6 +1035,13 @@ impl Server {
                     Some(Ent { o: Obj::DataOffer { src }, .. }) => *src,
                     _ => None,
                 };
+                if src == Some(OWN) {
+                    match &self.own {
+                        Some((data, _)) => write_clip(fd, data.clone()),
+                        None => lsys::close(fd),
+                    }
+                    return;
+                }
                 match src.and_then(|(sc, ss)| self.ci(sc).map(|i| (i, ss))) {
                     Some((si, ss)) => self.clients[si].conn.send_fds(ss, 1, Args::new().s(&mime), &[fd]),
                     None => lsys::close(fd),
@@ -1228,6 +1265,7 @@ impl Server {
                 let cid = self.clients[ci].id;
                 if self.selection == Some((cid, id)) {
                     self.selection = None;
+                    self.own = self.backup.take();
                     if let Some(ti) = self.kb_target.and_then(|t| self.ci(t.0)) {
                         self.offer_selection(ti);
                     }
@@ -2039,15 +2077,53 @@ impl Server {
         }
     }
 
+    /// Frisch Kopiertes für den Verlauf lesen. Passwortmanager kennzeichnen ihre Einträge,
+    /// die bleiben draußen.
+    fn capture(&mut self) {
+        let Some((sc, ss)) = self.selection.filter(|_| self.record) else { return };
+        let Some(si) = self.ci(sc) else { return };
+        let Some(Ent { o: Obj::DataSource { mimes }, .. }) = self.clients[si].objs.get(&ss) else { return };
+        let has = |m: &str| mimes.iter().any(|x| x.eq_ignore_ascii_case(m));
+        if has("x-kde-passwordManagerHint") {
+            return;
+        }
+        let text = TEXT_MIMES.iter().find(|m| has(m)).copied();
+        let Some(mime) = text.or_else(|| has("image/png").then_some("image/png")) else { return };
+        let Ok((r, w)) = lsys::pipe() else { return };
+        self.clients[si].conn.send_fds(ss, 1, Args::new().s(mime), &[w]);
+        self.captures.push((r, text.is_none()));
+    }
+
+    /// Inhalt übernehmen: sofort (Auswahl im Verlauf) oder erst, wenn die App endet
+    pub fn set_clip(&mut self, data: std::sync::Arc<Vec<u8>>, image: bool, now: bool) {
+        if !now {
+            if self.selection.is_some() {
+                self.backup = Some((data, image));
+            }
+            return;
+        }
+        if let Some((oc, os)) = self.selection.take() {
+            if let Some(oi) = self.ci(oc) {
+                self.clients[oi].conn.send(os, 2, Args::new());
+            }
+        }
+        self.backup = None;
+        self.own = Some((data, image));
+        if let Some(ti) = self.kb_target.and_then(|t| self.ci(t.0)) {
+            self.offer_selection(ti);
+        }
+    }
+
     /// Zwischenablage dem Client mit Tastaturfokus anbieten.
     fn offer_selection(&mut self, ci: usize) {
-        let src = self.selection.and_then(|(sc, ss)| {
+        let own = self.own.as_ref().map(|(_, image)| (OWN, if *image { vec!["image/png".to_string()] } else { TEXT_MIMES.iter().map(|m| m.to_string()).collect() }));
+        let src = own.or_else(|| self.selection.and_then(|(sc, ss)| {
             let si = self.ci(sc)?;
             match self.clients[si].objs.get(&ss) {
                 Some(Ent { o: Obj::DataSource { mimes }, .. }) => Some(((sc, ss), mimes.clone())),
                 _ => None,
             }
-        });
+        }));
         let c = &mut self.clients[ci];
         for (dev, _) in c.ids(|o| matches!(o, Obj::DataDevice)) {
             match &src {

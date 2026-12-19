@@ -54,6 +54,16 @@ pub enum Icon {
     Sparkle,
     /// Pfeil nach oben in einem Kreis (Senden)
     Send,
+    /// Kontrollzentrum (zwei Regler)
+    Control,
+    Clipboard,
+    Sun,
+    /// Halb gefüllter Kreis (hell/dunkel)
+    Contrast,
+    Play,
+    Pause,
+    Prev,
+    Next,
 }
 
 enum Layer {
@@ -125,6 +135,18 @@ fn layers(icon: Icon) -> Vec<Layer> {
         Icon::Ethernet => vec![Stroke("M9.5 3.5h5v4.5h-5zM3.5 16h5v4.5h-5zM15.5 16h5v4.5h-5zM12 8v4M6 16v-4h12v4", 1.8)],
         Icon::Sparkle => vec![Fill("M10 3l1.6 4.9L16.5 9.5l-4.9 1.6L10 16l-1.6-4.9L3.5 9.5l4.9-1.6zM17.5 13l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z", None)],
         Icon::Send => vec![Stroke("M12 18.5V6M6.5 11.5L12 6l5.5 5.5", 2.2)],
+        Icon::Control => vec![
+            Stroke("M7.5 4.5h9a3.25 3.25 0 0 1 0 6.5h-9a3.25 3.25 0 0 1 0-6.5zM7.5 13.5h9a3.25 3.25 0 0 1 0 6.5h-9a3.25 3.25 0 0 1 0-6.5z", 1.7),
+            Circle(7.75, 7.75, 1.9),
+            Circle(16.25, 16.75, 1.9),
+        ],
+        Icon::Clipboard => vec![Stroke("M9 5H6.5v16h11V5H15M9 3.5h6v3.5H9zM9.5 12h5M9.5 16h5", 1.7)],
+        Icon::Sun => vec![Circle(12.0, 12.0, 4.2), Stroke("M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8", 2.0)],
+        Icon::Contrast => vec![Stroke("M12 3.5a8.5 8.5 0 0 1 0 17a8.5 8.5 0 0 1 0-17z", 1.8), Fill("M12 3.5a8.5 8.5 0 0 1 0 17z", None)],
+        Icon::Play => vec![Fill("M7 4.5v15l12.5-7.5z", None)],
+        Icon::Pause => vec![Fill("M6.5 5h4v14h-4zM13.5 5h4v14h-4z", None)],
+        Icon::Prev => vec![Fill("M12 6v12L3.5 12zM20.5 6v12L12 12z", None)],
+        Icon::Next => vec![Fill("M12 6v12l8.5-6zM3.5 6v12l8.5-6z", None)],
     }
 }
 

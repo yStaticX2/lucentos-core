@@ -353,6 +353,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 rows: vec![
                     row("Belegung", Seg("input.keyboard", &[("de", "Deutsch"), ("de-mac", "Deutsch (Mac)"), ("us", "US-Englisch")])),
                     row2("Tastenkürzel wie am Mac", "⌘C kopieren, ⌘Q beenden, ⌘Leertaste Suche, ⌥ für Sonderzeichen", Switch("input.mac")),
+                    row2("Home-Taste macht Bildschirmfoto", "Druck geht immer. Aus: Home (Pos1) springt wieder an den Zeilenanfang", Switch("input.home_shot")),
                     row("Verzögerung", Range("input.repeat_delay", 150.0, 800.0, 0, " ms")),
                     row("Wiederholrate", Range("input.repeat_rate", 10.0, 60.0, 0, " /s")),
                 ],
@@ -699,7 +700,8 @@ impl App {
         let mut cv = Sc { cv: Canvas::new(px, w, h, w), k };
         let (w, h) = ((w as f32 / k).round() as i32, (h as f32 / k).round() as i32);
         let pal = self.pal.clone();
-        cv.clear(if self.settings.bool("glass.windows") { pal.window } else { pal.window_solid });
+        // Durchsichtig: Der Compositor legt Glas und Tönung darunter (beides zusammen wäre fast deckend)
+        cv.clear(if self.settings.bool("glass.windows") { Color::TRANSPARENT } else { pal.window_solid });
         self.hits.clear();
 
         // Seitenleiste
@@ -2324,8 +2326,7 @@ fn main() {
         let hh = std::env::var("LUCENT_HOEHE").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
         let (pw, ph) = ((W as f32 * app.k).round() as i32, (hh as f32 * app.k).round() as i32);
         let mut img = Image::new(pw, ph);
-        // Für die Vorschau ohne Compositor: dunkler Hintergrund statt Glas
-        img.canvas().clear(Color::rgb(0x18, 0x18, 0x1C));
+        lucent_ui::glass::preview_backdrop(&mut img, &app.pal);
         let mut layer = Image::new(pw, ph);
         app.draw(&mut layer.px, pw, ph);
         img.canvas().draw_image(&layer, 0, 0, 1.0);
@@ -3277,11 +3278,11 @@ impl App {
 
 // ---------------------------------------------------------------- Leiste
 
-const BAR_DEFAULT: &str = "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock";
-const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "wifi", "volume", "clock", "power", "sep"];
+const BAR_DEFAULT: &str = "logo,workspaces,sep,apps,sep,tray,clipboard,control,sep,clock";
+const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "clipboard", "control", "clock", "power", "sep"];
 
 fn bar_layout(s: &Settings) -> Vec<String> {
-    s.get("bar.layout").split(',').map(|m| m.trim().to_string()).filter(|m| BAR_MODULES.contains(&m.as_str())).collect()
+    lucent_ui::settings::bar_modules(s).into_iter().filter(|m| BAR_MODULES.contains(&m.as_str())).collect()
 }
 
 fn module_name(m: &str) -> (&'static str, &'static str) {
@@ -3291,8 +3292,8 @@ fn module_name(m: &str) -> (&'static str, &'static str) {
         "apps" => ("Apps", "Angeheftete und geöffnete Apps (unten auswählen)"),
         "search" => ("Suche", "Lupe, öffnet die Suche"),
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
-        "wifi" => ("Netzwerk", "WLAN bzw. Kabel"),
-        "volume" => ("Lautstärke", "Ton, Mausrad ändert die Lautstärke"),
+        "clipboard" => ("Zwischenablage", "Verlauf des Kopierten (auch mit Super + V)"),
+        "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit; Mausrad ändert die Lautstärke"),
         "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Suche"),
         "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
         _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),

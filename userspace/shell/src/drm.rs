@@ -158,6 +158,18 @@ struct Cursor2 {
 
 const SET_MASTER: usize = io(DRM, 0x1e);
 const GET_RESOURCES: usize = iowr(DRM, 0xA0, size_of::<CardRes>());
+const GET_CRTC: usize = iowr(DRM, 0xA1, size_of::<Crtc>());
+const SET_GAMMA: usize = iowr(DRM, 0xA5, size_of::<CrtcLut>());
+
+#[repr(C)]
+struct CrtcLut {
+    crtc_id: u32,
+    gamma_size: u32,
+    red: u64,
+    green: u64,
+    blue: u64,
+}
+
 const SET_CRTC: usize = iowr(DRM, 0xA2, size_of::<Crtc>());
 const GET_ENCODER: usize = iowr(DRM, 0xA6, size_of::<GetEncoder>());
 const GET_CONNECTOR: usize = iowr(DRM, 0xA7, size_of::<GetConnector>());
@@ -218,6 +230,9 @@ pub struct Drm {
     /// Eigenschaft "DPMS" des Anschlusses (Bildschirm ein/aus)
     dpms: Option<u32>,
     pub screen_on: bool,
+    /// Einträge der Farbtabelle (0: gibt es nicht) und eingestellte Helligkeit in Prozent
+    gamma_size: u32,
+    gamma: u8,
     /// Alle Modi des Bildschirms („BxH@Hz“), der bevorzugte und der aktive
     pub modes: Vec<String>,
     pub preferred: String,
@@ -365,6 +380,12 @@ impl Drm {
                 conn: conn_id,
                 dpms: Drm::find_property(fd, conn_id, b"DPMS"),
                 screen_on: true,
+                gamma_size: {
+                    let mut c: Crtc = lsys::zeroed_pod();
+                    c.crtc_id = crtc_id;
+                    ioc(fd, GET_CRTC, &mut c).map(|_| c.gamma_size).unwrap_or(0).min(4096)
+                },
+                gamma: 100,
                 modes,
                 preferred: mode_name(&pref),
                 current: mode_name(&mode),
@@ -398,6 +419,25 @@ impl Drm {
     }
 
     /// Bildschirm ein- oder ausschalten (DPMS). Solange er aus ist, wird nicht gezeichnet.
+    /// Bild über die Farbtabelle der Grafikkarte abdunkeln, wenn der Bildschirm selbst nicht
+    /// regelbar ist. Kostet keine Rechenzeit.
+    pub fn set_gamma(&mut self, pct: u8) -> bool {
+        self.gamma = pct.min(100);
+        let n = self.gamma_size;
+        if n < 2 {
+            return false;
+        }
+        let f = self.gamma as u32;
+        let ramp: Vec<u16> = (0..n).map(|i| (i * 65535 / (n - 1) * f / 100) as u16).collect();
+        let p = ramp.as_ptr() as u64;
+        let mut l = CrtcLut { crtc_id: self.crtc, gamma_size: n, red: p, green: p, blue: p };
+        if let Err(e) = ioc(self.fd, SET_GAMMA, &mut l) {
+            eprintln!("lucent-shell: Helligkeit über die Grafikkarte: {e}");
+            return false;
+        }
+        true
+    }
+
     pub fn set_screen(&mut self, on: bool) {
         if on == self.screen_on {
             return;
@@ -410,6 +450,9 @@ impl Drm {
             }
         }
         self.screen_on = on;
+        if on && self.gamma < 100 {
+            self.set_gamma(self.gamma);
+        }
         // Ein ausstehender Seitenwechsel kommt bei ausgeschaltetem Bildschirm nicht mehr an.
         self.flip_pending = false;
     }

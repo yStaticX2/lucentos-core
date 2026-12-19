@@ -282,8 +282,8 @@ impl App {
 
     fn draw(&mut self, px: &mut [u32], w: i32, h: i32) {
         let mut cv = Canvas::new(px, w, h, w);
-        // Leicht durchscheinend: der Compositor legt sein Glas darunter.
-        cv.clear(BG.with_alpha(0.84));
+        // Nur leicht abdunkeln: Glas und Tönung legt der Compositor darunter
+        cv.clear(BG.with_alpha(0.28));
         let sel = self.sel_range();
         let Some(font) = &self.font else { return };
         let t = &self.term;
