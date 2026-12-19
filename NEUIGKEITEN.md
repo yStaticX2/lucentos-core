@@ -3,6 +3,10 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 19.12.2026
+- Fenster verschwinden beim Größenändern nicht mehr unter der Leiste
+- Tiling: Kante zwischen zwei Fenstern ziehen ändert die Aufteilung, die Nachbarn rücken mit
+
 ## 18.12.2026
 - Ton: Ausgabe- und Eingabegeräte auswählen (Einstellungen → Ton), z. B. Lautsprecher, Monitor über HDMI oder Headset
 - Anmeldebildschirm beim Start, auch ohne Passwort (Klick oder Eingabetaste); abschaltbar unter Einstellungen → Konto

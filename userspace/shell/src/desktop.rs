@@ -200,6 +200,8 @@ pub struct Desktop {
     free_popups: std::collections::HashSet<u32>,
     /// Reihenfolge der Fenster beim Tiling
     tile_order: Vec<u32>,
+    /// Tiling: Anteil, den ein Fenster von seinem Platz nimmt (ohne Eintrag: die Hälfte)
+    tile_ratio: std::collections::HashMap<u32, f32>,
     /// Aktuelle Arbeitsfläche (0–3)
     pub ws: u8,
     snap: Option<(Tile, Rect)>,
@@ -308,6 +310,7 @@ impl Desktop {
             press_target: None,
             free_popups: Default::default(),
             tile_order: Vec::new(),
+            tile_ratio: Default::default(),
             ws: 0,
             snap: None,
             title_click: (0, 0),
@@ -1389,6 +1392,7 @@ impl Desktop {
     pub fn set_content(&mut self, id: u32, img: Image) {
         let th = self.title_h();
         let wa = self.work_area();
+        let tiling = self.tiling();
         self.damage_window(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             let (iw, ih) = (img.w, img.h);
@@ -1398,7 +1402,8 @@ impl Desktop {
                 Some(p) if p == (iw, ih) => w.pending = None,
                 Some(_) => {}
                 // Größe bestimmt die App (frei schwebend oder Popup)
-                None if w.tile == Tile::Free && (w.frame.w != iw || w.frame.h != ih + extra) => {
+                // (beim Tiling bestimmt die Aufteilung, nicht die App)
+                None if w.tile == Tile::Free && (w.popup.is_some() || !tiling) && (w.frame.w != iw || w.frame.h != ih + extra) => {
                     w.frame.w = iw;
                     w.frame.h = ih + extra;
                     // Im Arbeitsbereich halten; ist das Fenster größer (Mindestgröße der App),
@@ -1594,31 +1599,83 @@ impl Desktop {
                 self.tile_order.push(i);
             }
         }
-        let ids: Vec<u32> = self.tile_order.iter().copied().filter(|i| ids.contains(i)).collect();
-        let wa = self.work_area();
-        // Abstände aus Einstellungen → Fenster (work_area hat schon 8 px Rand)
-        let out = (self.px(self.settings.num("windows.gaps_out", 12.0)) - self.px(8.0)).max(0);
-        let gin = self.px(self.settings.num("windows.gaps_in", 6.0));
-        let mut rest = wa.inset(out);
-        let n = ids.len();
-        for (i, id) in ids.into_iter().enumerate() {
-            let r = if i + 1 == n {
-                rest
-            } else if rest.w >= rest.h {
-                let half = (rest.w - gin) / 2;
-                let r = Rect::new(rest.x, rest.y, half, rest.h);
-                rest = Rect::new(rest.x + half + gin, rest.y, rest.w - half - gin, rest.h);
-                r
-            } else {
-                let half = (rest.h - gin) / 2;
-                let r = Rect::new(rest.x, rest.y, rest.w, half);
-                rest = Rect::new(rest.x, rest.y + half + gin, rest.w, rest.h - half - gin);
-                r
-            };
+        self.tile_ratio.retain(|i, _| alive.contains(i));
+        for (id, r, _) in self.tile_layout() {
             if self.windows.iter().any(|w| w.id == id && w.frame != r) {
                 self.glide_to(id, r);
             }
         }
+    }
+
+    fn tile_gap(&self) -> i32 {
+        self.px(self.settings.num("windows.gaps_in", 6.0))
+    }
+
+    /// Aufteilung der Arbeitsfläche: (Fenster, Rahmen, Teilung). Teilung = (nebeneinander?,
+    /// geteilter Platz); das letzte Fenster nimmt den Rest und hat keine.
+    fn tile_layout(&self) -> Vec<(u32, Rect, Option<(bool, Rect)>)> {
+        let ids: Vec<u32> = self
+            .tile_order
+            .iter()
+            .copied()
+            .filter(|i| self.windows.iter().any(|w| w.id == *i && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max))
+            .collect();
+        // Abstände aus Einstellungen → Fenster (work_area hat schon 8 px Rand)
+        let out = (self.px(self.settings.num("windows.gaps_out", 12.0)) - self.px(8.0)).max(0);
+        let gin = self.tile_gap();
+        let mut rest = self.work_area().inset(out);
+        let n = ids.len();
+        let mut v = Vec::with_capacity(n);
+        for (i, id) in ids.into_iter().enumerate() {
+            if i + 1 == n {
+                v.push((id, rest, None));
+                break;
+            }
+            let ratio = self.tile_ratio.get(&id).copied().unwrap_or(0.5);
+            let place = rest;
+            let side = place.w >= place.h;
+            let r = if side {
+                let a = ((place.w - gin) as f32 * ratio) as i32;
+                rest = Rect::new(place.x + a + gin, place.y, place.w - a - gin, place.h);
+                Rect::new(place.x, place.y, a, place.h)
+            } else {
+                let a = ((place.h - gin) as f32 * ratio) as i32;
+                rest = Rect::new(place.x, place.y + a + gin, place.w, place.h - a - gin);
+                Rect::new(place.x, place.y, place.w, a)
+            };
+            v.push((id, r, Some((side, place))));
+        }
+        v
+    }
+
+    /// Tiling: Kante ziehen verschiebt die Teilung, die Nachbarn rücken mit.
+    /// Kanten am Bildschirmrand oder an der Leiste bleiben fest.
+    fn tile_resize(&mut self, id: u32, edges: u8, start: Rect, dx: i32, dy: i32) {
+        let gin = self.tile_gap();
+        // (Kante, nebeneinander?, eigene Teilung?, neue Lage der Trennlinie)
+        for (edge, side, own, pos) in [
+            (1u8, true, false, start.x + dx - gin),
+            (2, true, true, start.right() + dx),
+            (4, false, false, start.y + dy - gin),
+            (8, false, true, start.bottom() + dy),
+        ] {
+            if edges & edge == 0 {
+                continue;
+            }
+            let l = self.tile_layout();
+            let Some(k) = l.iter().position(|t| t.0 == id) else { return };
+            let matches = |t: &&(u32, Rect, Option<(bool, Rect)>)| t.2.is_some_and(|(s, _)| s == side);
+            // Rechts/unten teilt das Fenster selbst, links/oben ein früheres Fenster
+            let hit = if own { l.get(k).filter(matches) } else { l[..k].iter().rev().find(matches) };
+            let Some(&(who, _, Some((_, place)))) = hit else { continue };
+            let (from, total) = if side { (place.x, place.w - gin) } else { (place.y, place.h - gin) };
+            let min = if side { self.px(MIN_W as f32) } else { self.px(MIN_H as f32) + self.title_h() };
+            let min = min.min(total / 2).max(1);
+            let size = (pos - from).clamp(min, (total - min).max(min));
+            // + 0,5: beim Zurückrechnen in Pixel nicht um eins abrutschen
+            self.tile_ratio.insert(who, (size as f32 + 0.5) / total.max(1) as f32);
+        }
+        self.retile();
     }
 
     /// Tiling: gezogenes Fenster mit dem Fenster unter dem Zeiger tauschen
@@ -1633,6 +1690,14 @@ impl Desktop {
             let b = self.tile_order.iter().position(|&i| i == t);
             if let (Some(a), Some(b)) = (a, b) {
                 self.tile_order.swap(a, b);
+                // Die Aufteilung gehört zum Platz, nicht zum Fenster
+                let (ra, rb) = (self.tile_ratio.remove(&id), self.tile_ratio.remove(&t));
+                if let Some(v) = ra {
+                    self.tile_ratio.insert(t, v);
+                }
+                if let Some(v) = rb {
+                    self.tile_ratio.insert(id, v);
+                }
             }
         }
         // zurück (oder an den neuen Platz) gleiten
@@ -2272,6 +2337,12 @@ impl Desktop {
             }
             Some(Drag::Resize { id, edges, sx, sy, start }) => {
                 let (dx, dy) = ((x - sx) as i32, (y - sy) as i32);
+                if self.tiling() {
+                    self.tile_resize(id, edges, start, dx, dy);
+                    return;
+                }
+                // Nie unter die Leiste (oben wie unten)
+                let wa = self.work_area();
                 let (mw, mh) = (self.px(MIN_W as f32), self.px(MIN_H as f32) + self.title_h());
                 let mut r = start;
                 if edges & 1 != 0 {
@@ -2283,12 +2354,13 @@ impl Desktop {
                     r.w = (start.w + dx).max(mw);
                 }
                 if edges & 4 != 0 {
-                    let ny = (start.y + dy).min(start.bottom() - mh).max(self.bar_rect().bottom() - self.px(40.0));
+                    let ny = (start.y + dy).min(start.bottom() - mh).max(wa.y.min(start.y));
                     r.h = start.bottom() - ny;
                     r.y = ny;
                 }
                 if edges & 8 != 0 {
-                    r.h = (start.h + dy).max(mh);
+                    let nb = (start.bottom() + dy).min(wa.bottom().max(start.bottom()));
+                    r.h = (nb - start.y).max(mh);
                 }
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
                     w.tile = Tile::Free;
@@ -3314,6 +3386,64 @@ mod tiling_tests {
         assert!(d.grabbing_popups());
         d.set_popup_grab(p, false);
         assert!(!d.grabbing_popups());
+    }
+
+    fn frame(d: &Desktop, id: u32) -> Rect {
+        d.windows.iter().find(|w| w.id == id).unwrap().frame
+    }
+
+    /// Kante ziehen: von der Kantenmitte um (dx, dy)
+    fn ziehen(d: &mut Desktop, id: u32, edges: u8, dx: f32, dy: f32) {
+        let f = frame(d, id);
+        let (x, y) = ((f.x + f.w / 2) as f32, (f.y + f.h / 2) as f32);
+        d.pointer_motion(x, y);
+        d.begin_resize(id, edges);
+        d.pointer_motion(x + dx, y + dy);
+        d.button(0x110, false, 0);
+    }
+
+    #[test]
+    fn groesse_aendern_endet_an_der_leiste() {
+        for style in ["island", "full"] {
+            for pos in ["top", "bottom"] {
+                let mut d = Desktop::new(1280, 800, "/nicht/da");
+                d.settings.set("bar.style", style);
+                d.settings.set("bar.position", pos);
+                let a = d.add_window("A", "a", 500, 400, true, 0);
+                ziehen(&mut d, a, 4, 0.0, -700.0);
+                ziehen(&mut d, a, 8, 0.0, 700.0);
+                let (f, wa) = (frame(&d, a), d.work_area());
+                assert_eq!((f.y, f.bottom()), (wa.y, wa.bottom()), "{style} {pos}");
+                assert!(!f.overlaps(&d.bar_rect()), "{style} {pos}: {f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tiling_kante_verschiebt_die_teilung() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("windows.tiling", "true");
+        let a = d.add_window("A", "a", 500, 400, true, 0);
+        let b = d.add_window("B", "b", 500, 400, true, 0);
+        let c = d.add_window("C", "c", 500, 400, true, 0);
+        let (fa, fb, fc) = (frame(&d, a), frame(&d, b), frame(&d, c));
+        // Außenkanten bleiben fest
+        ziehen(&mut d, a, 4, 0.0, -300.0);
+        ziehen(&mut d, c, 8, 0.0, 300.0);
+        assert_eq!((frame(&d, a), frame(&d, b), frame(&d, c)), (fa, fb, fc));
+        // Rechte Kante von A: B und C rücken mit
+        ziehen(&mut d, a, 2, 100.0, 0.0);
+        assert_eq!(frame(&d, a).right(), fa.right() + 100);
+        assert_eq!((frame(&d, b).x, frame(&d, c).x), (fb.x + 100, fc.x + 100));
+        // Linke Kante von C bewegt dieselbe Linie zurück
+        ziehen(&mut d, c, 1, -100.0, 0.0);
+        assert_eq!((frame(&d, a), frame(&d, b), frame(&d, c)), (fa, fb, fc));
+        // Obere Kante von C: B wird kleiner; ganz nach oben bleibt B eine Mindesthöhe
+        ziehen(&mut d, c, 4, 0.0, -50.0);
+        assert_eq!((frame(&d, b).bottom(), frame(&d, c).y), (fb.bottom() - 50, fc.y - 50));
+        ziehen(&mut d, c, 4, 0.0, -2000.0);
+        assert!(frame(&d, b).h > 0 && frame(&d, c).y > frame(&d, b).bottom());
+        assert!([a, b, c].iter().all(|&i| !frame(&d, i).overlaps(&d.bar_rect())));
     }
 
     #[test]
