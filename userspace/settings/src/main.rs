@@ -406,6 +406,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 rows: vec![
                     row("Abdunkeln nach", Range("power.dim_after", 0.0, 30.0, 0, " min")),
                     row("Ausschalten nach", Range("power.screen_off_after", 0.0, 60.0, 0, " min")),
+                    row("Ruhemodus nach", Range("power.sleep_after", 0.0, 180.0, 0, " min")),
                 ],
             },
             Group { title: "Mitteilungen", rows: vec![row("Nicht stören", Switch("notifications.dnd"))] },

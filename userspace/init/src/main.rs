@@ -12,6 +12,7 @@
 //! auf einen Neustart wartet. Im Leerlauf braucht init also keine CPU-Zeit.
 
 mod medien;
+mod ruhe;
 mod auth;
 mod services;
 mod storage;
@@ -215,6 +216,18 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
                 Some(r)
             }
             _ => None,
+        };
+        // Ruhemodus: kehrt erst nach dem Aufwachen zurück
+        let answer = if cmd.trim() == "ruhe" {
+            let ok = ruhe::sleep();
+            // WLAN und Adresse frisch holen, Geräte können neu angemeldet sein
+            fix_device_permissions();
+            if ok {
+                sup.restart("net");
+            }
+            Some(if ok { "ok" } else { "fehler" })
+        } else {
+            answer
         };
         if let Some(a) = answer {
             let _ = lsys::reply(fd, a.as_bytes(), &msg);

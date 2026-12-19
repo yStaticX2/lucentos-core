@@ -191,10 +191,12 @@ impl Service {
             .stderr(stderr);
         let (uid, gid, groups) = (user.uid, user.gid, user.groups.clone());
         // Läuft im Kind nach fork(), vor exec(): eigene Sitzung und Benutzerrechte.
-        // Die Standardbibliothek setzt die Signalmaske selbst zurück.
+        // init blockiert Signale für sein signalfd, und Kinder erben das: Ohne Zurücksetzen käme
+        // in keinem Programm SIGTERM, SIGCHLD oder Strg+C an.
         unsafe {
             cmd.pre_exec(move || {
                 let _ = lsys::setsid();
+                let _ = lsys::sigprocmask(lsys::SIG_SETMASK, 0);
                 if uid != 0 {
                     let fail = |_| std::io::Error::from_raw_os_error(1);
                     lsys::setgroups(&groups).map_err(fail)?;

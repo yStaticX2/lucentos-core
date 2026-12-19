@@ -16,6 +16,8 @@ pub enum Icon {
     Cpu,
     Search,
     Power,
+    /// Mondsichel (Ruhemodus)
+    Moon,
     Restart,
     Lock,
     Close,
@@ -88,6 +90,7 @@ fn layers(icon: Icon) -> Vec<Layer> {
         )],
         Icon::Eject => vec![Stroke("M6 14L12 7L18 14zM6 18h12", 2.0)],
         Icon::Search => vec![Stroke("M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0zM15.5 15.5L20 20", 2.0)],
+        Icon::Moon => vec![Stroke("M20 14.2A8.2 8.2 0 1 1 9.8 4A6.6 6.6 0 0 0 20 14.2z", 2.0)],
         Icon::Power => vec![Stroke("M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0", 2.0)],
         Icon::Restart => vec![Stroke("M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5", 2.0)],
         Icon::Lock => vec![

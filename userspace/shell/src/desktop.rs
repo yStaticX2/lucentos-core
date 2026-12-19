@@ -29,6 +29,8 @@ pub enum Action {
     Launch(String),
     PowerOff,
     Reboot,
+    /// Ruhemodus: sperren, dann schlafen
+    Sleep,
     Lock,
     /// Passwort vom Sperrbildschirm prüfen lassen
     Unlock(String),
@@ -250,6 +252,8 @@ pub struct Desktop {
     last_input: u64,
     /// 0 aktiv, 1 abgedunkelt, 2 Bildschirm aus
     idle: u8,
+    /// Dann geht der PC in den Ruhemodus (kurz nach dem Wunsch, damit die Sperre schon zu sehen ist)
+    sleep_at: Option<u64>,
     dim: Anim,
     /// Arbeitsfläche wechseln: Fenster gleiten seitlich (vorherige Fläche, Fortschritt)
     ws_from: u8,
@@ -351,6 +355,7 @@ impl Desktop {
             notes: Notes::default(),
             last_input: 0,
             idle: 0,
+            sleep_at: None,
             dim: Anim::fixed(0.0),
             ws_from: 0,
             ws_anim: Anim::fixed(1.0),
@@ -839,6 +844,7 @@ impl Desktop {
             e("Terminal", None, Some(Action::Launch("/bin/lucent-term".into()))),
             e("", None, None),
             e("Sperren", Some(Icon::Lock), Some(Action::Lock)),
+            e("Ruhemodus", Some(Icon::Moon), Some(Action::Sleep)),
             e("Neu starten …", Some(Icon::Restart), Some(Action::Reboot)),
             e("Ausschalten …", Some(Icon::Power), Some(Action::PowerOff)),
         ]
@@ -926,8 +932,9 @@ impl Desktop {
             hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
-        let sys: [(&str, &str, Icon, Action); 3] = [
+        let sys: [(&str, &str, Icon, Action); 4] = [
             ("Sperren", "sperren lock bildschirm", Icon::Lock, Action::Lock),
+            ("Ruhemodus", "ruhemodus schlafen energie sparen standby suspend sleep", Icon::Moon, Action::Sleep),
             ("Neu starten", "neu starten neustart reboot restart", Icon::Restart, Action::Reboot),
             ("Ausschalten", "ausschalten herunterfahren shutdown poweroff", Icon::Power, Action::PowerOff),
         ];
@@ -3195,7 +3202,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand
@@ -3203,6 +3210,25 @@ impl Desktop {
     fn idle_at(&self, key: &str) -> Option<u64> {
         let min = self.settings.num(key, 0.0);
         (min > 0.0).then(|| self.last_input + (min * 60_000.0) as u64)
+    }
+
+    /// Ruhemodus vorbereiten.
+    pub fn sleep_soon(&mut self, now: u64) {
+        self.overlay = Overlay::None;
+        self.sleep_at = Some(now + if self.idle == 2 { 0 } else { 500 });
+        self.damage_all();
+    }
+
+    /// Jetzt schlafen gehen? (einmal `true` je Wunsch)
+    pub fn sleep_due(&mut self, now: u64) -> bool {
+        if self.sleep_at.is_some_and(|t| now >= t) {
+            self.sleep_at = None;
+            return true;
+        }
+        if self.sleep_at.is_none() && self.idle_at("power.sleep_after").is_some_and(|t| now >= t) && !self.actions.contains(&Action::Sleep) {
+            self.actions.push(Action::Sleep);
+        }
+        false
     }
 
     /// Eingabe: Ruhezustand beenden. Gibt true zurück, wenn der Bildschirm aus war.

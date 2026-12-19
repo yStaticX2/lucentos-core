@@ -35,7 +35,7 @@ ACCEL="tcg"
 echo "QEMU mit $ACCEL"
 
 qemu-system-x86_64 \
-  -machine q35,accel="$ACCEL" -m 1024 -smp 2 \
+  -machine q35,accel="$ACCEL" -global ICH9-LPC.disable_s3=0 -m 1024 -smp 2 \
   -bios /usr/share/ovmf/OVMF.fd \
   -drive file="$DISK",format=raw,if=virtio \
   -vga std \
@@ -133,6 +133,22 @@ tippe $PW ret
 sleep 3
 shot entsperrt
 
+# Ruhemodus über die Suche, mit dem Netzschalter wecken: danach gesperrt, Bild und Netz wieder da
+mon "sendkey meta_l"; sleep 2
+tippe r u h e m ret
+zustand() { printf 'info status\n' | socat -t 2 - UNIX-CONNECT:"$MON" | tr -d '\r' | grep -a 'VM status'; }
+for _ in $(seq 30); do zustand | grep -q suspended && break; sleep 1; done
+zustand | tee "$DIR/ruhe.txt"
+NETZ=$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")
+sleep 5
+mon "system_wakeup"
+for _ in $(seq 40); do grep -a -q "lucent-init: aufgewacht" "$DIR/serial.log" && [ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && break; sleep 1; done
+[ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && echo "netz wieder da" >> "$DIR/ruhe.txt"
+shot ruhe-aufgewacht
+tippe $PW ret
+sleep 3
+shot ruhe-entsperrt
+
 # Bildschirmmodus wechseln, nicht bestätigen: nach 15 s kommt der alte Modus zurück (gesperrt)
 # „-“ liegt bei deutscher Belegung auf der US-Taste „slash“
 tippe l u c e n t slash s e t t i n g s spc m o d u s spc 1 0 2 4 x 7 6 8 ret
@@ -166,6 +182,10 @@ grep -q "lucent-shell: 1024x768 @" "$DIR/serial.log" || { echo "FEHLER: Desktop 
 FIRST=$(grep -a -m1 -o "lucent-shell: [0-9]*x[0-9]* @" "$DIR/serial.log")
 AFTER=$(grep -a -A100000 "lucent-shell: 1024x768 @" "$DIR/serial.log" | grep -a -o "lucent-shell: [0-9]*x[0-9]* @" | sed -n 2p)
 [ "$AFTER" = "$FIRST" ] || { echo "FEHLER: Modus nicht zurückgestellt ($FIRST → $AFTER)"; exit 1; }
+
+grep -q suspended "$DIR/ruhe.txt" || { echo "FEHLER: Ruhemodus nicht erreicht"; exit 1; }
+grep -a -q "lucent-init: aufgewacht nach" "$DIR/serial.log" || { echo "FEHLER: nicht aus dem Ruhemodus aufgewacht"; exit 1; }
+grep -q "netz wieder da" "$DIR/ruhe.txt" || { echo "FEHLER: nach dem Ruhemodus kein Netz"; exit 1; }
 
 # Neuigkeiten: genau einmal (nach dem Bestätigen nicht mehr, auch nicht nach dem Neustart)
 N=$(grep -a -c "lucent-shell: Neuigkeiten für Build" "$DIR/serial.log" || true)

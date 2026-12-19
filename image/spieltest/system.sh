@@ -30,6 +30,7 @@ curl -s -T b.txt http://10.0.2.2:8099/b.txt
   s=$(date +%s%N); flatpak --user run --no-a11y-bus --command=true $ID; echo "LEERSTART: $(( ($(date +%s%N) - s) / 1000000 )) ms"
   echo "BT-BUS: $(DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/lucent-bt/bus timeout 10 dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c org.bluez) $(ls /run/dbus 2>/dev/null)"
   echo "DIENST: $(timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames | grep -c 'portal.desktop.lucent\|FileManager1')"
+  echo "SIGNALE: $(grep -h SigBlk /proc/self/status | cut -f2)"
   cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
@@ -135,6 +136,7 @@ datei c.txt 60; sleep 1; text "lucent-box bericht; lucent-box run bash c"; datei
 [ "${MESSEN:-}" = 1 ] && { mon "sendkey meta_l-q"; sleep 1; mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash d; lucent-box run bash e"; datei d.txt 1000; cat "$OUT/d.txt"; }
 grep -q 'PORTAL-ORDNER: .*fuse' "$OUT/c.txt" || { echo "FEHLER: Dokumenten-Portal fehlt in der zweiten App"; ende ende 1; }
 grep -q '^BT-BUS: 1 $' "$OUT/c.txt" || { echo "FEHLER: Bluetooth-Bus läuft nicht richtig"; ende ende 1; }
+grep -q 'SIGNALE: 0000000000000000' "$OUT/c.txt" || { echo "FEHLER: Apps erben blockierte Signale"; ende ende 1; }
 grep -q 'DIENST: 2' "$OUT/c.txt" || { echo "FEHLER: Dateidienst läuft nicht"; ende ende 1; }
 grep -q 'bilder=30 present=00000000' "$OUT/b.txt" && ende ende 0
 echo "FEHLER: Spiel startet im echten System nicht"; ende ende 1
