@@ -34,7 +34,9 @@ curl -s -T Bericht.txt http://10.0.2.2:8099/bericht.txt
 C
 
 L=$(sudo losetup -fP --show "$IMG"); mkdir -p "$W/mnt"
-P=$(lsblk -nrpo NAME,FSTYPE "$L" | awk '$2=="ext4"{print $1}')
+sudo udevadm settle
+P=""; for q in "$L"p*; do [ "$(sudo blkid -p -s TYPE -o value "$q")" = ext4 ] && P="$q"; done
+[ -n "$P" ] || { echo "keine Datenpartition"; sudo sfdisk -l "$L"; exit 1; }
 sudo mount "$P" "$W/mnt" || exit 1
 sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
 sudo umount "$W/mnt"; sudo losetup -d "$L"
