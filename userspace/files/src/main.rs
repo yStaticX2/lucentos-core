@@ -1,15 +1,17 @@
 //! lucent-files – der Dateimanager von LucentOS Core.
 //!
 //! Ordner ansehen, Dateien kopieren/verschieben/umbenennen, Papierkorb, neue Ordner und
-//! Archive entpacken (zip, tar, tar.gz, tar.zst, gz – ohne fremde Programme).
+//! Archive entpacken (zip, tar, tar.gz, tar.zst, gz – ohne fremde Programme). Dazu Rechtsklick-
+//! Menü, Ziehen mit der Maus, eingesteckte Laufwerke sowie Adressleiste und Suche unten.
 //!
 //! `lucent-files --preview bild.png [ordner] [schriftordner]` zeichnet das Fenster als PNG.
 
 mod fsops;
+mod search;
 
 use lucent_pack as pack;
 
-use fsops::{Entry, Job};
+use fsops::{Entry, Job, Medium};
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::icons::{Icon, IconCache};
@@ -19,6 +21,9 @@ use lucent_ui::textedit::{Caret, Out};
 use lucent_ui::theme::Palette;
 use lucent_wayland::client::{Event, Window};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Instant;
 
 const W: i32 = 880;
@@ -27,7 +32,10 @@ const SIDE_W: f32 = 190.0;
 const BAR_H: f32 = 52.0;
 const ROW_H: f32 = 34.0;
 const HEAD_H: f32 = 30.0;
-const FOOT_H: f32 = 30.0;
+/// Statuszeile und darunter die Adressleiste
+const FOOT_H: f32 = 72.0;
+const ADDR_H: f32 = 44.0;
+const MENU_W: f32 = 270.0;
 
 /// Zeichenfläche in logischen Pixeln (wie in den Einstellungen)
 struct Sc<'a> {
@@ -74,12 +82,123 @@ enum Hit {
     Restore,
     Row(usize),
     Empty,
+    /// Teil des Pfads in der Adressleiste
+    Crumb(usize),
+    Address,
+    Find,
+    Scope,
+    FindClose,
+    Eject(usize),
+    Menu(usize),
+    /// Fläche eines Menüs oder Dialogs ohne Knopf
+    Body,
+    /// Alles neben einem offenen Menü oder Dialog
+    Outside,
+    DialogOk,
+    DialogClose,
 }
 
 struct Place {
     name: String,
     path: PathBuf,
     icon: Icon,
+    /// Eingestecktes Laufwerk: Gerät und ob es eingehängt ist
+    dev: Option<(String, bool)>,
+}
+
+/// Was Menü und Tastenkürzel auslösen
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
+    Open,
+    Reveal,
+    OpenPlace(usize),
+    Eject(usize),
+    Extract,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    CopyPath,
+    Rename,
+    Trash,
+    Delete,
+    Restore,
+    EmptyTrash,
+    NewFolder,
+    SelectAll,
+    Hidden,
+    Props,
+    PlaceProps(usize),
+    Line,
+}
+
+struct Menu {
+    x: f32,
+    y: f32,
+    items: Vec<(&'static str, &'static str, Act, bool)>,
+}
+
+/// Linke Taste auf einer Zeile gedrückt; ab ein paar Pixeln wird daraus ein Ziehen
+struct Drag {
+    from: (f32, f32),
+    items: Vec<PathBuf>,
+    active: bool,
+}
+
+/// Dateien, Ordner, Bytes
+type Sum = (u64, u64, u64);
+
+/// Eigenschaften oder Rückfrage vor dem endgültigen Löschen
+struct Dialog {
+    title: String,
+    icon: Icon,
+    rows: Vec<(&'static str, String)>,
+    sum: Option<(Receiver<Sum>, Arc<AtomicBool>)>,
+    delete: Option<Vec<PathBuf>>,
+}
+
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        if let Some((_, stop)) = &self.sum {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Suchfeld in der Adressleiste
+struct Find {
+    text: String,
+    caret: Caret,
+    focus: bool,
+    everywhere: bool,
+    run: Option<search::Search>,
+}
+
+impl Clip {
+    /// Gemeinsame Datei aller Dateifenster: kopieren hier, einfügen dort
+    fn file() -> Option<PathBuf> {
+        std::env::var("XDG_RUNTIME_DIR").ok().map(|d| Path::new(&d).join("lucent-files.clip"))
+    }
+
+    fn encode(&self) -> String {
+        let (kind, v) = match self {
+            Clip::Copy(v) => ("copy", v),
+            Clip::Cut(v) => ("cut", v),
+        };
+        std::iter::once(kind.to_string()).chain(v.iter().map(|p| p.to_string_lossy().into_owned())).collect::<Vec<_>>().join("\0")
+    }
+
+    fn decode(t: &str) -> Option<Clip> {
+        let mut f = t.split('\0');
+        let kind = f.next()?;
+        let v: Vec<PathBuf> = f.filter(|p| p.starts_with('/')).map(PathBuf::from).collect();
+        match kind {
+            _ if v.is_empty() => None,
+            "copy" => Some(Clip::Copy(v)),
+            "cut" => Some(Clip::Cut(v)),
+            _ => None,
+        }
+    }
 }
 
 /// Eingabezeile für „Umbenennen“ und „Neuer Ordner“
@@ -101,7 +220,7 @@ impl Edit {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 enum Clip {
     Copy(Vec<PathBuf>),
     Cut(Vec<PathBuf>),
@@ -139,6 +258,17 @@ struct App {
     icloud_pending: bool,
     dirty: bool,
     view_h: f32,
+    menu: Option<Menu>,
+    drag: Option<Drag>,
+    /// Klick auf eine von mehreren markierten Zeilen: erst beim Loslassen nur diese markieren
+    collapse: Option<usize>,
+    dialog: Option<Dialog>,
+    /// Adresse wird gerade eingetippt
+    addr: Option<(String, Caret)>,
+    find: Option<Find>,
+    crumbs: Vec<PathBuf>,
+    /// Laufwerk, auf das wir warten (true = einhängen)
+    pending: Option<(String, bool)>,
 }
 
 fn home() -> PathBuf {
@@ -158,15 +288,15 @@ impl App {
         for d in ["Dokumente", "Downloads", "Bilder"] {
             let _ = std::fs::create_dir_all(h.join(d));
         }
-        let mut places = vec![Place { name: "Persönlich".into(), path: h.clone(), icon: Icon::Home }];
+        let mut places = vec![Place { name: "Persönlich".into(), path: h.clone(), icon: Icon::Home, dev: None }];
         for (d, icon) in [("Schreibtisch", Icon::Desktop), ("Dokumente", Icon::Doc), ("Downloads", Icon::Download), ("Bilder", Icon::Image), ("Musik", Icon::Music), ("Videos", Icon::Video)] {
             if h.join(d).is_dir() {
-                places.push(Place { name: d.into(), path: h.join(d), icon });
+                places.push(Place { name: d.into(), path: h.join(d), icon, dev: None });
             }
         }
         // iCloud Drive (rclone im Arch-Container, `lucent-box icloud`); immer da, damit man es findet
-        places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud });
-        places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash });
+        places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud, dev: None });
+        places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash, dev: None });
         let mut a = App {
             k: 1.0,
             pal: Palette::from_settings(&settings),
@@ -197,7 +327,17 @@ impl App {
             icloud_pending: false,
             dirty: true,
             view_h: H as f32,
+            menu: None,
+            drag: None,
+            collapse: None,
+            dialog: None,
+            addr: None,
+            find: None,
+            crumbs: Vec::new(),
+            pending: None,
         };
+        a.set_media(fsops::media(&std::fs::read_to_string(fsops::MEDIA).unwrap_or_default()));
+        a.load_clip();
         a.go(start, false);
         a
     }
@@ -206,7 +346,424 @@ impl App {
         self.cwd.starts_with(trash_dir())
     }
 
+    /// Seitenleiste an die eingesteckten Laufwerke anpassen
+    fn set_media(&mut self, v: Vec<Medium>) {
+        let gone: Vec<PathBuf> = self.places.iter().filter(|p| matches!(p.dev, Some((_, true)))).map(|p| p.path.clone()).filter(|p| !v.iter().any(|m| m.mount.as_ref() == Some(p))).collect();
+        self.places.retain(|p| p.dev.is_none());
+        for m in &v {
+            self.places.push(Place { name: m.name.clone(), path: m.mount.clone().unwrap_or_default(), icon: Icon::Usb, dev: Some((m.dev.clone(), m.mount.is_some())) });
+        }
+        self.dirty = true;
+        if gone.iter().any(|g| self.cwd.starts_with(g)) {
+            self.history.retain(|h| !gone.iter().any(|g| h.starts_with(g)));
+            self.go(home(), false);
+        }
+        let Some((dev, mount)) = self.pending.clone() else { return };
+        match v.iter().find(|m| m.dev == dev) {
+            Some(m) if !m.error.is_empty() => self.status = Some((m.error.clone(), false)),
+            Some(Medium { mount: Some(p), .. }) if mount => self.go(p.clone(), true),
+            Some(Medium { mount: None, name, .. }) if !mount => self.status = Some((format!("„{name}“ kann jetzt abgezogen werden"), true)),
+            Some(_) => return,
+            None => {}
+        }
+        self.pending = None;
+    }
+
+    fn ask_medium(&mut self, dev: String, mount: bool) {
+        self.status = Some(match fsops::medium_command(&dev, mount) {
+            Ok(()) => (if mount { "Laufwerk wird geöffnet …" } else { "Laufwerk wird ausgeworfen – bitte noch nicht abziehen …" }.into(), true),
+            Err(e) => (format!("Laufwerk: {e}"), false),
+        });
+        self.pending = Some((dev, mount));
+        self.dirty = true;
+    }
+
+    fn eject(&mut self, i: usize) {
+        let Some(Place { dev: Some((dev, true)), path, .. }) = self.places.get(i) else { return };
+        let (dev, path) = (dev.clone(), path.clone());
+        // Selbst nichts offen halten, sonst gilt es als benutzt
+        if self.cwd.starts_with(&path) {
+            self.go(home(), false);
+        }
+        self.history.retain(|h| !h.starts_with(&path));
+        self.ask_medium(dev, false);
+    }
+
+    fn set_clip(&mut self, c: Option<Clip>) {
+        if let Some(f) = Clip::file() {
+            let _ = match &c {
+                Some(c) => std::fs::write(f, c.encode()),
+                None => std::fs::remove_file(f),
+            };
+        }
+        self.clip = c;
+        self.dirty = true;
+    }
+
+    fn load_clip(&mut self) {
+        if let Some(f) = Clip::file() {
+            let c = std::fs::read_to_string(f).ok().and_then(|t| Clip::decode(&t));
+            self.dirty |= c != self.clip;
+            self.clip = c;
+        }
+    }
+
+    /// Wird gerade etwas gesucht (Trefferliste statt Ordnerinhalt)?
+    fn searching(&self) -> bool {
+        self.find.as_ref().is_some_and(|f| !f.text.trim().is_empty())
+    }
+
+    fn open_find(&mut self, everywhere: bool) {
+        self.addr = None;
+        match &mut self.find {
+            Some(f) => {
+                f.focus = true;
+                f.caret.select_all(&f.text);
+            }
+            None => self.find = Some(Find { text: String::new(), caret: Caret::default(), focus: true, everywhere, run: None }),
+        }
+        self.dirty = true;
+    }
+
+    fn close_find(&mut self) {
+        if self.find.take().is_some() {
+            self.selected.clear();
+            self.scroll = 0.0;
+            self.reload();
+        }
+    }
+
+    fn poll_search(&mut self) {
+        let Some(run) = self.find.as_mut().and_then(|f| f.run.as_mut()) else { return };
+        if run.running {
+            let v = run.poll();
+            self.dirty |= !v.is_empty() || !run.running;
+            self.entries.extend(v);
+        }
+    }
+
+    fn poll_dialog(&mut self) {
+        let Some(d) = &mut self.dialog else { return };
+        let Some((files, dirs, bytes)) = d.sum.as_ref().and_then(|s| s.0.try_recv().ok()) else { return };
+        d.sum = None;
+        for (k, v) in &mut d.rows {
+            match *k {
+                "Größe" => *v = exact(bytes),
+                "Inhalt" => *v = format!("{files} Datei{}, {} Ordner", if files == 1 { "" } else { "en" }, dirs),
+                _ => {}
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Eigenschaften der Auswahl, ohne Auswahl des Ordners selbst
+    fn properties(&mut self, paths: Vec<PathBuf>) {
+        use std::os::unix::fs::MetadataExt;
+        let mut rows = Vec::new();
+        let (mut title, mut icon) = (count(paths.len()), Icon::File);
+        let mut folder = paths.len() > 1;
+        if let [p] = paths.as_slice() {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+            let Some(e) = fsops::entry(p.clone(), name) else { return };
+            folder = e.dir;
+            title = e.name.clone();
+            icon = fsops::icon_for(&e);
+            rows.push(("Art", fsops::kind(&e)));
+            rows.push(("Ort", p.parent().unwrap_or(p).display().to_string()));
+            if let Ok(t) = std::fs::read_link(p) {
+                rows.push(("Verweist auf", t.display().to_string()));
+            }
+            rows.push(("Größe", if e.dir { "wird berechnet …".into() } else { exact(e.size) }));
+            if e.dir {
+                rows.push(("Inhalt", "…".into()));
+            }
+            rows.push(("Geändert", fsops::date(e.mtime)));
+            if let Ok(md) = std::fs::metadata(p) {
+                rows.push(("Rechte", format!("{} ({:o})", fsops::rights(md.mode()), md.mode() & 0o777)));
+            }
+        } else {
+            rows.push(("Größe", "wird berechnet …".into()));
+            rows.push(("Inhalt", "…".into()));
+        }
+        let sum = folder.then(|| {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (halt, own) = (stop.clone(), paths.len() == 1);
+            std::thread::spawn(move || {
+                let mut t = fsops::measure(&paths, &halt);
+                // Den Ordner selbst nicht mitzählen
+                t.1 = t.1.saturating_sub(own as u64);
+                let _ = tx.send(t);
+            });
+            (rx, stop)
+        });
+        self.dialog = Some(Dialog { title, icon, rows, sum, delete: None });
+    }
+
+    fn ask_delete(&mut self, v: Vec<PathBuf>) {
+        if v.is_empty() {
+            return;
+        }
+        let what = match v.as_slice() {
+            [p] => format!("„{}“", p.file_name().unwrap_or_default().to_string_lossy()),
+            _ => count(v.len()),
+        };
+        self.dialog = Some(Dialog { title: "Endgültig löschen?".into(), icon: Icon::Trash, rows: vec![("", what), ("", "Das lässt sich nicht rückgängig machen.".into())], sum: None, delete: Some(v) });
+    }
+
+    fn start_edit(&mut self) {
+        if let Some(&i) = self.selected.last() {
+            if let (Some(e), false) = (self.entries.get(i), self.in_trash()) {
+                self.edit = Some(Edit::new(Some(i), e.name.clone()));
+            }
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        self.dirty = true;
+        let sel = self.sel_paths();
+        // Eine Arbeit nach der anderen
+        if self.job.is_some() && matches!(a, Act::Extract | Act::Paste | Act::Duplicate | Act::Rename | Act::Trash | Act::Delete | Act::Restore | Act::EmptyTrash | Act::NewFolder) {
+            return;
+        }
+        match a {
+            Act::Open => {
+                if let Some(&i) = self.selected.last() {
+                    self.open(i);
+                }
+            }
+            Act::Reveal => {
+                if let Some(p) = sel.first() {
+                    self.show(p.clone());
+                }
+            }
+            Act::OpenPlace(i) => self.open_place(i),
+            Act::Eject(i) => self.eject(i),
+            Act::Extract => {
+                if let Some(p) = sel.into_iter().find(|p| pack::archive::kind(&p.to_string_lossy()).is_some()) {
+                    self.start(Job::extract(p));
+                }
+            }
+            Act::Copy | Act::Cut if !sel.is_empty() => {
+                let cut = a == Act::Cut;
+                self.status = Some((format!("{} {} – mit Strg+V einfügen", count(sel.len()), if cut { "ausgeschnitten" } else { "kopiert" }), true));
+                if !cut {
+                    self.clip_out = Some(sel.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+                }
+                self.set_clip(Some(if cut { Clip::Cut(sel) } else { Clip::Copy(sel) }));
+            }
+            Act::CopyPath if !sel.is_empty() => {
+                self.clip_out = Some(sel.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+                self.status = Some(("Pfad kopiert".into(), true));
+            }
+            Act::Paste if !self.in_trash() => self.paste(),
+            Act::Duplicate if !sel.is_empty() && !self.in_trash() => {
+                let dir = sel[0].parent().map(Path::to_path_buf).unwrap_or_else(|| self.cwd.clone());
+                self.start(Job::copy(sel, dir));
+            }
+            Act::Rename => self.start_edit(),
+            Act::Trash => self.trash(),
+            Act::Delete => self.ask_delete(sel),
+            Act::Restore if !sel.is_empty() => {
+                self.start(Job::restore(sel));
+                self.selected.clear();
+            }
+            Act::EmptyTrash => self.ask_delete(self.entries.iter().map(|e| e.path.clone()).collect()),
+            Act::NewFolder if !self.in_trash() => {
+                self.close_find();
+                self.selected.clear();
+                self.edit = Some(Edit::new(None, pack::archive::free_name(&self.cwd, "Neuer Ordner").file_name().unwrap().to_string_lossy().into_owned()));
+                self.scroll = 0.0;
+            }
+            Act::SelectAll => self.selected = (0..self.entries.len()).collect(),
+            Act::Hidden => {
+                self.show_hidden = !self.show_hidden;
+                self.reload();
+            }
+            Act::Props => self.properties(if sel.is_empty() { vec![self.cwd.clone()] } else { sel }),
+            Act::PlaceProps(i) => {
+                if let Some(p) = self.places.get(i) {
+                    self.properties(vec![p.path.clone()]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_menu(&mut self, h: Hit) {
+        let (x, y) = self.pointer;
+        let line = ("", "", Act::Line, false);
+        let one = self.selected.len() == 1;
+        let items = match h {
+            Hit::Place(i) | Hit::Eject(i) => {
+                let Some(p) = self.places.get(i) else { return };
+                let mut v = vec![("Öffnen", "", Act::OpenPlace(i), true)];
+                if let Some((_, m)) = p.dev {
+                    v.push(("Auswerfen", "", Act::Eject(i), m));
+                }
+                if p.path == trash_dir() {
+                    v.push(("Eigenschaften", "", Act::PlaceProps(i), true));
+                } else {
+                    v.push(line);
+                    v.push(("Eigenschaften", "", Act::PlaceProps(i), p.path.is_dir()));
+                }
+                v
+            }
+            Hit::Row(_) if self.in_trash() => vec![
+                ("Wiederherstellen", "", Act::Restore, true),
+                ("Endgültig löschen …", "Entf", Act::Delete, true),
+                line,
+                ("Eigenschaften", "Alt+Enter", Act::Props, true),
+            ],
+            Hit::Row(_) => {
+                let mut v = vec![("Öffnen", "Enter", Act::Open, one)];
+                if self.searching() {
+                    v.push(("Im Ordner zeigen", "", Act::Reveal, one));
+                }
+                if self.selected.iter().filter_map(|&i| self.entries.get(i)).any(|e| pack::archive::kind(&e.name).is_some()) {
+                    v.push(("Entpacken", "", Act::Extract, true));
+                }
+                v.extend([
+                    line,
+                    ("Ausschneiden", "Strg+X", Act::Cut, true),
+                    ("Kopieren", "Strg+C", Act::Copy, true),
+                    ("Einfügen", "Strg+V", Act::Paste, self.clip.is_some()),
+                    ("Duplizieren", "Strg+D", Act::Duplicate, true),
+                    ("Pfad kopieren", "Strg+Umschalt+C", Act::CopyPath, true),
+                    line,
+                    ("Umbenennen", "F2", Act::Rename, one),
+                    ("In den Papierkorb", "Entf", Act::Trash, true),
+                    ("Endgültig löschen …", "Umschalt+Entf", Act::Delete, true),
+                    line,
+                    ("Eigenschaften", "Alt+Enter", Act::Props, true),
+                ]);
+                v
+            }
+            Hit::Empty if self.in_trash() => vec![("Papierkorb leeren …", "", Act::EmptyTrash, !self.entries.is_empty()), ("Alles auswählen", "Strg+A", Act::SelectAll, true)],
+            Hit::Empty => vec![
+                ("Neuer Ordner", "Strg+Umschalt+N", Act::NewFolder, true),
+                ("Einfügen", "Strg+V", Act::Paste, self.clip.is_some()),
+                line,
+                ("Alles auswählen", "Strg+A", Act::SelectAll, true),
+                (if self.show_hidden { "Versteckte ausblenden" } else { "Versteckte anzeigen" }, "Strg+H", Act::Hidden, true),
+                line,
+                ("Eigenschaften", "Alt+Enter", Act::Props, true),
+            ],
+            _ => return,
+        };
+        self.menu = Some(Menu { x, y, items });
+        self.dirty = true;
+    }
+
+    fn open_place(&mut self, i: usize) {
+        let Some(p) = self.places.get(i) else { return };
+        let path = p.path.clone();
+        if let Some((dev, false)) = p.dev.clone() {
+            self.ask_medium(dev, true);
+        } else if path == home().join("iCloud") && !path.is_dir() {
+            self.open_icloud();
+        } else {
+            self.go(path, true);
+        }
+    }
+
+    /// Ordner der Datei öffnen und sie markieren
+    fn show(&mut self, p: PathBuf) {
+        let Some(dir) = p.parent().map(Path::to_path_buf) else { return };
+        if dir == self.cwd {
+            self.close_find();
+        } else {
+            self.go(dir, true);
+        }
+        if let Some(i) = self.entries.iter().position(|e| e.path == p) {
+            self.selected = vec![i];
+            self.anchor = Some(i);
+            self.keep_visible(i);
+        }
+        self.dirty = true;
+    }
+
+    /// Eingetippte Adresse öffnen
+    fn commit_addr(&mut self) {
+        let Some((t, _)) = self.addr.take() else { return };
+        let p = resolve(&t, &self.cwd);
+        if p.is_dir() {
+            self.find = None;
+            self.go(p, true);
+        } else if p.exists() {
+            self.show(p);
+        } else {
+            self.status = Some((format!("„{}“ gibt es nicht", t.trim()), false));
+        }
+        self.dirty = true;
+    }
+
+    /// Ziel beim Loslassen über `h`; None = hier geht es nicht
+    fn drop_target(&self, h: Option<Hit>) -> Option<PathBuf> {
+        let d = self.drag.as_ref().filter(|d| d.active)?;
+        let p = match h? {
+            Hit::Row(i) => self.entries.get(i).filter(|e| e.dir).map(|e| e.path.clone())?,
+            Hit::Place(i) | Hit::Eject(i) => self.places.get(i).map(|p| p.path.clone())?,
+            Hit::Crumb(i) => self.crumbs.get(i).cloned()?,
+            Hit::Up => self.cwd.parent()?.to_path_buf(),
+            _ => return None,
+        };
+        let trash = p == trash_dir();
+        // Nicht in sich selbst und nicht dorthin, wo es schon liegt
+        let ok = (trash || p.is_dir()) && !d.items.iter().any(|s| p.starts_with(s) || s.parent() == Some(p.as_path()));
+        ok.then_some(p)
+    }
+
+    /// Strg kopiert, Umschalt verschiebt; sonst verschieben, auf andere Laufwerke kopieren
+    fn drop_copies(&self, to: &Path) -> bool {
+        self.mods.ctrl || (!self.mods.shift && self.drag.as_ref().and_then(|d| d.items.first()).is_some_and(|s| !fsops::same_disk(s, to)))
+    }
+
+    fn release(&mut self) {
+        let collapse = self.collapse.take();
+        let target = self.drop_target(self.hover);
+        let Some(d) = &self.drag else { return };
+        if !d.active {
+            if let Some(i) = collapse {
+                self.selected = vec![i];
+                self.anchor = Some(i);
+                self.dirty = true;
+            }
+            self.drag = None;
+            return;
+        }
+        let copy = target.as_ref().is_some_and(|t| self.drop_copies(t));
+        let d = self.drag.take().unwrap();
+        self.dirty = true;
+        let Some(to) = target else { return };
+        if self.job.is_some() {
+            self.status = Some(("Bitte warten, bis die laufende Arbeit fertig ist".into(), false));
+            return;
+        }
+        self.selected.clear();
+        self.start(if to == trash_dir() {
+            Job::trash(d.items)
+        } else if copy {
+            Job::copy(d.items, to)
+        } else {
+            Job::moves(d.items, to)
+        });
+    }
+
     fn reload(&mut self) {
+        if self.searching() {
+            self.entries.clear();
+            self.selected.clear();
+            self.anchor = None;
+            self.edit = None;
+            let hidden = self.show_hidden;
+            let cwd = self.cwd.clone();
+            if let Some(f) = &mut self.find {
+                f.run = Some(search::Search::start(&f.text, if f.everywhere { search::everywhere() } else { vec![cwd] }, hidden));
+            }
+            self.dirty = true;
+            return;
+        }
         let keep: Vec<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         match fsops::list(&self.cwd, self.show_hidden) {
             Ok(v) => self.entries = v,
@@ -231,17 +788,20 @@ impl App {
             self.scroll = 0.0;
             self.edit = None;
             self.status = None;
+            self.find = None;
+            self.addr = None;
+            self.menu = None;
             self.reload();
         }
     }
 
     fn sel_paths(&self) -> Vec<PathBuf> {
-        self.selected.iter().filter_map(|&i| self.entries.get(i)).map(|e| self.cwd.join(&e.name)).collect()
+        self.selected.iter().filter_map(|&i| self.entries.get(i)).map(|e| e.path.clone()).collect()
     }
 
     fn open(&mut self, i: usize) {
         let Some(e) = self.entries.get(i) else { return };
-        let p = self.cwd.join(&e.name);
+        let p = e.path.clone();
         if e.dir {
             self.go(p, true);
         } else if pack::archive::kind(&e.name).is_some() {
@@ -302,11 +862,13 @@ impl App {
     }
 
     fn paste(&mut self) {
+        self.load_clip();
         let Some(c) = self.clip.clone() else { return };
+        self.close_find();
         match c {
             Clip::Copy(v) => self.start(Job::copy(v, self.cwd.clone())),
             Clip::Cut(v) => {
-                self.clip = None;
+                self.set_clip(None);
                 self.start(Job::moves(v, self.cwd.clone()));
             }
         }
@@ -319,7 +881,8 @@ impl App {
         }
         if self.in_trash() {
             // Im Papierkorb: endgültig löschen
-            self.start(Job::delete(v));
+            self.ask_delete(v);
+            return;
         } else {
             self.start(Job::trash(v));
         }
@@ -338,11 +901,11 @@ impl App {
             None => std::fs::create_dir(self.cwd.join(&name)).map(|_| format!("Ordner „{name}“ angelegt")),
             Some(i) => match self.entries.get(i) {
                 Some(e) if e.name != name => {
-                    let to = self.cwd.join(&name);
+                    let to = e.path.with_file_name(&name);
                     if to.exists() {
                         Err(std::io::Error::other("Es gibt schon eine Datei mit diesem Namen"))
                     } else {
-                        std::fs::rename(self.cwd.join(&e.name), to).map(|_| format!("Umbenannt in „{name}“"))
+                        std::fs::rename(&e.path, to).map(|_| format!("Umbenannt in „{name}“"))
                     }
                 }
                 _ => Ok(String::new()),
@@ -418,17 +981,39 @@ impl App {
         cv.fill_rect(Rect::new(SIDE_W as i32, 0, 1, h), pal.line);
         self.text(&mut cv, 18.0, 28.0, "Orte", 12.0, pal.text_dim, true);
         let mut y = 38.0;
+        let target = self.drop_target(self.hover);
         for i in 0..self.places.len() {
-            let (name, path, icon) = (self.places[i].name.clone(), self.places[i].path.clone(), self.places[i].icon);
+            let (name, path, icon, dev) = (self.places[i].name.clone(), self.places[i].path.clone(), self.places[i].icon, self.places[i].dev.clone());
+            if dev.is_some() && (i == 0 || self.places[i - 1].dev.is_none()) {
+                y += 22.0;
+                self.text(&mut cv, 18.0, y, "Geräte", 12.0, pal.text_dim, true);
+                y += 10.0;
+            }
             let r = Rect::new(8, y as i32, SIDE_W as i32 - 16, 32);
-            let on = self.cwd == path || (path != home() && self.cwd.starts_with(&path));
-            if on || self.hover == Some(Hit::Place(i)) {
+            let there = !path.as_os_str().is_empty();
+            let on = there && (self.cwd == path || (path != home() && self.cwd.starts_with(&path)));
+            let hover = matches!(self.hover, Some(Hit::Place(j) | Hit::Eject(j)) if j == i);
+            if on || hover {
                 cv.fill_rrect(r, 8.0, if on { pal.hover } else { pal.hover.mul_alpha(0.6) });
             }
+            if hover && target.is_some() {
+                cv.stroke_rrect(r, 8.0, pal.accent);
+            }
             let ic = if icon == Icon::Cloud { Color::rgb(0x64, 0xD2, 0xFF) } else { pal.accent };
-            self.icon(&mut cv, icon, 18.0, y + 8.0, 16.0, ic);
-            self.text(&mut cv, 44.0, y + 21.0, &name, 13.0, pal.text, on);
+            let out = matches!(dev, Some((_, true)));
+            let dim = matches!(dev, Some((_, false)));
+            self.icon(&mut cv, icon, 18.0, y + 8.0, 16.0, if dim { ic.mul_alpha(0.55) } else { ic });
+            let t = self.fit(&name, 13.0, SIDE_W - 60.0 - if out { 24.0 } else { 0.0 });
+            self.text(&mut cv, 44.0, y + 21.0, &t, 13.0, pal.text, on);
             self.hits.push((r, Hit::Place(i)));
+            if out {
+                let er = Rect::new(SIDE_W as i32 - 38, y as i32 + 3, 26, 26);
+                if self.hover == Some(Hit::Eject(i)) {
+                    cv.fill_rrect(er, 6.0, pal.hover);
+                }
+                self.icon(&mut cv, Icon::Eject, SIDE_W - 33.0, y + 8.0, 16.0, pal.text_dim);
+                self.hits.push((er, Hit::Eject(i)));
+            }
             y += 34.0;
         }
 
@@ -479,7 +1064,9 @@ impl App {
             ry += ROW_H;
         }
         if self.entries.is_empty() && self.edit.is_none() {
-            let m = if self.in_trash() { "Der Papierkorb ist leer" } else { "Dieser Ordner ist leer" };
+            let m = if self.searching() {
+                if self.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running)) { "Suche läuft …" } else { "Nichts gefunden" }
+            } else if self.in_trash() { "Der Papierkorb ist leer" } else { "Dieser Ordner ist leer" };
             let mw = self.measure(m, 14.0);
             self.text(&mut cv, lx + (lw - mw) / 2.0, top + 80.0, m, 14.0, pal.text_dim, false);
         }
@@ -490,6 +1077,13 @@ impl App {
         let foot = match (&self.status, &self.job) {
             (Some((m, _)), Some(_)) => format!("{m} …"),
             (Some((m, _)), None) => m.clone(),
+            _ if self.searching() && self.selected.is_empty() => {
+                let f = self.find.as_ref().unwrap();
+                let n = self.entries.len();
+                let wo = if f.everywhere { "überall" } else { "in diesem Ordner" };
+                let more = if f.run.as_ref().is_some_and(|r| r.running) { " – suche weiter …" } else if n >= search::MAX { " – es gibt noch mehr, bitte genauer suchen" } else { "" };
+                format!("{n} Treffer {wo}{more}")
+            }
             _ => {
                 let n = self.entries.len();
                 let s = self.selected.len();
@@ -506,7 +1100,223 @@ impl App {
             _ => pal.text_dim,
         };
         let foot = self.fit(&foot, 12.0, w as f32 - lx - 20.0);
-        self.text(&mut cv, lx, h as f32 - 10.0, &foot, 12.0, fc, false);
+        self.text(&mut cv, lx, h as f32 - ADDR_H - 9.0, &foot, 12.0, fc, false);
+        self.draw_address(&mut cv, w as f32, h as f32);
+        if self.drag.as_ref().is_some_and(|d| d.active) {
+            self.draw_drag(&mut cv, w as f32, h as f32, target);
+        }
+        if self.menu.is_some() {
+            self.draw_menu(&mut cv, w, h);
+        }
+        if self.dialog.is_some() {
+            self.draw_dialog(&mut cv, w, h);
+        }
+    }
+
+    /// Textfeld mit Markierung und Schreibmarke; verschiebt sich, damit die Marke sichtbar bleibt
+    fn field(&self, cv: &mut Sc, r: Rect, text: &str, c: Caret) {
+        let pal = &self.pal;
+        let (x, w) = (r.x as f32, r.w as f32);
+        let at = |p: usize| self.measure(&text[..p.min(text.len())], 13.0);
+        let off = (at(c.pos) + 4.0 - w).max(0.0);
+        cv.set_clip(r);
+        if c.has_sel() {
+            let (a, b) = c.range();
+            cv.fill_rrect(Rect::new((x + at(a) - off) as i32, r.y + 5, (at(b) - at(a)).max(1.0) as i32, r.h - 10), 3.0, pal.accent.with_alpha(0.35));
+        }
+        self.text(cv, x - off, r.y as f32 + 19.5, text, 13.0, pal.text, false);
+        cv.fill_rect(Rect::new((x + at(c.pos) - off) as i32, r.y + 7, 2, 15), pal.accent);
+        cv.cv.reset_clip();
+    }
+
+    /// Unten: Pfad zum Anklicken oder Eintippen, rechts die Suche
+    fn draw_address(&mut self, cv: &mut Sc, w: f32, h: f32) {
+        let pal = self.pal.clone();
+        let y = h - ADDR_H + 5.0;
+        let x0 = SIDE_W + 10.0;
+        let fw = if self.find.is_some() { ((w - x0) * 0.55).min(380.0) } else { 110.0 };
+        let fx = w - 10.0 - fw;
+        let bar = Rect::new(x0 as i32, y as i32, (fx - 8.0 - x0) as i32, 30);
+        cv.fill_rrect(bar, 8.0, pal.hover.mul_alpha(0.7));
+        self.hits.push((bar, Hit::Address));
+        if let Some((t, c)) = self.addr.clone() {
+            cv.stroke_rrect(bar, 8.0, pal.accent);
+            self.field(cv, Rect::new(bar.x + 10, bar.y, bar.w - 20, bar.h), &t, c);
+        } else {
+            let h0 = home();
+            let mut v: Vec<(String, PathBuf)> = Vec::new();
+            for p in self.cwd.ancestors() {
+                if p == h0 {
+                    v.push(("Persönlich".into(), h0.clone()));
+                    break;
+                }
+                v.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "System".into()), p.to_path_buf()));
+                if p == trash_dir() {
+                    v.last_mut().unwrap().0 = "Papierkorb".into();
+                    break;
+                }
+            }
+            v.reverse();
+            // Zu lang? Dann fällt der Anfang weg
+            let room = bar.w as f32 - 16.0;
+            let wide = |v: &[(String, PathBuf)]| v.iter().map(|c| self.measure(&c.0, 13.0).min(220.0) + 26.0).sum::<f32>();
+            let mut skip = 0;
+            while skip + 1 < v.len() && wide(&v[skip..]) > room {
+                skip += 1;
+            }
+            self.crumbs = v.iter().map(|c| c.1.clone()).collect();
+            let target = self.drop_target(self.hover);
+            let mut x = bar.x as f32 + 5.0;
+            cv.set_clip(bar);
+            for (i, (name, _)) in v.iter().enumerate().skip(skip) {
+                let t = self.fit(name, 13.0, 220.0);
+                let tw = self.measure(&t, 13.0);
+                let r = Rect::new(x as i32, bar.y + 3, (tw + 12.0) as i32, 24);
+                if self.hover == Some(Hit::Crumb(i)) {
+                    cv.fill_rrect(r, 6.0, pal.hover);
+                    if target.is_some() {
+                        cv.stroke_rrect(r, 6.0, pal.accent);
+                    }
+                }
+                let last = i + 1 == v.len();
+                self.text(cv, x + 6.0, y + 19.5, &t, 13.0, if last { pal.text } else { pal.text_dim }, false);
+                self.hits.push((r, Hit::Crumb(i)));
+                x += tw + 12.0;
+                if !last {
+                    self.icon(cv, Icon::Chevron, x + 1.0, y + 9.0, 12.0, pal.text_dim);
+                    x += 14.0;
+                }
+            }
+            cv.cv.reset_clip();
+        }
+        let fr = Rect::new(fx as i32, y as i32, fw as i32, 30);
+        cv.fill_rrect(fr, 8.0, if self.hover == Some(Hit::Find) { pal.hover } else { pal.hover.mul_alpha(0.7) });
+        self.icon(cv, Icon::Search, fx + 9.0, y + 8.0, 14.0, pal.text_dim);
+        self.hits.push((fr, Hit::Find));
+        let Some(f) = &self.find else {
+            self.text(cv, fx + 30.0, y + 19.5, "Suchen", 13.0, pal.text_dim, false);
+            return;
+        };
+        let (text, caret, focus, everywhere) = (f.text.clone(), f.caret, f.focus, f.everywhere);
+        let label = if everywhere { "Überall" } else { "Dieser Ordner" };
+        let lw = self.measure(label, 12.0) + 16.0;
+        let sr = Rect::new((fx + fw - 30.0 - lw) as i32, y as i32 + 4, lw as i32, 22);
+        let inner = Rect::new(fx as i32 + 30, y as i32, sr.x - fx as i32 - 36, 30);
+        if focus {
+            cv.stroke_rrect(fr, 8.0, pal.accent);
+            self.field(cv, inner, &text, caret);
+        } else {
+            let t = self.fit(&text, 13.0, inner.w as f32);
+            self.text(cv, inner.x as f32, y + 19.5, &t, 13.0, pal.text, false);
+        }
+        cv.fill_rrect(sr, 6.0, if everywhere { pal.accent.with_alpha(0.85) } else { pal.hover });
+        self.text(cv, sr.x as f32 + 8.0, y + 19.0, label, 12.0, if everywhere { Color::WHITE } else { pal.text }, false);
+        self.hits.push((sr, Hit::Scope));
+        let cr = Rect::new((fx + fw) as i32 - 27, y as i32 + 3, 24, 24);
+        self.icon(cv, Icon::Close, cr.x as f32 + 6.0, cr.y as f32 + 6.0, 12.0, pal.text_dim);
+        self.hits.push((cr, Hit::FindClose));
+    }
+
+    fn panel(&self, cv: &mut Sc, r: Rect) {
+        for i in 1..5 {
+            cv.fill_rrect(Rect::new(r.x - i, r.y - i + 3, r.w + 2 * i, r.h + 2 * i), 12.0 + i as f32, Color::rgb(0, 0, 0).with_alpha(0.07));
+        }
+        cv.fill_rrect(r, 12.0, self.pal.window_solid);
+        cv.fill_rrect(r, 12.0, self.pal.card);
+        cv.stroke_rrect(r, 12.0, self.pal.line);
+    }
+
+    fn draw_drag(&mut self, cv: &mut Sc, w: f32, h: f32, target: Option<PathBuf>) {
+        let pal = self.pal.clone();
+        let n = self.drag.as_ref().map(|d| d.items.len()).unwrap_or(0);
+        let label = match &target {
+            Some(t) if *t == trash_dir() => format!("{} in den Papierkorb", count(n)),
+            Some(t) => {
+                let to = if *t == home() { "Persönlich".into() } else { t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "System".into()) };
+                format!("{} nach „{to}“ {}", count(n), if self.drop_copies(t) { "kopieren" } else { "verschieben" })
+            }
+            None => count(n),
+        };
+        let label = self.fit(&label, 12.5, 320.0);
+        let tw = self.measure(&label, 12.5) + 24.0;
+        let (x, y) = ((self.pointer.0 + 14.0).min(w - tw - 6.0), (self.pointer.1 + 14.0).min(h - 34.0));
+        let r = Rect::new(x as i32, y as i32, tw as i32, 28);
+        cv.fill_rrect(r, 8.0, if target.is_some() { pal.accent } else { pal.window_solid });
+        cv.stroke_rrect(r, 8.0, pal.line);
+        self.text(cv, x + 12.0, y + 18.5, &label, 12.5, if target.is_some() { Color::WHITE } else { pal.text }, false);
+    }
+
+    fn draw_menu(&mut self, cv: &mut Sc, w: i32, h: i32) {
+        let pal = self.pal.clone();
+        let Some(m) = &self.menu else { return };
+        let items = m.items.clone();
+        let height: f32 = 12.0 + items.iter().map(|i| if i.2 == Act::Line { 9.0 } else { 28.0 }).sum::<f32>();
+        let x = m.x.min(w as f32 - MENU_W - 8.0).max(4.0);
+        let mut y = m.y.min(h as f32 - height - 8.0).max(4.0);
+        let r = Rect::new(x as i32, y as i32, MENU_W as i32, height as i32);
+        self.panel(cv, r);
+        self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
+        self.hits.push((r, Hit::Body));
+        y += 6.0;
+        for (i, (label, key, act, enabled)) in items.into_iter().enumerate() {
+            if act == Act::Line {
+                cv.fill_rect(Rect::new(x as i32 + 12, y as i32 + 4, MENU_W as i32 - 24, 1), pal.line);
+                y += 9.0;
+                continue;
+            }
+            let ir = Rect::new(x as i32 + 6, y as i32, MENU_W as i32 - 12, 28);
+            let on = enabled && self.hover == Some(Hit::Menu(i));
+            if on {
+                cv.fill_rrect(ir, 7.0, pal.accent.with_alpha(0.9));
+            }
+            let danger = matches!(act, Act::Delete | Act::EmptyTrash);
+            let c = if on { Color::WHITE } else if !enabled { pal.text_dim.mul_alpha(0.5) } else if danger { Color::rgb(0xFF, 0x6B, 0x60) } else { pal.text };
+            self.text(cv, x + 16.0, y + 18.5, label, 13.0, c, false);
+            let kw = self.measure(key, 12.0);
+            self.text(cv, x + MENU_W - 16.0 - kw, y + 18.5, key, 12.0, if on { Color::WHITE.with_alpha(0.8) } else { pal.text_dim.mul_alpha(if enabled { 1.0 } else { 0.5 }) }, false);
+            if enabled {
+                self.hits.push((ir, Hit::Menu(i)));
+            }
+            y += 28.0;
+        }
+    }
+
+    fn draw_dialog(&mut self, cv: &mut Sc, w: i32, h: i32) {
+        let pal = self.pal.clone();
+        let Some(d) = &self.dialog else { return };
+        let (title, icon, rows, ask) = (d.title.clone(), d.icon, d.rows.clone(), d.delete.is_some());
+        let dw = 440.min(w - 24);
+        let dh = 112 + rows.len() as i32 * 24;
+        let r = Rect::new((w - dw) / 2, ((h - dh) / 2).max(4), dw, dh);
+        cv.fill_rect(Rect::new(0, 0, w, h), Color::rgb(0, 0, 0).with_alpha(0.35));
+        self.panel(cv, r);
+        self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
+        self.hits.push((r, Hit::Body));
+        let (x, mut y) = (r.x as f32 + 22.0, r.y as f32 + 36.0);
+        self.icon(cv, icon, x, y - 16.0, 22.0, if ask { Color::rgb(0xFF, 0x6B, 0x60) } else { pal.accent });
+        let t = self.fit(&title, 16.0, dw as f32 - 86.0);
+        self.text(cv, x + 34.0, y + 1.0, &t, 16.0, pal.text, true);
+        y += 32.0;
+        for (k, v) in &rows {
+            let vx = if k.is_empty() { x + 34.0 } else { x + 110.0 };
+            self.text(cv, x, y, k, 13.0, pal.text_dim, false);
+            let v = self.fit(v, 13.0, r.x as f32 + dw as f32 - 20.0 - vx);
+            self.text(cv, vx, y, &v, 13.0, pal.text, false);
+            y += 24.0;
+        }
+        let mut bx = (r.x + r.w) as f32 - 16.0;
+        let buttons: &[(&str, Hit)] = if ask { &[("Löschen", Hit::DialogOk), ("Abbrechen", Hit::DialogClose)] } else { &[("Schließen", Hit::DialogClose)] };
+        for (label, hit) in buttons {
+            let bw = self.measure(label, 13.0) + 30.0;
+            bx -= bw;
+            let br = Rect::new(bx as i32, r.y + r.h - 44, bw as i32, 30);
+            let red = *hit == Hit::DialogOk;
+            let c = if red { Color::rgb(0xE5, 0x48, 0x3D) } else { pal.hover };
+            cv.fill_rrect(br, 8.0, if self.hover == Some(*hit) { c } else { c.mul_alpha(0.8) });
+            self.text(cv, bx + 15.0, br.y as f32 + 19.5, label, 13.0, if red { Color::WHITE } else { pal.text }, false);
+            self.hits.push((br, *hit));
+            bx -= 8.0;
+        }
     }
 
     fn title(&self) -> String {
@@ -556,8 +1366,11 @@ impl App {
         let pal = self.pal.clone();
         let r = Rect::new(x as i32 - 6, y as i32 + 1, w as i32 + 12, ROW_H as i32 - 2);
         let selected = i.is_some_and(|i| self.selected.contains(&i));
-        let cut = matches!((&self.clip, i), (Some(Clip::Cut(v)), Some(i)) if self.entries.get(i).is_some_and(|e| v.contains(&self.cwd.join(&e.name))));
-        if selected {
+        let cut = matches!((&self.clip, i), (Some(Clip::Cut(v)), Some(i)) if self.entries.get(i).is_some_and(|e| v.contains(&e.path)));
+        if i.is_some() && self.hover == i.map(Hit::Row) && self.drop_target(self.hover).is_some() {
+            cv.fill_rrect(r, 8.0, pal.hover);
+            cv.stroke_rrect(r, 8.0, pal.accent);
+        } else if selected {
             cv.fill_rrect(r, 8.0, pal.accent.with_alpha(0.85));
         } else if i.is_some() && self.hover == i.map(Hit::Row) {
             cv.fill_rrect(r, 8.0, pal.hover.mul_alpha(0.7));
@@ -607,6 +1420,20 @@ impl App {
         } else {
             let t = self.fit(&name, 13.0, size_x - x - 50.0);
             self.text(cv, x + 34.0, y + 22.0, &t, 13.0, if cut { fg.mul_alpha(0.5) } else { fg }, false);
+            // Treffer: dahinter steht, wo die Datei liegt
+            let used = self.measure(&t, 13.0);
+            if let (true, Some(dir)) = (self.searching(), i.and_then(|i| self.entries.get(i)).and_then(|e| e.path.parent())) {
+                let dir = match dir.strip_prefix(home()) {
+                    Ok(r) if r.as_os_str().is_empty() => "Persönlich".into(),
+                    Ok(r) => r.display().to_string(),
+                    Err(_) => dir.display().to_string(),
+                };
+                let room = size_x - x - 64.0 - used;
+                if room > 40.0 {
+                    let dir = self.fit(&dir, 11.5, room);
+                    self.text(cv, x + 44.0 + used, y + 21.5, &dir, 11.5, dim, false);
+                }
+            }
             self.text(cv, size_x, y + 22.0, &size, 12.5, dim, false);
             self.text(cv, date_x, y + 22.0, &date, 12.5, dim, false);
         }
@@ -625,6 +1452,23 @@ impl App {
 
     fn motion(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        if let Some(d) = &self.drag {
+            if !d.active && (x - d.from.0).hypot(y - d.from.1) > 6.0 {
+                let items = self.sel_paths();
+                self.collapse = None;
+                self.drag = (!items.is_empty()).then(|| Drag { from: (x, y), items, active: true });
+            }
+            if self.drag.as_ref().is_some_and(|d| d.active) {
+                // Am Rand der Liste weiterblättern
+                let (top, bottom) = (BAR_H + HEAD_H, self.view_h - FOOT_H);
+                if x > SIDE_W && y < top + 20.0 && y > BAR_H {
+                    self.scroll -= 10.0;
+                } else if x > SIDE_W && y > bottom - 20.0 && y < bottom {
+                    self.scroll += 10.0;
+                }
+                self.dirty = true;
+            }
+        }
         let h = self.hit_at(x, y);
         if h != self.hover {
             self.hover = h;
@@ -634,6 +1478,41 @@ impl App {
 
     fn click(&mut self, right: bool) {
         let Some(h) = self.hit_at(self.pointer.0, self.pointer.1) else { return };
+        self.drag = None;
+        self.collapse = None;
+        if self.dialog.is_some() {
+            match h {
+                Hit::DialogOk => self.confirm(),
+                Hit::DialogClose | Hit::Outside => self.dialog = None,
+                _ => {}
+            }
+            self.dirty = true;
+            return;
+        }
+        if let Some(m) = self.menu.take() {
+            self.dirty = true;
+            match h {
+                Hit::Menu(i) => self.act(m.items[i].2),
+                Hit::Body => self.menu = Some(m),
+                _ => {}
+            }
+            return;
+        }
+        if h != Hit::Address {
+            self.addr = None;
+        }
+        if !matches!(h, Hit::Find | Hit::Scope) {
+            if let Some(f) = &mut self.find {
+                f.focus = false;
+            }
+        }
+        if right && matches!(h, Hit::Place(_) | Hit::Eject(_) | Hit::Empty) {
+            if h == Hit::Empty {
+                self.selected.clear();
+            }
+            self.commit_edit();
+            return self.open_menu(h);
+        }
         if self.edit.is_some() && !matches!(h, Hit::Row(_)) {
             self.commit_edit();
         }
@@ -641,14 +1520,22 @@ impl App {
             return;
         }
         match h {
-            Hit::Place(i) => {
-                let p = self.places[i].path.clone();
-                if p == home().join("iCloud") && !p.is_dir() {
-                    self.open_icloud();
-                } else {
-                    self.go(p, true);
+            Hit::Place(i) => self.open_place(i),
+            Hit::Eject(i) => self.eject(i),
+            Hit::Crumb(i) => {
+                if let Some(p) = self.crumbs.get(i).cloned() {
+                    if p == self.cwd {
+                        self.edit_addr();
+                    } else {
+                        self.go(p, true);
+                    }
                 }
             }
+            Hit::Address => self.edit_addr(),
+            Hit::Find => self.open_find(false),
+            Hit::Scope => self.toggle_scope(),
+            Hit::FindClose => self.close_find(),
+            Hit::Menu(_) | Hit::Body | Hit::Outside | Hit::DialogOk | Hit::DialogClose => {}
             Hit::Back => {
                 if let Some(p) = self.history.pop() {
                     self.go(p, false);
@@ -659,38 +1546,19 @@ impl App {
                     self.go(p, true);
                 }
             }
-            Hit::NewFolder => {
-                self.selected.clear();
-                self.edit = Some(Edit::new(None, pack::archive::free_name(&self.cwd, "Neuer Ordner").file_name().unwrap().to_string_lossy().into_owned()));
-                self.scroll = 0.0;
-            }
-            Hit::Paste => self.paste(),
-            Hit::Extract => {
-                let v: Vec<PathBuf> = self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| pack::archive::kind(&e.name).is_some()).map(|e| self.cwd.join(&e.name)).collect();
-                if let Some(p) = v.into_iter().next() {
-                    self.start(Job::extract(p));
-                }
-            }
-            Hit::Rename => {
-                if let Some(&i) = self.selected.first() {
-                    self.edit = Some(Edit::new(Some(i), self.entries[i].name.clone()));
-                }
-            }
-            Hit::Trash => self.trash(),
-            Hit::EmptyTrash => {
-                let v: Vec<PathBuf> = self.entries.iter().map(|e| self.cwd.join(&e.name)).collect();
-                self.start(Job::delete(v));
-            }
-            Hit::Restore => {
-                let v = self.sel_paths();
-                self.start(Job::restore(v));
-                self.selected.clear();
-            }
+            Hit::NewFolder => self.act(Act::NewFolder),
+            Hit::Paste => self.act(Act::Paste),
+            Hit::Extract => self.act(Act::Extract),
+            Hit::Rename => self.act(Act::Rename),
+            Hit::Trash => self.act(Act::Trash),
+            Hit::EmptyTrash => self.act(Act::EmptyTrash),
+            Hit::Restore => self.act(Act::Restore),
             Hit::Row(i) => {
                 let now = Instant::now();
                 let double = matches!(self.last_click, Some((j, t)) if j == i && now.duration_since(t).as_millis() < 450);
-                self.last_click = Some((i, now));
-                if double && !right {
+                let plain = !right && !self.mods.ctrl && !self.mods.shift;
+                self.last_click = (plain && !double).then_some((i, now));
+                if double && plain {
                     self.selected = vec![i];
                     self.open(i);
                     return;
@@ -704,13 +1572,21 @@ impl App {
                 } else if self.mods.shift {
                     let a = self.anchor.unwrap_or(i);
                     self.selected = (a.min(i)..=a.max(i)).collect();
-                } else if !(right && self.selected.contains(&i)) {
+                } else if !self.selected.contains(&i) {
                     self.selected = vec![i];
+                } else if !right {
+                    // Mehrere markiert: könnten gleich gezogen werden
+                    self.collapse = Some(i);
                 }
                 if !self.mods.shift {
                     self.anchor = Some(i);
                 }
                 self.status = None;
+                if right {
+                    self.open_menu(h);
+                } else if self.edit.is_none() {
+                    self.drag = Some(Drag { from: self.pointer, items: Vec::new(), active: false });
+                }
             }
             Hit::Empty => {
                 self.selected.clear();
@@ -720,12 +1596,79 @@ impl App {
         self.dirty = true;
     }
 
+    fn confirm(&mut self) {
+        if let Some(v) = self.dialog.as_mut().and_then(|d| d.delete.take()) {
+            self.selected.clear();
+            self.start(Job::delete(v));
+        }
+        self.dialog = None;
+    }
+
+    fn edit_addr(&mut self) {
+        let t = self.cwd.display().to_string();
+        let mut c = Caret::at_end(&t);
+        c.select_all(&t);
+        if let Some(f) = &mut self.find {
+            f.focus = false;
+        }
+        self.addr = Some((t, c));
+        self.dirty = true;
+    }
+
+    fn toggle_scope(&mut self) {
+        if let Some(f) = &mut self.find {
+            f.everywhere = !f.everywhere;
+            f.focus = true;
+        }
+        self.scroll = 0.0;
+        self.reload();
+    }
+
+    /// Zeile in den sichtbaren Bereich holen
+    fn keep_visible(&mut self, i: usize) {
+        let vis = self.view_h - FOOT_H - BAR_H - HEAD_H;
+        let y = i as f32 * ROW_H;
+        if y < self.scroll {
+            self.scroll = y;
+        } else if y + ROW_H > self.scroll + vis {
+            self.scroll = y + ROW_H - vis;
+        }
+    }
+
+    /// Text aus der Zwischenablage ins aktive Eingabefeld
+    fn insert_text(&mut self, t: &str) {
+        self.dirty = true;
+        if let Some(e) = &mut self.edit {
+            e.caret.insert(&mut e.text, t, 250);
+        } else if let Some((a, c)) = &mut self.addr {
+            c.insert(a, t, 4000);
+        } else if let Some(f) = &mut self.find {
+            f.caret.insert(&mut f.text, t, 250);
+            self.reload();
+        }
+    }
+
     fn key(&mut self, code: u16, pressed: bool) {
         if self.mods.update(code, pressed) || !pressed {
             return;
         }
         let key = keymap::translate(self.layout, code, &self.mods);
         self.dirty = true;
+        if self.dialog.is_some() {
+            match key {
+                // Löschen nur mit der Maus oder ausdrücklich mit Enter bestätigen
+                Key::Enter => self.confirm(),
+                Key::Escape => self.dialog = None,
+                _ => {}
+            }
+            return;
+        }
+        if self.menu.take().is_some() && key == Key::Escape {
+            return;
+        }
+        if key == Key::Escape && self.drag.take().is_some_and(|d| d.active) {
+            return;
+        }
         if let Some(ed) = &mut self.edit {
             match key {
                 Key::Enter => self.commit_edit(),
@@ -738,45 +1681,82 @@ impl App {
             }
             return;
         }
+        let shift = self.mods.shift;
+        if let Key::Char(c) = key {
+            if self.mods.ctrl && !self.mods.altgr && matches!(c.to_ascii_lowercase(), 'f' | 'l') {
+                if c.eq_ignore_ascii_case(&'l') {
+                    self.edit_addr();
+                } else {
+                    self.open_find(shift);
+                }
+                return;
+            }
+        }
+        let cwd = self.cwd.clone();
+        if let Some((text, caret)) = &mut self.addr {
+            match key {
+                Key::Enter => self.commit_addr(),
+                Key::Escape => self.addr = None,
+                Key::Tab => {
+                    if let Some(t) = complete(text, &cwd) {
+                        *caret = Caret::at_end(&t);
+                        *text = t;
+                    }
+                }
+                _ => match caret.key(text, key, &self.mods, 4000, false) {
+                    Out::Copy(t) | Out::Cut(t) => self.clip_out = Some(t),
+                    Out::Paste => self.want_paste = true,
+                    _ => {}
+                },
+            }
+            return;
+        }
+        if let Some(f) = self.find.as_mut().filter(|f| f.focus) {
+            match key {
+                Key::Escape => self.close_find(),
+                Key::Tab => self.toggle_scope(),
+                Key::Enter | Key::Down => {
+                    f.focus = false;
+                    if !self.entries.is_empty() {
+                        self.selected = vec![0];
+                        self.anchor = Some(0);
+                    }
+                }
+                _ => match f.caret.key(&mut f.text, key, &self.mods, 250, false) {
+                    Out::Copy(t) => self.clip_out = Some(t),
+                    Out::Cut(t) => {
+                        self.clip_out = Some(t);
+                        self.reload();
+                    }
+                    Out::Changed => {
+                        self.scroll = 0.0;
+                        self.reload();
+                    }
+                    Out::Paste => self.want_paste = true,
+                    _ => {}
+                },
+            }
+            return;
+        }
         let n = self.entries.len();
         let cur = self.selected.last().copied();
         match key {
-            Key::Char('h') | Key::Char('H') if self.mods.ctrl => {
-                self.show_hidden = !self.show_hidden;
-                self.reload();
-            }
-            Key::Char('a') | Key::Char('A') if self.mods.ctrl => self.selected = (0..n).collect(),
-            Key::Char('c') | Key::Char('C') if self.mods.ctrl => {
-                let v = self.sel_paths();
-                if !v.is_empty() {
-                    self.status = Some((format!("{} kopiert – mit Strg+V einfügen", count(v.len())), true));
-                    self.clip_out = Some(v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
-                    self.clip = Some(Clip::Copy(v));
-                }
-            }
-            Key::Char('x') | Key::Char('X') if self.mods.ctrl => {
-                let v = self.sel_paths();
-                if !v.is_empty() {
-                    self.status = Some((format!("{} ausgeschnitten – mit Strg+V einfügen", count(v.len())), true));
-                    self.clip = Some(Clip::Cut(v));
-                }
-            }
-            Key::Char('v') | Key::Char('V') if self.mods.ctrl => self.paste(),
-            Key::Char('n') | Key::Char('N') if self.mods.ctrl && self.mods.shift => {
-                self.selected.clear();
-                self.edit = Some(Edit::new(None, "Neuer Ordner".into()));
-            }
-            Key::F(2) => {
-                if let Some(i) = cur {
-                    self.edit = Some(Edit::new(Some(i), self.entries[i].name.clone()));
-                }
-            }
-            Key::Delete => self.trash(),
-            Key::Enter => {
-                if let Some(i) = cur {
-                    self.open(i);
-                }
-            }
+            Key::Char(c) if self.mods.ctrl => match (c.to_ascii_lowercase(), shift) {
+                ('h', _) => self.act(Act::Hidden),
+                ('a', _) => self.act(Act::SelectAll),
+                ('c', true) => self.act(Act::CopyPath),
+                ('c', false) => self.act(Act::Copy),
+                ('x', _) => self.act(Act::Cut),
+                ('v', _) => self.act(Act::Paste),
+                ('d', _) => self.act(Act::Duplicate),
+                ('i', _) => self.act(Act::Props),
+                ('n', true) => self.act(Act::NewFolder),
+                _ => {}
+            },
+            Key::F(2) => self.act(Act::Rename),
+            Key::F(5) => self.reload(),
+            Key::Delete => self.act(if shift || self.in_trash() { Act::Delete } else { Act::Trash }),
+            Key::Enter => self.act(if self.mods.alt { Act::Props } else { Act::Open }),
             Key::Backspace | Key::Left if self.mods.alt || key == Key::Backspace => {
                 if let Some(p) = self.history.pop() {
                     self.go(p, false);
@@ -797,20 +1777,17 @@ impl App {
                 };
                 self.selected = vec![i];
                 self.anchor = Some(i);
-                // sichtbar halten
-                let top = BAR_H + HEAD_H;
-                let vis = self.view_h - FOOT_H - top;
-                let y = i as f32 * ROW_H;
-                if y < self.scroll {
-                    self.scroll = y;
-                } else if y + ROW_H > self.scroll + vis {
-                    self.scroll = y + ROW_H - vis;
-                }
+                self.keep_visible(i);
             }
             Key::Escape => {
+                if self.find.is_some() {
+                    self.close_find();
+                }
                 self.selected.clear();
-                self.clip = None;
                 self.status = None;
+                if self.clip.is_some() {
+                    self.set_clip(None);
+                }
             }
             _ => {}
         }
@@ -825,6 +1802,70 @@ fn count(n: usize) -> String {
     }
 }
 
+/// „1,2 GB (1.234.567.890 Byte)“
+fn exact(n: u64) -> String {
+    if n < 1000 {
+        return fsops::human(n);
+    }
+    let d = n.to_string();
+    let g: Vec<&str> = d.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect();
+    format!("{} ({} Byte)", fsops::human(n), g.join("."))
+}
+
+/// Eingetippte Adresse: „~“, „file://“ und Angaben ab dem aktuellen Ordner verstehen
+fn resolve(t: &str, cwd: &Path) -> PathBuf {
+    let t = t.trim();
+    let t = t.strip_prefix("file://").unwrap_or(t);
+    match t.strip_prefix('~') {
+        Some(r) if r.is_empty() || r.starts_with('/') => home().join(r.trim_start_matches('/')),
+        _ => cwd.join(t),
+    }
+}
+
+/// Tab in der Adressleiste: Ordnernamen so weit ergänzen, wie er eindeutig ist
+fn complete(t: &str, cwd: &Path) -> Option<String> {
+    let cut = t.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let (dir, start) = t.split_at(cut);
+    let low = start.to_lowercase();
+    let mut m = fsops::list(&resolve(dir, cwd), start.starts_with('.')).ok()?;
+    m.retain(|e| e.dir && e.name.to_lowercase().starts_with(&low));
+    let first = m.first()?.name.clone();
+    if m.len() == 1 {
+        return Some(format!("{dir}{first}/"));
+    }
+    let same = first.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&i| m.iter().all(|e| e.name.starts_with(&first[..i]))).last()?;
+    (same > start.len()).then(|| format!("{dir}{}", &first[..same]))
+}
+
+/// Vorschau einzelner Ansichten für `--preview` (LUCENT_FILES_DEMO)
+fn demo(app: &mut App, what: &str) {
+    let stick = |m: bool| Medium { dev: "sdb1".into(), name: "MEIN STICK".into(), size: 32_000_000_000, mount: m.then(|| "/run/media/MEIN STICK".into()), error: String::new() };
+    match what {
+        "menu" => {
+            app.pointer = (420.0, 180.0);
+            app.open_menu(Hit::Row(1));
+            app.hover = Some(Hit::Menu(4));
+            app.set_media(vec![stick(true)]);
+        }
+        "props" => app.act(Act::Props),
+        "delete" => app.act(Act::Delete),
+        "addr" => app.edit_addr(),
+        "search" => {
+            app.open_find(false);
+            app.insert_text("a");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            app.poll_search();
+        }
+        "drag" => {
+            app.set_media(vec![stick(false)]);
+            app.drag = Some(Drag { from: (0.0, 0.0), items: app.sel_paths(), active: true });
+            app.pointer = (80.0, 90.0);
+            app.hover = Some(Hit::Place(2));
+        }
+        _ => {}
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 2 && args[1] == "--preview" {
@@ -833,6 +1874,7 @@ fn main() {
         if app.entries.len() > 2 {
             app.selected = vec![1];
         }
+        demo(&mut app, &std::env::var("LUCENT_FILES_DEMO").unwrap_or_default());
         let mut img = Image::new(W, H);
         img.canvas().clear(Color::rgb(0x18, 0x18, 0x1C));
         let mut layer = Image::new(W, H);
@@ -841,10 +1883,37 @@ fn main() {
         std::fs::write(&args[2], lucent_ui::png::encode(&img)).expect("PNG schreiben");
         return;
     }
-    if let Err(e) = run(args.get(1).map(PathBuf::from)) {
+    // `lucent-files --laufwerk sdb1 …`: einhängen und das letzte davon öffnen
+    let start = if args.get(1).is_some_and(|a| a == "--laufwerk") { mount_all(&args[2..]) } else { args.get(1).map(PathBuf::from) };
+    if let Err(e) = run(start) {
         eprintln!("lucent-files: {e}");
         std::process::exit(1);
     }
+}
+
+fn mount_all(devs: &[String]) -> Option<PathBuf> {
+    let list = || fsops::media(&std::fs::read_to_string(fsops::MEDIA).unwrap_or_default());
+    let mut last = None;
+    for d in devs {
+        if let Err(e) = fsops::medium_command(d, true) {
+            eprintln!("lucent-files: {e}");
+        }
+        let t = Instant::now();
+        while t.elapsed().as_secs() < 10 {
+            match list().into_iter().find(|m| &m.dev == d) {
+                Some(Medium { mount: Some(p), .. }) => {
+                    last = Some(p);
+                    break;
+                }
+                Some(m) if !m.error.is_empty() => {
+                    eprintln!("lucent-files: {}", m.error);
+                    break;
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+    }
+    last
 }
 
 fn run(start: Option<PathBuf>) -> Result<(), String> {
@@ -855,6 +1924,10 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
     const IN_MOVED_FROM: u32 = 0x40;
     let mut notify = -1;
     let mut watched = PathBuf::new();
+    // Laufwerke: lucent-init ersetzt die Liste, sobald sich etwas ändert
+    let media = lsys::inotify_init().map_err(|e| e.to_string())?;
+    let _ = lsys::inotify_add_watch(media, "/run/lucent", lsys::IN_MOVED_TO);
+    let mut media_text = std::fs::read_to_string(fsops::MEDIA).unwrap_or_default();
     loop {
         // Je Ordner eine frische inotify-Instanz (der alte Ordner interessiert nicht mehr)
         if watched != app.cwd {
@@ -865,13 +1938,23 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
             let _ = lsys::inotify_add_watch(notify, &app.cwd.to_string_lossy(), lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO | IN_MOVED_FROM | lsys::IN_CREATE | lsys::IN_DELETE);
             watched = app.cwd.clone();
         }
-        let mut extra = vec![lsys::PollFd::new(notify)];
-        let timeout = if app.job.is_some() { 100 } else { -1 };
+        let mut extra = vec![lsys::PollFd::new(notify), lsys::PollFd::new(media)];
+        let busy = app.job.is_some() || app.dialog.as_ref().is_some_and(|d| d.sum.is_some()) || app.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running));
+        let timeout = if busy { 100 } else { -1 };
         let events = win.wait(timeout, &mut extra)?;
         app.poll_job();
+        app.poll_search();
+        app.poll_dialog();
+        if extra[1].readable() && lsys::inotify_drain(media).iter().any(|n| n == "medien") {
+            let t = std::fs::read_to_string(fsops::MEDIA).unwrap_or_default();
+            if t != media_text || app.pending.is_some() {
+                app.set_media(fsops::media(&t));
+                media_text = t;
+            }
+        }
         if extra[0].readable() {
             let _ = lsys::inotify_drain(notify);
-            if app.job.is_none() && app.edit.is_none() {
+            if app.job.is_none() && app.edit.is_none() && !app.searching() {
                 app.reload();
             }
         }
@@ -886,6 +1969,13 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
                 }
                 Event::Button(0x110, true) => app.click(false),
                 Event::Button(0x111, true) => app.click(true),
+                Event::Button(0x110, false) => app.release(),
+                // Seitliche Maustaste: zurück
+                Event::Button(0x113, true) if app.menu.is_none() && app.dialog.is_none() => {
+                    if let Some(p) = app.history.pop() {
+                        app.go(p, false);
+                    }
+                }
                 Event::Scroll(_, dy) => {
                     app.scroll += dy * 3.0;
                     app.dirty = true;
@@ -897,6 +1987,7 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
                 }
                 Event::Key(code, pressed) => app.key(code as u16, pressed),
                 Event::Focus(false) => app.mods = Mods::default(),
+                Event::Focus(true) => app.load_clip(),
                 _ => {}
             }
         }
@@ -904,14 +1995,195 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
             win.set_clipboard(&t);
         }
         if std::mem::take(&mut app.want_paste) {
-            if let (Some(t), Some(ed)) = (win.clipboard(), app.edit.as_mut()) {
-                ed.caret.insert(&mut ed.text, &t, 250);
-                app.dirty = true;
+            if let Some(t) = win.clipboard() {
+                app.insert_text(&t);
             }
         }
         if app.dirty && win.can_draw() {
             app.dirty = false;
             win.draw(|px, w, h| app.draw(px, w, h));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lucent-dateien-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Ziel")).unwrap();
+        std::fs::write(d.join("a.txt"), "eins").unwrap();
+        std::fs::write(d.join("b.txt"), "zwei").unwrap();
+        std::fs::canonicalize(d).unwrap()
+    }
+
+    fn app(d: &Path) -> App {
+        let mut a = App::new("/nirgends", d.to_path_buf());
+        draw(&mut a);
+        a
+    }
+
+    fn draw(a: &mut App) {
+        let mut px = vec![0u32; (W * H) as usize];
+        a.draw(&mut px, W, H);
+    }
+
+    fn at(a: &App, h: Hit) -> (f32, f32) {
+        let r = a.hits.iter().rev().find(|x| x.1 == h).unwrap_or_else(|| panic!("{h:?} fehlt")).0;
+        ((r.x + 20.min(r.w / 2)) as f32, (r.y + r.h / 2) as f32)
+    }
+
+    fn click(a: &mut App, h: Hit, right: bool) {
+        let p = at(a, h);
+        a.motion(p.0, p.1);
+        a.click(right);
+        if !right {
+            a.release();
+        }
+        draw(a);
+    }
+
+    fn finish(a: &mut App) {
+        while a.job.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            a.poll_job();
+        }
+        draw(a);
+    }
+
+    fn row(a: &App, name: &str) -> Hit {
+        Hit::Row(a.entries.iter().position(|e| e.name == name).unwrap())
+    }
+
+    fn pick(a: &mut App, act: Act) {
+        let i = a.menu.as_ref().expect("Menü offen").items.iter().position(|x| x.2 == act && x.3).unwrap_or_else(|| panic!("{act:?} nicht im Menü"));
+        click(a, Hit::Menu(i), false);
+    }
+
+    #[test]
+    fn mit_der_maus_verschieben() {
+        let d = folder("ziehen");
+        let mut a = app(&d);
+        let (h, to) = (row(&a, "a.txt"), row(&a, "Ziel"));
+        click(&mut a, h, false);
+        a.mods.ctrl = true;
+        let h = row(&a, "b.txt");
+        click(&mut a, h, false);
+        a.mods.ctrl = false;
+        assert_eq!(a.selected.len(), 2);
+        // Beide markiert lassen, wenn eine davon angefasst wird
+        let (p, q) = (at(&a, h), at(&a, to));
+        a.motion(p.0, p.1);
+        a.click(false);
+        a.motion(q.0, q.1);
+        draw(&mut a);
+        a.release();
+        finish(&mut a);
+        assert!(d.join("Ziel/a.txt").is_file() && d.join("Ziel/b.txt").is_file() && !d.join("a.txt").exists());
+        // Strg kopiert; über einer Datei loslassen ändert nichts
+        std::fs::write(d.join("c.txt"), "drei").unwrap();
+        a.reload();
+        draw(&mut a);
+        let (p, q) = (at(&a, row(&a, "c.txt")), at(&a, row(&a, "Ziel")));
+        a.motion(p.0, p.1);
+        a.click(false);
+        a.motion(q.0, q.1);
+        a.mods.ctrl = true;
+        a.release();
+        a.mods.ctrl = false;
+        finish(&mut a);
+        assert!(d.join("c.txt").is_file() && d.join("Ziel/c.txt").is_file());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn menue_kopieren_umbenennen_loeschen() {
+        let d = folder("menue");
+        let mut a = app(&d);
+        let h = row(&a, "a.txt");
+        click(&mut a, h, true);
+        pick(&mut a, Act::Duplicate);
+        finish(&mut a);
+        assert!(d.join("a.txt 2").is_file());
+        let h = row(&a, "a.txt");
+        click(&mut a, h, true);
+        pick(&mut a, Act::Rename);
+        a.edit.as_mut().unwrap().text = "neu.txt".into();
+        a.commit_edit();
+        draw(&mut a);
+        assert!(d.join("neu.txt").is_file());
+        // Endgültig löschen fragt erst nach
+        let h = row(&a, "neu.txt");
+        click(&mut a, h, true);
+        pick(&mut a, Act::Delete);
+        assert!(d.join("neu.txt").is_file());
+        click(&mut a, Hit::DialogClose, false);
+        assert!(a.job.is_none() && d.join("neu.txt").is_file());
+        click(&mut a, h, true);
+        pick(&mut a, Act::Delete);
+        click(&mut a, Hit::DialogOk, false);
+        finish(&mut a);
+        assert!(!d.join("neu.txt").exists() && d.join("b.txt").is_file());
+        // Rechtsklick ins Leere: Menü des Ordners
+        a.pointer = (500.0, H as f32 - FOOT_H - 10.0);
+        a.click(true);
+        draw(&mut a);
+        pick(&mut a, Act::Props);
+        while a.dialog.as_ref().unwrap().sum.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            a.poll_dialog();
+        }
+        assert!(a.dialog.as_ref().unwrap().rows.contains(&("Inhalt", "2 Dateien, 1 Ordner".into())));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn suche_und_adresse() {
+        let d = folder("suche");
+        std::fs::write(d.join("Ziel/tief.txt"), "").unwrap();
+        let mut a = app(&d);
+        click(&mut a, Hit::Find, false);
+        a.insert_text("TIEF");
+        while a.find.as_ref().unwrap().run.as_ref().unwrap().running {
+            a.poll_search();
+        }
+        draw(&mut a);
+        assert_eq!(a.entries.len(), 1);
+        let h = row(&a, "tief.txt");
+        click(&mut a, h, true);
+        pick(&mut a, Act::Reveal);
+        assert_eq!((a.cwd.clone(), a.selected.len()), (d.join("Ziel"), 1));
+        // Adresse: ergänzen, öffnen, Unbekanntes melden
+        assert_eq!(complete("Zi", &d).as_deref(), Some("Ziel/"));
+        a.edit_addr();
+        a.addr = Some((d.display().to_string(), Caret::default()));
+        a.commit_addr();
+        assert_eq!(a.cwd, d);
+        a.addr = Some(("/gibt/es/nicht".into(), Caret::default()));
+        a.commit_addr();
+        assert!(a.cwd == d && matches!(a.status, Some((_, false))));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn laufwerke_und_zwischenablage() {
+        let d = folder("medien");
+        let mut a = app(&d);
+        let n = a.places.len();
+        let line = format!("sdb1\tStick\tvfat\t32000000000\t{}\t\n", d.join("Ziel").display());
+        a.pending = Some(("sdb1".into(), true));
+        a.set_media(fsops::media(&line));
+        assert_eq!((a.places.len(), a.cwd.clone()), (n + 1, d.join("Ziel")));
+        draw(&mut a);
+        at(&a, Hit::Eject(n));
+        // Abgezogen: nicht im toten Ordner stehen bleiben
+        a.set_media(Vec::new());
+        assert_eq!((a.places.len(), a.cwd.clone()), (n, home()));
+        let c = Clip::Cut(vec!["/a b".into(), "/c\nd".into()]);
+        assert_eq!(Clip::decode(&c.encode()), Some(c));
+        assert_eq!(exact(1_234_567), "1,2 MB (1.234.567 Byte)");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

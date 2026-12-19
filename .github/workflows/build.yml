@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
-            ccache dosfstools e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools xorriso \
+            ccache dosfstools exfatprogs ntfs-3g e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools xorriso \
             qemu-system-x86 ovmf socat netpbm \
             foot gtk-4-examples xwayland x11-apps libxkbcommon-tools wireless-regdb xxd
           rustup target add x86_64-unknown-linux-musl

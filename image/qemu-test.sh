@@ -18,6 +18,18 @@ DISK="$DIR/disk.img"
 cp "$IMG" "$DISK"
 truncate -s 2G "$DISK"
 
+# Drei USB-Sticks mit den üblichen Dateisystemen
+USB=()
+for fs in vfat exfat ntfs; do
+  truncate -s 64M "$DIR/stick-$fs.img"
+  case $fs in
+    vfat) /usr/sbin/mkfs.vfat -n STICKFAT "$DIR/stick-$fs.img" ;;
+    exfat) /usr/sbin/mkfs.exfat -L StickExfat "$DIR/stick-$fs.img" ;;
+    ntfs) /usr/sbin/mkntfs -Q -F -L StickNtfs "$DIR/stick-$fs.img" ;;
+  esac > /dev/null
+  USB+=(-drive "if=none,id=d$fs,format=raw,file=$DIR/stick-$fs.img" -device "usb-storage,drive=d$fs,id=u$fs,removable=on")
+done
+
 ACCEL="tcg"
 [ -w /dev/kvm ] && ACCEL="kvm"
 echo "QEMU mit $ACCEL"
@@ -27,7 +39,7 @@ qemu-system-x86_64 \
   -bios /usr/share/ovmf/OVMF.fd \
   -drive file="$DISK",format=raw,if=virtio \
   -vga std \
-  -device qemu-xhci -device usb-tablet -device usb-kbd \
+  -device qemu-xhci -device usb-tablet -device usb-kbd "${USB[@]}" \
   -audiodev none,id=ton -device intel-hda -device hda-duplex,audiodev=ton \
   -nic user,model=virtio-net-pci \
   -display none \
@@ -80,6 +92,16 @@ tippe n o t i f z spc h a l l o spc w e l t ret
 sleep 1.5
 shot mitteilung
 sleep 5
+
+# USB-Sticks einhängen, im Dateimanager ansehen, einen ohne Auswerfen abziehen
+tippe l u c e n t slash f i l e s spc slash slash l a u f w e r k spc s d a spc s d b spc s d c ret
+sleep 8
+shot usb-sticks
+mon "device_del uexfat"
+sleep 3
+shot usb-abgezogen
+mon "sendkey alt-f4"
+sleep 2
 
 # Terminal links andocken, Arbeitsfläche 2 und zurück
 mon "sendkey meta_l-left"
@@ -158,6 +180,10 @@ if ! grep -a -qE "lucent-init: Gerätedatenbank: [1-9][0-9]* Ton, [1-9][0-9]* Ei
   grep -a "Gerätedatenbank" "$DIR/serial.log" >&2
   exit 1
 fi
+for fs in vfat exfat ntfs3; do
+  grep -a -q "lucent-init: /dev/sd[a-c] ($fs) unter /run/media/.* eingehängt" "$DIR/serial.log" || { echo "FEHLER: USB-Stick mit $fs nicht eingehängt" >&2; exit 1; }
+done
+grep -a -q "ohne Auswerfen abgezogen" "$DIR/serial.log" || { echo "FEHLER: Abziehen des USB-Sticks nicht bemerkt" >&2; exit 1; }
 if ! grep -q "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log"; then
   echo "FEHLER: lucent-net hat per DHCP keine Adresse bekommen." >&2
   exit 1
@@ -178,4 +204,4 @@ fi
 if ! grep -q "lucent-net: Uhrzeit über" "$DIR/serial.log"; then
   echo "WARNUNG: Die Uhrzeit wurde nicht über das Netz gestellt." >&2
 fi
-rm -f "$DISK"
+rm -f "$DISK" "$DIR"/stick-*.img

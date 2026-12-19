@@ -9,6 +9,7 @@ use std::sync::mpsc::{channel, Receiver};
 
 pub struct Entry {
     pub name: String,
+    pub path: PathBuf,
     pub dir: bool,
     pub size: u64,
     pub mtime: i64,
@@ -22,14 +23,91 @@ pub fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
         if !hidden && name.starts_with('.') {
             continue;
         }
-        // Symlinks folgen (Ordner-Links sollen sich wie Ordner verhalten)
-        let md = std::fs::metadata(e.path()).or_else(|_| e.metadata());
-        let Ok(md) = md else { continue };
-        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-        v.push(Entry { name, dir: md.is_dir(), size: md.len(), mtime });
+        v.extend(entry(e.path(), name));
     }
     v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(v)
+}
+
+pub fn entry(path: PathBuf, name: String) -> Option<Entry> {
+    // Symlinks folgen (Ordner-Links sollen sich wie Ordner verhalten)
+    let md = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path)).ok()?;
+    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    Some(Entry { name, path, dir: md.is_dir(), size: md.len(), mtime })
+}
+
+/// Eingestecktes Laufwerk aus /run/lucent/medien (schreibt lucent-init)
+#[derive(Clone, PartialEq, Debug)]
+pub struct Medium {
+    pub dev: String,
+    pub name: String,
+    pub size: u64,
+    pub mount: Option<PathBuf>,
+    pub error: String,
+}
+
+pub const MEDIA: &str = "/run/lucent/medien";
+
+pub fn media(text: &str) -> Vec<Medium> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() >= 6).then(|| Medium { dev: f[0].into(), name: f[1].into(), size: f[3].parse().unwrap_or(0), mount: (!f[4].is_empty()).then(|| f[4].into()), error: f[5].into() })
+        })
+        .collect()
+}
+
+/// lucent-init bitten, ein Laufwerk einzuhängen oder auszuwerfen
+pub fn medium_command(dev: &str, mount: bool) -> Result<(), String> {
+    let s = std::os::unix::net::UnixDatagram::unbound().map_err(|e| e.to_string())?;
+    let verb = if mount { "einhaengen" } else { "auswerfen" };
+    s.send_to(format!("{verb} {dev}").as_bytes(), "/run/lucent/init.sock").map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Liegen beide auf demselben Dateisystem? Dann wird verschoben, sonst kopiert.
+pub fn same_disk(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((std::fs::symlink_metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev())
+}
+
+/// Dateien, Ordner und Bytes samt Unterordnern zählen
+pub fn measure(paths: &[PathBuf], stop: &std::sync::atomic::AtomicBool) -> (u64, u64, u64) {
+    let mut t = (0, 0, 0);
+    let mut todo = paths.to_vec();
+    while let Some(p) = todo.pop() {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+        if md.is_dir() {
+            t.1 += 1;
+            todo.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            t.0 += 1;
+            t.2 += md.len();
+        }
+    }
+    t
+}
+
+/// Art einer Datei in Worten
+pub fn kind(e: &Entry) -> String {
+    let ext = e.name.rsplit_once('.').filter(|x| !x.0.is_empty()).map(|x| x.1.to_uppercase()).unwrap_or_default();
+    let k = match icon_for(e) {
+        Icon::Folder => return "Ordner".into(),
+        Icon::Archive => "Archiv",
+        Icon::Image => "Bild",
+        Icon::Music => "Musik",
+        Icon::Video => "Video",
+        Icon::Doc => "Dokument",
+        _ => "Datei",
+    };
+    if ext.is_empty() { k.into() } else { format!("{k} ({ext})") }
+}
+
+/// „rwxr-x---“
+pub fn rights(mode: u32) -> String {
+    (0..9).map(|i| if mode >> (8 - i) & 1 == 1 { ['r', 'w', 'x'][i % 3] } else { '-' }).collect()
 }
 
 pub fn human(n: u64) -> String {

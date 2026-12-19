@@ -11,6 +11,7 @@
 //! Ressourcen: Die Hauptschleife blockiert in poll() ohne Zeitlimit, solange kein Dienst
 //! auf einen Neustart wartet. Im Leerlauf braucht init also keine CPU-Zeit.
 
+mod medien;
 mod auth;
 mod services;
 mod storage;
@@ -58,6 +59,7 @@ fn main() {
     // Erst zuhören, dann suchen: dazwischen eingestecktes geht nicht verloren
     let (sound, input) = udev::scan();
     log(&format!("Gerätedatenbank: {sound} Ton, {input} Eingabe"));
+    medien::refresh();
     let control = control_socket(CONTROL_SOCKET);
 
     let mut sup = Supervisor::load(SERVICES_FILE);
@@ -102,6 +104,13 @@ fn main() {
                 // Erst die Rechte, dann melden: Programme öffnen das Gerät sofort
                 fix_device_permissions();
                 events.iter().for_each(udev::handle);
+                let disks: Vec<_> = events.iter().filter(|e| e.get("SUBSYSTEM") == "block").collect();
+                for e in disks.iter().filter(|e| e.get("ACTION") == "remove") {
+                    medien::removed(e.get("DEVNAME"));
+                }
+                if !disks.is_empty() {
+                    medien::refresh();
+                }
             }
         }
         if fds[2].readable() {
@@ -218,6 +227,10 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
             other => {
                 if let Some(name) = other.strip_prefix("restart ") {
                     sup.restart(name.trim());
+                } else if let Some(dev) = other.strip_prefix("einhaengen ") {
+                    medien::command(dev.trim(), true, USER_UID, USER_GID);
+                } else if let Some(dev) = other.strip_prefix("auswerfen ") {
+                    medien::command(dev.trim(), false, USER_UID, USER_GID);
                 }
             }
         }
