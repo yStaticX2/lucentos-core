@@ -63,13 +63,15 @@ shot() { mon "screendump $W/s.ppm"; sleep 1; pnmtopng "$W/s.ppm" > "$OUT/$1.png"
 text() { local t="$1" i c k; for (( i=0; i<${#t}; i++ )); do c="${t:i:1}"
   case "$c" in y) k=z ;; z) k=y ;; [a-x]|[0-9]) k="$c" ;; .) k=dot ;; -) k=slash ;; ' ') k=spc ;; ';') k=shift-comma ;; *) echo "Zeichen $c"; exit 1 ;; esac
   mon "sendkey $k"; sleep 0.12; done; mon "sendkey ret"; }
-datei() { for _ in $(seq "$2"); do [ -s "$OUT/$1" ] && return 0; kill -0 $QP 2>/dev/null || return 1; sleep 1; done; return 1; }
+# Auf eine Antwort warten; alle 30 s ein Foto (kleine Mausbewegung hält den Bildschirm an)
+datei() { local i; for i in $(seq "$2"); do [ -s "$OUT/$1" ] && return 0; kill -0 $QP 2>/dev/null || return 1
+  [ $((i % 30)) = 0 ] && { mon "mouse_move $((i % 60 ? 9 : -9)) 0"; shot "warten-$1-$(printf %03d "$i")"; }; sleep 1; done; return 1; }
 ende() { shot "$1"; mon quit; sleep 1; kill $HP 2>/dev/null; for f in a b c bericht; do echo "---- $f"; cat "$OUT/$f.txt" 2>/dev/null; done; echo "---- serielle Konsole"; tail -80 "$OUT/serial.log"; exit "$2"; }
 for _ in $(seq 60); do grep -aq 'lucent-net: eth0: 10' "$OUT/serial.log" 2>/dev/null && break; sleep 1; done
 sleep 6; mon "sendkey ret"; sleep 3; mon "sendkey ret"; sleep 2; mon "sendkey meta_l-ret"; sleep 5
 text "lucent-box einrichten; lucent-box flathub einrichten; lucent-box flathub installieren com.heroicgameslauncher.hgl; lucent-box run bash a"
 shot tippen
-datei a.txt 900 || { zeit "Einrichten klappt nicht"; ende einrichten 1; }
+datei a.txt 480 || { zeit "Einrichten klappt nicht"; ende einrichten 1; }
 zeit "eingerichtet"
 # Neustart: erst dann bietet die Oberfläche X11 an (wie beim normalen Gebrauch)
 text "reboot"; N=$(grep -ac 'lucent-net: eth0: 10' "$OUT/serial.log")
