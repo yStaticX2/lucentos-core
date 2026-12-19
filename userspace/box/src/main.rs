@@ -248,8 +248,12 @@ fn env(cmd: &mut Command, u: &User) {
         cmd.env("WAYLAND_DISPLAY", "wayland-0");
     }
     // Alle gängigen Werkzeugsätze auf Wayland schicken
-    cmd.env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("GDK_BACKEND", "wayland");
-    cmd.env("QT_QPA_PLATFORM", "wayland").env("SDL_VIDEODRIVER", "wayland").env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
+    cmd.env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("GDK_BACKEND", "wayland,x11");
+    // SDL wählt selbst: ein fest vorgegebenes „wayland“ lässt viele Spiele nicht starten
+    cmd.env("QT_QPA_PLATFORM", "wayland;xcb").env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
+    // Die Oberfläche nimmt noch keine GPU-Puffer an: Vulkan rechnet auf der Grafikkarte und
+    // übergibt fertige Bilder im Arbeitsspeicher. Ohne das öffnen Spiele kein Fenster.
+    cmd.env("MESA_VK_WSI_DEBUG", "sw");
     cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
     cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", runtime_dir(u)));
 }
@@ -529,6 +533,21 @@ fn valid_app_id(id: &str) -> bool {
 }
 
 /// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
+/// Liegt in diesem Programmordner eine Electron-App?
+fn is_electron(dir: &Path, depth: u32) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut dirs = Vec::new();
+    for e in rd.flatten() {
+        if e.file_name() == "chrome_100_percent.pak" {
+            return true;
+        }
+        if depth > 0 && e.file_type().is_ok_and(|t| t.is_dir()) {
+            dirs.push(e.path());
+        }
+    }
+    dirs.iter().any(|d| is_electron(d, depth - 1))
+}
+
 /// Tongeräte über PipeWire (wpctl) im Container:
 /// `ton liste` → Zeilen „aus|ein<TAB>ID<TAB>*|-<TAB>Name“, `ton standard ID`
 fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
@@ -664,7 +683,7 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         "einrichten" => {
             sync_password(u);
             let mut c = Command::new("pacman");
-            c.args(["-S", "--noconfirm", "--needed", "--noprogressbar", "--color", "never", "flatpak"]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
+            c.args(["-S", "--noconfirm", "--needed", "--noprogressbar", "--color", "never", "flatpak", "xorg-xwayland"]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
             if !run(&mut c).success() {
                 return 1;
             }
@@ -683,7 +702,14 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         "starten" => {
             let Some(id) = ids.first() else { die("welche App?") };
             session_services(u);
-            let e = flat(&["run", id]).exec();
+            // Ohne Dokumenten-Portal: es hängt sich nur im Dateibaum der zuerst gestarteten App ein,
+            // alle weiteren Starts scheitern daran. Bedienungshilfen-Bus gibt es hier nicht.
+            let mut args = vec!["run", "--no-documents-portal", "--no-a11y-bus", id.as_str()];
+            // Electron probiert die Grafikkarte sonst mehrmals vergeblich, bevor ein Fenster kommt
+            if is_electron(&Path::new(&u.home).join(".local/share/flatpak/app").join(id).join("current/active/files"), 5) {
+                args.push("--disable-gpu");
+            }
+            let e = flat(&args).exec();
             die(&format!("flatpak: {e}"));
         }
         _ => {

@@ -54,6 +54,7 @@ pub mod nr {
     pub const SOCKETPAIR: usize = 53;
     pub const CONNECT: usize = 42;
     pub const SENDTO: usize = 44;
+    pub const PRLIMIT64: usize = 302;
     pub const RECVFROM: usize = 45;
     pub const SENDMSG: usize = 46;
     pub const RECVMSG: usize = 47;
@@ -135,6 +136,7 @@ pub mod nr {
     pub const LISTEN: usize = 201;
     pub const CONNECT: usize = 203;
     pub const SENDTO: usize = 206;
+    pub const PRLIMIT64: usize = 261;
     pub const RECVFROM: usize = 207;
     pub const SETSOCKOPT: usize = 208;
     pub const GETSOCKOPT: usize = 209;
@@ -800,6 +802,13 @@ pub fn sendmsg(fd: i32, data: &[u8], fds: &[i32]) -> Result<usize> {
         flags: 0,
     };
     unsafe { syscall(nr::SENDMSG, fd as usize, &msg as *const MsgHdr as usize, MSG_NOSIGNAL | MSG_DONTWAIT) }
+}
+
+/// Grenze für offene Dateien setzen (wird an alle Kindprozesse vererbt)
+pub fn set_nofile(soft: u64, hard: u64) -> Result<usize> {
+    const RLIMIT_NOFILE: usize = 7;
+    let lim = [soft, hard];
+    unsafe { syscall6(nr::PRLIMIT64, 0, RLIMIT_NOFILE, lim.as_ptr() as usize, 0, 0, 0) }
 }
 
 /// Kernel-Uevents (Geräte-Hotplug) abonnieren.

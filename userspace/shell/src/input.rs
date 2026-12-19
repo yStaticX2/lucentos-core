@@ -213,7 +213,9 @@ fn open_device(path: &str) -> Option<Device> {
     } else {
         Kind::Other
     };
-    if kind == Kind::Other {
+    // Spielecontroller gehören den Spielen – nie exklusiv übernehmen
+    let gamepad = has_abs && !has_rel && !has_keys && bit(&keybits, 0x130);
+    if kind == Kind::Other || gamepad {
         lsys::close(fd);
         return None;
     }

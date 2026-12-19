@@ -4,6 +4,10 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Ton: Geräte werden jetzt gefunden und lassen sich auswählen
+- Controller (Xbox, PlayStation, Switch, Steam) funktionieren in Spielen, über Bluetooth und USB
+- Spiele mit Vulkan (z. B. über Heroic und Proton) können ihr Fenster öffnen
+- Flatpak-Apps wie Heroic starten schneller und zuverlässiger
 - Fenster verschwinden beim Größenändern nicht mehr unter der Leiste
 - Tiling: Kante zwischen zwei Fenstern ziehen ändert die Aufteilung, die Nachbarn rücken mit
 

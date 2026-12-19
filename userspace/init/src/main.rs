@@ -15,6 +15,7 @@ mod auth;
 mod services;
 mod storage;
 mod sys;
+mod udev;
 
 use services::Supervisor;
 use std::time::{Duration, Instant};
@@ -47,12 +48,16 @@ fn main() {
     let persistent = prepare_runtime();
     let mut auth = auth::Auth::new(if persistent { "/data/system/shadow" } else { "/run/lucent/shadow" });
     fix_device_permissions();
+    tune_for_games();
 
     let sigfd = make_signal_fd();
     // Strg+Alt+Entf nicht sofort neu starten, sondern als SIGINT an uns schicken.
     let _ = lsys::reboot(lsys::RB_DISABLE_CAD);
 
     let uevent = lsys::uevent_socket().ok();
+    // Erst zuhören, dann suchen: dazwischen eingestecktes geht nicht verloren
+    let (sound, input) = udev::scan();
+    log(&format!("Gerätedatenbank: {sound} Ton, {input} Eingabe"));
     let control = control_socket(CONTROL_SOCKET);
 
     let mut sup = Supervisor::load(SERVICES_FILE);
@@ -92,8 +97,11 @@ fn main() {
             }
         }
         if fds[1].readable() {
-            if drain_uevents(fds[1].fd) {
+            let events = drain_uevents(fds[1].fd);
+            if !events.is_empty() {
+                // Erst die Rechte, dann melden: Programme öffnen das Gerät sofort
                 fix_device_permissions();
+                events.iter().for_each(udev::handle);
             }
         }
         if fds[2].readable() {
@@ -257,6 +265,25 @@ fn prepare_runtime() -> bool {
     persistent
 }
 
+/// Grenzwerte, die Spiele (Proton/Wine) brauchen – dieselben Werte wie bei Arch und SteamOS
+fn tune_for_games() {
+    for (f, v) in [("vm/max_map_count", "1048576"), ("kernel/split_lock_mitigate", "0")] {
+        let _ = std::fs::write(format!("/proc/sys/{f}"), v);
+    }
+    // Offene Dateien: Obergrenze hoch, Vorgabe bleibt 1024 (gilt für alle Dienste und Apps)
+    let _ = lsys::set_nofile(1024, 524_288);
+}
+
+/// hidraw nur für Spielecontroller freigeben: über Tastaturen ließe sich sonst mitlesen
+fn is_gamepad_hid(uevent: &str) -> bool {
+    const VENDORS: [&str; 5] = ["054C", "057E", "28DE", "045E", "2DC8"]; // Sony, Nintendo, Valve, Microsoft, 8BitDo
+    let name = uevent.lines().find_map(|l| l.strip_prefix("HID_NAME=")).unwrap_or("").to_lowercase();
+    uevent.lines().find_map(|l| l.strip_prefix("HID_ID=")).and_then(|id| id.split(':').nth(1)).is_some_and(|v| VENDORS.iter().any(|x| v.to_uppercase().ends_with(x)))
+        && !name.contains("keyboard")
+        && !name.contains("mouse")
+        && !name.contains("nano transceiver")
+}
+
 /// Grafik-, Eingabe- und Tongeräte sowie tty1 gehören dem Desktop-Benutzer.
 /// Entspricht dem, was sonst udev + logind erledigen – hier mit ein paar Zeilen.
 fn fix_device_permissions() {
@@ -277,6 +304,15 @@ fn fix_device_permissions() {
         chown(dev, USER_UID, USER_GID);
         chmod(dev, 0o620);
     }
+    for e in std::fs::read_dir("/sys/class/hidraw").into_iter().flatten().flatten() {
+        if is_gamepad_hid(&std::fs::read_to_string(e.path().join("device/uevent")).unwrap_or_default()) {
+            let dev = format!("/dev/{}", e.file_name().to_string_lossy());
+            chown(&dev, USER_UID, USER_GID);
+            chmod(&dev, 0o600);
+        }
+    }
+    // Schnelle Windows-Synchronisation für Proton/Wine
+    chmod("/dev/ntsync", 0o666);
     // Hintergrundbeleuchtung (Laptops): Helligkeit für den Benutzer schreibbar machen.
     if let Ok(entries) = std::fs::read_dir("/sys/class/backlight") {
         for e in entries.flatten() {

@@ -28,6 +28,7 @@ qemu-system-x86_64 \
   -drive file="$DISK",format=raw,if=virtio \
   -vga std \
   -device qemu-xhci -device usb-tablet -device usb-kbd \
+  -audiodev none,id=ton -device intel-hda -device hda-duplex,audiodev=ton \
   -nic user,model=virtio-net-pci \
   -display none \
   -serial file:"$DIR/serial.log" \
@@ -150,6 +151,11 @@ N=$(grep -a -c "lucent-shell: Neuigkeiten für Build" "$DIR/serial.log" || true)
 
 if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
   echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2
+  exit 1
+fi
+if ! grep -a -qE "lucent-init: Gerätedatenbank: [1-9][0-9]* Ton, [1-9][0-9]* Eingabe" "$DIR/serial.log"; then
+  echo "FEHLER: Gerätedatenbank ohne Soundkarte oder Eingabegeräte." >&2
+  grep -a "Gerätedatenbank" "$DIR/serial.log" >&2
   exit 1
 fi
 if ! grep -q "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log"; then

@@ -74,25 +74,21 @@ pub fn attach_console() {
     }
 }
 
-/// Liest alle anstehenden Uevents. Gibt true zurück, wenn ein relevantes Gerät dabei war.
-pub fn drain_uevents(fd: i32) -> bool {
-    let mut relevant = false;
+/// Liest alle anstehenden Uevents der Geräte, um die wir uns kümmern.
+pub fn drain_uevents(fd: i32) -> Vec<crate::udev::Event> {
+    let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     while let Ok(n) = lsys::recv(fd, &mut buf) {
         if n == 0 {
             break;
         }
-        for part in buf[..n].split(|&b| b == 0) {
-            if part.starts_with(b"SUBSYSTEM=drm")
-                || part.starts_with(b"SUBSYSTEM=input")
-                || part.starts_with(b"SUBSYSTEM=sound")
-                || part.starts_with(b"SUBSYSTEM=backlight")
-            {
-                relevant = true;
+        if let Some(e) = crate::udev::Event::parse(&buf[..n]) {
+            if matches!(e.get("SUBSYSTEM"), "drm" | "input" | "sound" | "backlight" | "hidraw") {
+                out.push(e);
             }
         }
     }
-    relevant
+    out
 }
 
 pub fn control_socket(path: &str) -> Option<i32> {

@@ -47,7 +47,10 @@ jobs:
 
       - name: Rust-Tests
         working-directory: userspace
-        run: cargo test --release --workspace
+        run: |
+          cargo test --release --workspace
+          # Gerätedatenbank vom echten libudev lesen lassen (braucht root)
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=sudo cargo test --release -p lucent-init -- --ignored
 
       # Updates werden mit ECDSA P-256 signiert. Ohne Geheimnis UPDATE_SIGNING_KEY (z. B. in
       # Pull Requests) entsteht ein Wegwerf-Schlüssel – reicht für den Test, nicht für Updates.
