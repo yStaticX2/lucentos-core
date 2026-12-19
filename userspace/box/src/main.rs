@@ -675,6 +675,9 @@ t() { # Titel, Zeitgrenze, Befehl
   head -c 12000 "$F"
 }
 t System 5 'uname -r; uptime; free -m | head -3; df -h /home | tail -1; . /etc/os-release'
+t Prozessor 15 'grep -m1 "model name" /proc/cpuinfo; cd /sys/devices/system/cpu/cpu0/cpufreq && grep -H . scaling_driver scaling_governor scaling_min_freq scaling_max_freq cpuinfo_max_freq; s=$(date +%s%N); i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; echo "Rechentest: $(( ($(date +%s%N)-s)/1000000 )) ms"; cat scaling_cur_freq'
+t Last 5 'cat /proc/loadavg; grep -H . /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory; ps -eo pcpu,etimes,stat,comm --sort=-pcpu | head -8'
+t Datenträger 30 'd=$(findmnt -no SOURCE -T "$HOME" | sed "s/\\[.*//"); n=$(basename "$d"); p=$(readlink -f /sys/class/block/$n); [ -e "$p/partition" ] && p=$(dirname "$p"); echo "$d auf $p"; grep -H . "$p/queue/rotational" "$p/queue/scheduler" "$p/device/model" "$p/device/transport"; f=$(find "$HOME/.local/share/flatpak" -type f -size +40M | head -1); [ -n "$f" ] && dd if="$f" of=/dev/null bs=1M count=300 iflag=direct'
 t Grafik 5 'ls -l /dev/dri; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done'
 t Kernelmeldungen 5 'dmesg | grep -iE "amdgpu|drm|segfault|oom|hung|timeout|error|fail" | grep -viE "register" | tail -30'
 t Anzeige 5 'echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix'
