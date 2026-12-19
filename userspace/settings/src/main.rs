@@ -313,7 +313,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             rows: vec![
                 row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row("Höhe", Range("bar.height", 24.0, 48.0, 0, " px")),
+                row2("Größe", "Symbole und Uhr wachsen mit", Range("bar.height", 26.0, 76.0, 0, " px")),
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
                 row("Automatisch ausblenden", Switch("bar.autohide")),
                 row("Datum anzeigen", Switch("bar.clock_date")),
@@ -554,6 +554,8 @@ struct App {
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
     drag: Option<Hit>,
+    /// Gezeigte Stellung der Regler (0..1), gleitet dem Wert nach
+    knobs: std::collections::HashMap<&'static str, f32>,
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
@@ -614,6 +616,7 @@ impl App {
             hits: Vec::new(),
             hover: None,
             drag: None,
+            knobs: Default::default(),
             pointer: (0.0, 0.0),
             dirty: true,
             has_pw: None,
@@ -827,7 +830,17 @@ impl App {
                 let lw = 64.0;
                 self.text(cv, right - lw + (lw - self.measure(&label, 12.5, false)), cy + 4.5, &label, 12.5, pal.text_dim, false);
                 let (x1, x0) = (right - lw - 10.0, right - lw - 10.0 - 180.0);
-                let t = (v - lo) / (hi - lo);
+                // Beim Ziehen genau am Zeiger statt in ganzen Schritten, sonst zum Wert gleiten
+                let held = matches!(self.drag, Some(Hit::Range(k, ..)) if k == *key);
+                let goal = if held { ((self.pointer.0 - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { (v - lo) / (hi - lo) };
+                let t = self.knobs.entry(key).or_insert(goal);
+                *t += (goal - *t) * if held { 0.6 } else { 0.3 };
+                if (goal - *t).abs() * (x1 - x0) < 0.2 {
+                    *t = goal;
+                } else {
+                    self.dirty = true;
+                }
+                let t = *t;
                 cv.fill_rrect_f(x0, cy - 2.0, x1 - x0, 4.0, 2.0, &Paint::Solid(pal.hover), false);
                 cv.fill_rrect_f(x0, cy - 2.0, (x1 - x0) * t, 4.0, 2.0, &Paint::Solid(pal.accent), false);
                 let kx = x0 + (x1 - x0) * t;
@@ -1669,7 +1682,7 @@ impl App {
             rows: vec![
                 row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
                 row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row("Höhe", Range("bar.height", 24.0, 48.0, 0, " px")),
+                row2("Größe", "Symbole und Uhr wachsen mit", Range("bar.height", 26.0, 76.0, 0, " px")),
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
                 row("Automatisch ausblenden", Switch("bar.autohide")),
             ],
@@ -2118,6 +2131,7 @@ impl App {
         if let Some(Hit::Range(k, lo, hi, dec, x0, x1)) = self.drag {
             let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
             let v = lo + (hi - lo) * t;
+            self.dirty = true;
             let s = format!("{:.*}", dec as usize, v);
             self.set(k, &s);
         }
@@ -2426,7 +2440,7 @@ fn run() -> Result<(), String> {
                     }
                 }
                 Event::Button(0x110, false) => {
-                    app.drag = None;
+                    app.dirty |= app.drag.take().is_some();
                     app.msel.release();
                 }
                 Event::Scroll(_, dy) => app.scroll_by(dy, vh as f32 / app.k),
@@ -2495,7 +2509,7 @@ pub mod web {
                     self.0.click(h);
                 }
             } else {
-                self.0.drag = None;
+                self.0.dirty |= self.0.drag.take().is_some();
             }
         }
         pub fn scroll(&mut self, dy: f32, view_h: f32) {

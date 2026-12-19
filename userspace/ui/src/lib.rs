@@ -24,6 +24,7 @@ pub mod inflate;
 pub mod jpeg;
 pub mod json;
 pub mod png;
+pub mod rows;
 pub mod raster;
 pub mod settings;
 pub mod textedit;

@@ -101,6 +101,8 @@ jobs:
           # Leistung: ein Fenster über 300 Bilder ziehen (Ziel: deutlich unter 6 ms für 165 Hz)
           userspace/target/release/lucent-shell --bench 2560x1440 work/fonts | tee out/preview/leistung.txt
           userspace/target/release/lucent-shell --bench 1920x1080 work/fonts | tee -a out/preview/leistung.txt
+          echo "Mit durchsichtigen Fenstern:" | tee -a out/preview/leistung.txt
+          userspace/target/release/lucent-shell --bench 1920x1080 work/fonts glas | tee -a out/preview/leistung.txt
           cargo build --release -p lucent-settings --manifest-path userspace/Cargo.toml
           # Beispiel-Datenträger für die Installer-Ansicht
           printf '#!/bin/sh\nprintf "nvme0n1\\t2000398934016\\tSamsung SSD 990 PRO 2TB\\t0\\tfrei\\nsda\\t31914983424\\tSanDisk Ultra\\t1\\tsystem\\n"\n' > $RUNNER_TEMP/install-liste

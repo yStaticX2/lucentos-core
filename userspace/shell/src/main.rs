@@ -109,6 +109,17 @@ fn preview(args: &[String]) {
             d.finish_animations();
             d.preview_quick(desktop::QuickKind::Control);
         }
+        // Bewegung: „auf-120“ = 120 ms nach dem Öffnen, „wlan-120“ und „zurueck-120“ = Seitenwechsel
+        s if s.starts_with("auf-") || s.starts_with("wlan-") || s.starts_with("zurueck-") => {
+            let (what, ms) = s.split_once('-').unwrap();
+            let ms: u64 = ms.parse().unwrap_or(0);
+            let start = 10_000u64.saturating_sub(ms);
+            d.preview_motion(what, start);
+        }
+        s if s.starts_with("leiste-") => {
+            d.settings.set("bar.height", &s[7..]);
+            d.add_window("Dateien", "files", 900, 560, true, 0);
+        }
         "kontrolle" => d.preview_quick(desktop::QuickKind::Control),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
         "bluetooth" => d.preview_quick(desktop::QuickKind::Bluetooth),
@@ -178,7 +189,9 @@ fn preview(args: &[String]) {
         }
         _ => {}
     }
-    d.finish_animations();
+    if !["auf-", "wlan-", "zurueck-"].iter().any(|p| scene.starts_with(p)) {
+        d.finish_animations();
+    }
     let mut img = Image::new(w, h);
     let mut cv = img.canvas();
     d.render(&mut cv, lucent_ui::Rect::new(0, 0, w, h), 10_000);
@@ -863,15 +876,29 @@ fn bench(args: &[String]) {
         .unwrap_or((2560, 1440));
     let fonts = args.get(1).map(|s| s.as_str()).unwrap_or(desktop::FONT_DIR);
     let mut d = Desktop::new(w, h, fonts);
-    if args.get(2).map(|s| s.as_str()) == Some("glas") {
+    // Wie die eigenen Apps: Inhalt durchsichtig, darauf Schrift und halb deckende Flächen
+    let glas = args.get(2).map(|s| s.as_str()) == Some("glas");
+    if glas {
         d.settings.set("glass.windows", "true");
     }
+    let page = |w: i32, h: i32| {
+        let mut img = Image::new(w, h);
+        if !glas {
+            img.canvas().clear(lucent_ui::Color::rgb(40, 40, 44));
+            return img;
+        }
+        for y in (20..h - 20).step_by(40) {
+            img.canvas().fill_rect(lucent_ui::Rect::new(12, y, w - 24, 30), lucent_ui::Color::WHITE.with_alpha(0.06));
+            for x in (20..w / 2).step_by(9) {
+                img.canvas().fill_rect(lucent_ui::Rect::new(x, y + 9, 5, 12), lucent_ui::Color::WHITE.with_alpha(0.9));
+            }
+        }
+        img
+    };
     for (t, a, ww, hh) in [("Einstellungen", "settings", 900, 640), ("Dolphin", "org.kde.dolphin", 1100, 720)] {
         let id = d.add_window(t, a, ww, hh, true, 0);
         let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
-        let mut img = Image::new(body.w, body.h);
-        img.canvas().clear(lucent_ui::Color::rgb(40, 40, 44));
-        d.set_content(id, img);
+        d.set_content(id, page(body.w, body.h));
     }
     d.finish_animations();
     let mut frame = Image::new(w, h);
@@ -908,6 +935,26 @@ fn bench(args: &[String]) {
     println!("{w}x{h}: Bild beim Ziehen Ø {avg:.2} ms, Median {:.2} ms, 95 % {:.2} ms, max {:.2} ms, neu gezeichnet Ø {area:.0} % des Bildschirms", times[n / 2], times[n * 95 / 100], times[n - 1]);
     d.button(0x110, false, now);
     now += 1000;
+    // Größe ändern: in jedem Bild ein neuer Inhalt in der neuen Größe
+    {
+        let (id, f) = d.windows.last().map(|w| (w.id, w.frame)).unwrap();
+        let mut t = Vec::new();
+        for i in 0..120 {
+            now += 6;
+            let k = if i < 60 { i } else { 120 - i };
+            d.set_frame(id, lucent_ui::Rect::new(f.x, f.y, f.w - k * 5, f.h - k * 3));
+            let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+            let img = page(body.w, body.h);
+            let t0 = std::time::Instant::now();
+            d.set_content(id, img);
+            let dmg = d.take_damage();
+            d.render(&mut frame.canvas(), dmg, now);
+            t.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("{w}x{h}: Größe ändern: Ø {:.2} ms, 95 % {:.2} ms", t.iter().sum::<f64>() / t.len() as f64, t[t.len() * 95 / 100]);
+        now += 1000;
+    }
     // Kontrollzentrum: Regler ziehen (alle Scheiben werden neu gezeichnet)
     {
         d.preview_quick(desktop::QuickKind::Control);
@@ -922,6 +969,23 @@ fn bench(args: &[String]) {
             t.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
         println!("{w}x{h}: Kontrollzentrum: Ø {:.2} ms", t[1..].iter().sum::<f64>() / 59.0);
+        for (name, what) in [("Kontrollzentrum öffnen", "auf"), ("Unterseite öffnen", "wlan"), ("Unterseite zurück", "zurueck")] {
+            now += 2000;
+            d.preview_motion(what, now);
+            let mut t = Vec::new();
+            for _ in 0..400 {
+                now += 6;
+                if !d.animating(now) && !t.is_empty() {
+                    break;
+                }
+                let dmg = d.take_damage();
+                let t0 = std::time::Instant::now();
+                d.render(&mut frame.canvas(), dmg, now);
+                t.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("{w}x{h}: {name}: Ø {:.2} ms, 95 % {:.2} ms, max {:.2} ms ({} Bilder)", t.iter().sum::<f64>() / t.len() as f64, t[t.len() * 95 / 100], t[t.len() - 1], t.len());
+        }
         d.key(1, true, now);
         now += 1000;
         let _ = d.animating(now);
@@ -961,9 +1025,7 @@ fn bench(args: &[String]) {
     run(&mut d, &mut now, "Wiederherstellen");
     let nid = d.add_window("Terminal", "terminal", 900, 600, true, now);
     let body = d.body_rect(d.windows.iter().find(|w| w.id == nid).unwrap());
-    let mut img = Image::new(body.w, body.h);
-    img.canvas().clear(lucent_ui::Color::rgb(30, 30, 34));
-    d.set_content(nid, img);
+    d.set_content(nid, page(body.w, body.h));
     run(&mut d, &mut now, "App öffnen");
     d.remove_window(nid, now);
     run(&mut d, &mut now, "App schließen");

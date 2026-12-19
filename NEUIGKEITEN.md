@@ -3,6 +3,13 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 20.12.2026
+
+- Durchsichtige Fenster ruckeln nicht mehr: Verschieben, Größe ändern und Maximieren sind drei- bis viermal so schnell
+- Kontrollzentrum: Die Kacheln federn nacheinander aus dem Symbol, eine angeklickte Kachel wächst weich zur Liste und wieder zurück
+- Regler gleiten stufenlos mit der Maus, im Kontrollzentrum und in den Einstellungen
+- Größe der Leiste einstellbar (Einstellungen → Leiste → Größe): Symbole und Uhr wachsen mit
+
 ## 19.12.2026
 - Ruhemodus: Nur noch Netzschalter und USB-Tastatur wecken den PC; wird er trotzdem sofort geweckt, schläft er von selbst wieder ein
 - Kontrollzentrum: ein Symbol in der Leiste (oder Super + A) statt der Menüs für WLAN und Lautstärke – mit WLAN, Bluetooth, Media Player, Helligkeit, Lautstärke, „Nicht stören“ und Dunkel/Hell

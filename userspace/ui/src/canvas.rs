@@ -3,6 +3,8 @@
 //! Das ist dasselbe Format, das DRM (XRGB/ARGB8888) und Wayland-SHM-Puffer verwenden.
 //! Dadurch kann ohne Umrechnung direkt in den Bildschirmspeicher gezeichnet werden.
 
+use crate::rows;
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Color {
     pub r: f32,
@@ -259,9 +261,8 @@ impl<'a> Canvas<'a> {
             }
         } else if v != 0 {
             for y in r.y..r.bottom() {
-                for x in r.x..r.right() {
-                    self.put_blend(x, y, v);
-                }
+                let row = (y * self.stride) as usize;
+                rows::fill(&mut self.px[row + r.x as usize..row + r.right().max(r.x) as usize], v);
             }
         }
     }
@@ -296,7 +297,11 @@ impl<'a> Canvas<'a> {
                 // Nur die äußersten Spalten brauchen Kantenglättung.
                 let x0 = bb.x;
                 let x1 = bb.right();
-                for px in x0..x1 {
+                let a = (x.floor() as i32 + 2).clamp(x0, x1);
+                let b = ((x + w).floor() as i32 - 2).clamp(a, x1);
+                let row = (py * self.stride) as usize;
+                rows::fill(&mut self.px[row + a as usize..row + b as usize], src);
+                for px in (x0..a).chain(b..x1) {
                     let fx = px as f32 + 0.5;
                     let cov = if fx < x + 1.0 || fx > x + w - 1.0 { shape.coverage(fx, fy) } else { 1.0 };
                     self.cover(px, py, src, cov);
@@ -446,6 +451,13 @@ impl<'a> Canvas<'a> {
         let f = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
         for py in dst.y..dst.bottom() {
             let sy = py - y;
+            if f == 256 {
+                let a = (sy * img.w + dst.x - x) as usize;
+                let row = (py * self.stride + dst.x) as usize;
+                let n = dst.w as usize;
+                rows::blend(&mut self.px[row..row + n], &img.px[a..a + n]);
+                continue;
+            }
             for px in dst.x..dst.right() {
                 let sx = px - x;
                 let mut s = img.px[(sy * img.w + sx) as usize];
@@ -470,7 +482,7 @@ impl<'a> Canvas<'a> {
     /// Bild skaliert und mit Alpha in ein Zielrechteck zeichnen (bilinear).
     /// Wird für Öffnen/Schließen-Animationen (Skalierung) verwendet.
     /// Schnell strecken (nächster Bildpunkt, deckend) – für kurze Animationen
-    pub fn draw_image_stretch_fast(&mut self, img: &Image, dst: Rect) {
+    pub fn draw_image_stretch_fast(&mut self, img: &Image, dst: Rect, opaque: bool) {
         if dst.is_empty() || img.w == 0 || img.h == 0 {
             return;
         }
@@ -479,6 +491,23 @@ impl<'a> Canvas<'a> {
             return;
         }
         let cols: Vec<usize> = (clip.x..clip.right()).map(|px| ((((px - dst.x) as i64 * img.w as i64) / dst.w as i64) as i32).clamp(0, img.w - 1) as usize).collect();
+        if !opaque {
+            // Durchscheinend: Zeile strecken, dann einmischen
+            let (mut buf, mut have) = (vec![0u32; cols.len()], -1);
+            for py in clip.y..clip.bottom() {
+                let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
+                if sy != have {
+                    let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
+                    for (d, &c) in buf.iter_mut().zip(cols.iter()) {
+                        *d = src[c];
+                    }
+                    have = sy;
+                }
+                let row = (py * self.stride + clip.x) as usize;
+                rows::blend(&mut self.px[row..row + buf.len()], &buf);
+            }
+            return;
+        }
         let mut last: Option<(i32, usize)> = None;
         for py in clip.y..clip.bottom() {
             let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
@@ -520,26 +549,42 @@ impl<'a> Canvas<'a> {
                 (x0 as u32, x1 as u32, tx)
             })
             .collect();
+        // Quellzeilen waagerecht skaliert; beim Weiterrücken wird die untere zur oberen
+        let n = cols.len();
+        let across = |y: i32, out: &mut [u32]| {
+            let r = &img.px[(y * img.w) as usize..((y + 1) * img.w) as usize];
+            for (d, &(x0, x1, tx)) in out.iter_mut().zip(cols.iter()) {
+                *d = lerp_px(r[x0 as usize], r[x1 as usize], tx);
+            }
+        };
+        let (mut upper, mut lower, mut out) = (vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+        let mut have = (-1, -1);
         for py in clip.y..clip.bottom() {
             let sy = ((py - dst.y) as f32 + 0.5) * fy - 0.5;
             let y0 = (sy.floor() as i32).clamp(0, img.h - 1);
             let y1 = (y0 + 1).min(img.h - 1);
             let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-            let r0 = &img.px[(y0 * img.w) as usize..((y0 + 1) * img.w) as usize];
-            let r1 = &img.px[(y1 * img.w) as usize..((y1 + 1) * img.w) as usize];
-            let row = (py * self.stride + clip.x) as usize;
-            let out = &mut self.px[row..row + cols.len()];
-            for (d, &(x0, x1, tx)) in out.iter_mut().zip(cols.iter()) {
-                let (x0, x1) = (x0 as usize, x1 as usize);
-                let a = if tx == 0 { r0[x0] } else { lerp_px(r0[x0], r0[x1], tx) };
-                let b = if tx == 0 { r1[x0] } else { lerp_px(r1[x0], r1[x1], tx) };
-                let mut s = if ty == 0 { a } else { lerp_px(a, b, ty) };
-                if op < 256 {
-                    s = scale_px(s, op);
+            if have.0 != y0 {
+                if have.1 == y0 {
+                    std::mem::swap(&mut upper, &mut lower);
+                    have.1 = -1;
+                } else {
+                    across(y0, &mut upper);
                 }
-                // Deckende Pixel direkt schreiben, sonst mischen
-                *d = if s >> 24 == 0xff { s } else { blend(*d, s) };
+                have.0 = y0;
             }
+            if have.1 != y1 {
+                across(y1, &mut lower);
+                have.1 = y1;
+            }
+            rows::mix(&mut out, &upper, &lower, ty);
+            if op < 256 {
+                for p in out.iter_mut() {
+                    *p = scale_px(*p, op);
+                }
+            }
+            let row = (py * self.stride + clip.x) as usize;
+            rows::blend(&mut self.px[row..row + n], &out);
         }
     }
 
