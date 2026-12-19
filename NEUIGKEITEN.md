@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- „lucent-box bericht“ zeigt jetzt jede Zeile sofort, misst jeden Schritt und meldet, was hängt (blieb vorher leer)
 - Spiele auf AMD-Grafikkarten: Der Kernel erlaubt jetzt den direkten Speicherzugriff, den Vulkan-Spiele erwarten (fehlte bisher)
 - Kernel für Spiele ergänzt: weitere Funktionen, die Proton auch unter Arch und SteamOS vorfindet
 - Behoben: Spiele in Heroic blieben bei „wird gestartet“ stehen und öffneten sich nie

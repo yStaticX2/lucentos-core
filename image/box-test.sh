@@ -140,6 +140,7 @@ mkdir -p "$HOME/.cache/lucent/apps"
 printf 'Startzeile\nAUTH_PASSWORD=geheim123\n' > "$HOME/.cache/lucent/apps/test.log"
 lucent-box bericht > "$OUT/bericht.log" 2>&1 || fehler "bericht"
 grep -q "== Eingabe" "$HOME/Bericht.txt" && grep -q "Startzeile" "$HOME/Bericht.txt" || { fehler "Bericht unvollständig"; tail -20 "$OUT/bericht.log"; }
+grep -q "== Ende" "$HOME/Bericht.txt" && grep -q "== Ende" "$OUT/bericht.log" || fehler "Bericht nicht bis zum Ende gezeigt"
 grep -q geheim123 "$HOME/Bericht.txt" && fehler "Anmeldedaten im Bericht"
 rm -f "$HOME/Bericht.txt" "$HOME/.cache/lucent/apps/test.log"
 

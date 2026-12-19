@@ -662,20 +662,34 @@ fn harmless(l: &str) -> bool {
     !["auth", "token", "password", "passwort", "secret", "epicuserid", "epicusername", "cookie", "@"].iter().any(|x| l.contains(x))
 }
 
-/// Alles, was man wissen muss, wenn ein Spiel nicht startet (läuft als Benutzer im Container)
+/// Alles, was man wissen muss, wenn ein Spiel nicht startet (läuft als Benutzer im Container).
+/// Jeder Schritt hat eine Zeitgrenze und zeigt seine Dauer: Was hängt, ist meist die Ursache.
+/// Ausgaben gehen über eine Datei – ein hängendes Kind hielte sonst die Leitung offen.
 const REPORT: &str = r#"
-t() { printf '\n== %s\n' "$1"; }
-t System; . /etc/os-release; uname -r
-t Grafik; ls /dev/dri /dev/dri/by-path 2>&1; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done 2>/dev/null
-dmesg 2>/dev/null | grep -iE 'amdgpu|drm|segfault|oom' | grep -viE 'BIOS|register' | tail -25
-t Vulkan; timeout 25 flatpak --user run --no-documents-portal --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary 2>&1 | grep -iE 'deviceName|driver|apiVersion|error|fail' | head -20
-t Anzeige; echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix 2>&1
-t Eingabe; grep -E '^(N|U|H):' /proc/bus/input/devices; ls -l /dev/input /dev/hidraw* /dev/uhid /dev/ntsync 2>&1
-t Flatpak; flatpak --user list --columns=ref,version 2>&1
-t "Laufende Prozesse"; ps -eo pid,etimes,stat,wchan:20,comm | grep -iE 'heroic|umu|python|wine|proton|pv-|pressure|bwrap|portal|flatpak|xwayland|rocket|reaper|steam|dbus|fuse' | head -50
-for f in "$HOME"/.cache/lucent/apps/*.log; do [ -f "$f" ] && { t "$(basename "$f")"; tail -n 60 "$f"; }; done
-L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"
-ls -t "$L"/*/launch.log 2>/dev/null | head -2 | while read -r f; do t "Heroic $(basename "$(dirname "$f")")"; tail -n 120 "$f"; done
+F="$(mktemp)"; trap 'rm -f "$F"' EXIT
+t() { # Titel, Zeitgrenze, Befehl
+  printf '\n== %s ' "$1"; local s=$(date +%s%N)
+  timeout -k 2 "$2" bash -c "$3" > "$F" 2>&1 < /dev/null; local r=$?
+  local ms=$(( ($(date +%s%N) - s) / 1000000 ))
+  if [ $r = 124 ] || [ $r = 137 ]; then echo "– HÄNGT (nach $2 s abgebrochen)"; elif [ $ms -gt 1500 ]; then echo "– LANGSAM ($ms ms)"; else echo "($ms ms)"; fi
+  head -c 12000 "$F"
+}
+t System 5 'uname -r; uptime; free -m | head -3; df -h /home | tail -1; . /etc/os-release'
+t Grafik 5 'ls -l /dev/dri; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done'
+t Kernelmeldungen 5 'dmesg | grep -iE "amdgpu|drm|segfault|oom|hung|timeout|error|fail" | grep -viE "register" | tail -30'
+t Anzeige 5 'echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix'
+t Eingabe 5 'grep -E "^(N|U|H):" /proc/bus/input/devices; ls -l /dev/hidraw* /dev/uhid /dev/ntsync'
+t Einhängungen 5 'grep -E "fuse|nfs|doc" /proc/mounts'
+t Prozesse 5 'ps -eo pid,etimes,stat,wchan:20,comm | grep -iE "heroic|umu|python|wine|proton|pv-|pressure|bwrap|portal|flatpak|xwayland|rocket|reaper|steam|dbus|fuse|rclone|blue|pipewire| D" | head -60'
+t Sitzungsbus 10 'dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
+t Systembus 10 'ls -l /run/dbus; dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
+t Portal 30 'dbus-send --session --print-reply --reply-timeout=28000 --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'
+t "Flatpak-Liste" 40 'flatpak --user list --columns=ref,version'
+t "Flatpak leer starten" 60 'flatpak --user run --no-documents-portal --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
+t Vulkan 40 'flatpak --user run --no-documents-portal --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary | grep -iE "deviceName|driver|apiVersion|error|fail" | head -20'
+t "App-Protokolle" 5 'for f in "$HOME"/.cache/lucent/apps/*.log; do [ -f "$f" ] && { echo "-- $f"; tail -n 50 "$f" | cut -c1-300; }; done'
+t "Letzter Spielstart (Heroic)" 5 'L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"; ls -t "$L"/*/launch.log | head -1 | while read -r f; do echo "-- $f"; tail -n 90 "$f" | cut -c1-300; done'
+echo; echo "== Ende"
 "#;
 
 /// Flathub: Flatpak im Container, Apps pro Benutzer (ohne Passwort, außer beim Einrichten)
@@ -1510,19 +1524,25 @@ fn main() {
             let mut c = Command::new("bash");
             c.args(["-c", REPORT]).stdin(std::process::Stdio::null());
             as_user(&mut c, &u);
-            let out = c.output().unwrap_or_else(|e| die(&format!("bash: {e}")));
-            let text: String = String::from_utf8_lossy(&out.stdout).lines().filter(|l| harmless(l)).map(|l| format!("{l}\n")).collect();
-            // Als Benutzer speichern (siehe app_log)
+            c.stdout(std::process::Stdio::piped());
+            say("Bericht wird erstellt – dauert höchstens ein paar Minuten");
+            let mut child = c.spawn().unwrap_or_else(|e| die(&format!("bash: {e}")));
+            // Zeile für Zeile zeigen und zugleich speichern (als Benutzer, siehe app_log)
             let mut w = Command::new("tee");
             w.arg(format!("{}/Bericht.txt", u.home)).stdin(std::process::Stdio::piped());
             as_user(&mut w, &u);
-            if let Ok(mut ch) = w.spawn() {
-                use std::io::Write;
-                if let Some(mut i) = ch.stdin.take() {
-                    let _ = i.write_all(text.as_bytes());
+            let mut tee = w.spawn().unwrap_or_else(|e| die(&format!("tee: {e}")));
+            if let (Some(out), Some(mut to)) = (child.stdout.take(), tee.stdin.take()) {
+                use std::io::{BufRead, Write};
+                for part in std::io::BufReader::new(out).split(b'\n').map_while(Result::ok) {
+                    let l = String::from_utf8_lossy(&part);
+                    if harmless(&l) {
+                        let _ = writeln!(to, "{l}");
+                    }
                 }
-                let _ = ch.wait();
             }
+            let _ = child.wait();
+            let _ = tee.wait();
             say("Gespeichert als Bericht.txt im eigenen Ordner (Dateien)");
         }
         "bt" => {
