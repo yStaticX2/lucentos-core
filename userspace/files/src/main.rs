@@ -7,6 +7,7 @@
 //! `lucent-files --preview bild.png [ordner] [schriftordner]` zeichnet das Fenster als PNG.
 
 mod fsops;
+mod portal;
 mod search;
 
 use lucent_pack as pack;
@@ -35,6 +36,8 @@ const HEAD_H: f32 = 30.0;
 /// Statuszeile und darunter die Adressleiste
 const FOOT_H: f32 = 72.0;
 const ADDR_H: f32 = 44.0;
+/// Zusätzliche Zeile im Auswahlfenster (Name, Dateityp, Knöpfe)
+const PICK_H: f32 = 48.0;
 const MENU_W: f32 = 270.0;
 
 /// Zeichenfläche in logischen Pixeln (wie in den Einstellungen)
@@ -96,6 +99,11 @@ enum Hit {
     Outside,
     DialogOk,
     DialogClose,
+    /// Auswahlfenster für andere Programme
+    Name,
+    Filter,
+    Accept,
+    Cancel,
 }
 
 struct Place {
@@ -155,6 +163,8 @@ struct Dialog {
     rows: Vec<(&'static str, String)>,
     sum: Option<(Receiver<Sum>, Arc<AtomicBool>)>,
     delete: Option<Vec<PathBuf>>,
+    /// Auswahlfenster: vorhandene Datei überschreiben?
+    replace: Option<PathBuf>,
 }
 
 impl Drop for Dialog {
@@ -163,6 +173,92 @@ impl Drop for Dialog {
             stop.store(true, Ordering::Relaxed);
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PickKind {
+    Open,
+    Save,
+    Folder,
+}
+
+/// Auswahlfenster: eine App möchte öffnen oder speichern
+struct Pick {
+    kind: PickKind,
+    multiple: bool,
+    title: String,
+    button: String,
+    name: String,
+    caret: Caret,
+    focus: bool,
+    /// Dateitypen: Name und Muster
+    filters: Vec<(String, Vec<String>)>,
+    filter: usize,
+    /// Some(leer) = abgebrochen
+    result: Option<Vec<PathBuf>>,
+}
+
+impl Pick {
+    /// Argumente von `--waehlen` (siehe portal.rs); dazu der Startordner
+    fn parse(args: &[String]) -> (Pick, Option<PathBuf>) {
+        let kind = match args.first().map(String::as_str) {
+            Some("speichern") => PickKind::Save,
+            Some("ordner") => PickKind::Folder,
+            _ => PickKind::Open,
+        };
+        let (title, button) = match kind {
+            PickKind::Open => ("Datei öffnen", "Öffnen"),
+            PickKind::Save => ("Speichern unter", "Speichern"),
+            PickKind::Folder => ("Ordner wählen", "Auswählen"),
+        };
+        let mut p = Pick { kind, multiple: false, title: title.into(), button: button.into(), name: String::new(), caret: Caret::default(), focus: kind == PickKind::Save, filters: Vec::new(), filter: 0, result: None };
+        let mut dir = None;
+        for a in args.iter().skip(1) {
+            match a.split_once('=').unwrap_or((a, "")) {
+                ("mehrere", _) => p.multiple = true,
+                ("titel", v) if !v.is_empty() => p.title = v.into(),
+                ("knopf", v) if !v.is_empty() => p.button = v.into(),
+                ("ordner", v) => dir = Some(PathBuf::from(v)),
+                ("name", v) => p.name = v.replace('/', "_"),
+                (k @ ("filter" | "filter!"), v) => {
+                    let mut f = v.split('\t').map(String::from);
+                    if k == "filter!" {
+                        p.filter = p.filters.len();
+                    }
+                    p.filters.push((f.next().unwrap_or_default(), f.collect()));
+                }
+                _ => {}
+            }
+        }
+        // Name ohne Endung vormarkieren
+        p.caret = Caret { pos: p.name.rfind('.').filter(|&i| i > 0).unwrap_or(p.name.len()), anchor: 0 };
+        (p, dir)
+    }
+
+    fn shows(&self, e: &Entry) -> bool {
+        e.dir || (self.kind != PickKind::Folder && self.filters.get(self.filter).is_none_or(|f| f.1.is_empty() || f.1.iter().any(|g| glob(g, &e.name))))
+    }
+}
+
+/// Muster wie „*.txt“ oder „*.[jJ]pg“, Groß/klein ist egal
+fn glob(pat: &str, name: &str) -> bool {
+    fn go(p: &[char], n: &[char]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some('*') => (0..=n.len()).any(|i| go(&p[1..], &n[i..])),
+            Some('?') => !n.is_empty() && go(&p[1..], &n[1..]),
+            Some('[') if p.contains(&']') => {
+                let end = p.iter().position(|&c| c == ']').unwrap();
+                n.first().is_some_and(|c| p[1..end].contains(c)) && go(&p[end + 1..], &n[1..])
+            }
+            Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
+        }
+    }
+    let low = |s: &str| s.to_lowercase().chars().take(255).collect::<Vec<_>>();
+    // Viele Sterne hintereinander kosten nur Zeit
+    let mut p = low(pat);
+    p.dedup_by(|a, b| *a == '*' && *b == '*');
+    p.iter().filter(|&&c| c == '*').count() <= 4 && go(&p, &low(name))
 }
 
 /// Suchfeld in der Adressleiste
@@ -269,6 +365,7 @@ struct App {
     crumbs: Vec<PathBuf>,
     /// Laufwerk, auf das wir warten (true = einhängen)
     pending: Option<(String, bool)>,
+    pick: Option<Pick>,
 }
 
 fn home() -> PathBuf {
@@ -335,6 +432,7 @@ impl App {
             find: None,
             crumbs: Vec::new(),
             pending: None,
+            pick: None,
         };
         a.set_media(fsops::media(&std::fs::read_to_string(fsops::MEDIA).unwrap_or_default()));
         a.load_clip();
@@ -389,6 +487,53 @@ impl App {
         self.ask_medium(dev, false);
     }
 
+    /// Höhe unter der Liste
+    fn foot(&self) -> f32 {
+        FOOT_H + if self.pick.is_some() { PICK_H } else { 0.0 }
+    }
+
+    fn filter_entries(&mut self) {
+        if let Some(p) = &self.pick {
+            self.entries.retain(|e| p.shows(e));
+        }
+    }
+
+    /// „Öffnen“, „Speichern“ oder „Auswählen“
+    fn accept(&mut self) {
+        let sel: Vec<(PathBuf, bool)> = self.selected.iter().filter_map(|&i| self.entries.get(i)).map(|e| (e.path.clone(), e.dir)).collect();
+        let Some(p) = &mut self.pick else { return };
+        self.dirty = true;
+        match p.kind {
+            PickKind::Folder => {
+                let v: Vec<PathBuf> = sel.into_iter().map(|s| s.0).collect();
+                p.result = Some(if v.is_empty() { vec![self.cwd.clone()] } else { v });
+            }
+            PickKind::Open => {
+                let files: Vec<PathBuf> = sel.iter().filter(|s| !s.1).map(|s| s.0.clone()).collect();
+                if !files.is_empty() {
+                    p.result = Some(files);
+                } else if let Some((d, _)) = sel.into_iter().next() {
+                    self.go(d, true);
+                }
+            }
+            PickKind::Save => {
+                let name = p.name.trim().to_string();
+                if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                    self.status = Some(("Bitte einen gültigen Namen eingeben".into(), false));
+                    return;
+                }
+                let to = self.cwd.join(&name);
+                if to.is_dir() {
+                    self.go(to, true);
+                } else if to.exists() {
+                    self.dialog = Some(Dialog { title: "Datei ersetzen?".into(), icon: Icon::File, rows: vec![("", format!("„{name}“ gibt es hier schon."))], sum: None, delete: None, replace: Some(to) });
+                } else {
+                    p.result = Some(vec![to]);
+                }
+            }
+        }
+    }
+
     fn set_clip(&mut self, c: Option<Clip>) {
         if let Some(f) = Clip::file() {
             let _ = match &c {
@@ -439,6 +584,7 @@ impl App {
             let v = run.poll();
             self.dirty |= !v.is_empty() || !run.running;
             self.entries.extend(v);
+            self.filter_entries();
         }
     }
 
@@ -497,7 +643,7 @@ impl App {
             });
             (rx, stop)
         });
-        self.dialog = Some(Dialog { title, icon, rows, sum, delete: None });
+        self.dialog = Some(Dialog { title, icon, rows, sum, delete: None, replace: None });
     }
 
     fn ask_delete(&mut self, v: Vec<PathBuf>) {
@@ -508,7 +654,7 @@ impl App {
             [p] => format!("„{}“", p.file_name().unwrap_or_default().to_string_lossy()),
             _ => count(v.len()),
         };
-        self.dialog = Some(Dialog { title: "Endgültig löschen?".into(), icon: Icon::Trash, rows: vec![("", what), ("", "Das lässt sich nicht rückgängig machen.".into())], sum: None, delete: Some(v) });
+        self.dialog = Some(Dialog { title: "Endgültig löschen?".into(), icon: Icon::Trash, rows: vec![("", what), ("", "Das lässt sich nicht rückgängig machen.".into())], sum: None, delete: Some(v), replace: None });
     }
 
     fn start_edit(&mut self) {
@@ -766,7 +912,10 @@ impl App {
         }
         let keep: Vec<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         match fsops::list(&self.cwd, self.show_hidden) {
-            Ok(v) => self.entries = v,
+            Ok(v) => {
+                self.entries = v;
+                self.filter_entries();
+            }
             Err(e) => {
                 self.entries.clear();
                 self.status = Some((format!("„{}“ lässt sich nicht öffnen: {e}", self.cwd.display()), false));
@@ -804,6 +953,10 @@ impl App {
         let p = e.path.clone();
         if e.dir {
             self.go(p, true);
+        } else if self.pick.is_some() {
+            self.selected = vec![i];
+            self.take_name(i);
+            self.accept();
         } else if pack::archive::kind(&e.name).is_some() {
             self.start(Job::extract(p));
         } else if pack::archive::unsupported(&e.name) {
@@ -1045,7 +1198,7 @@ impl App {
 
         // Liste
         let top = BAR_H + HEAD_H;
-        let bottom = h as f32 - FOOT_H;
+        let bottom = h as f32 - self.foot();
         let list = Rect::new(SIDE_W as i32 + 1, top as i32, w - SIDE_W as i32 - 1, (bottom - top) as i32);
         cv.set_clip(list);
         self.hits.push((list, Hit::Empty));
@@ -1100,8 +1253,11 @@ impl App {
             _ => pal.text_dim,
         };
         let foot = self.fit(&foot, 12.0, w as f32 - lx - 20.0);
-        self.text(&mut cv, lx, h as f32 - ADDR_H - 9.0, &foot, 12.0, fc, false);
-        self.draw_address(&mut cv, w as f32, h as f32);
+        self.text(&mut cv, lx, bottom + FOOT_H - ADDR_H - 9.0, &foot, 12.0, fc, false);
+        self.draw_address(&mut cv, w as f32, bottom + FOOT_H);
+        if self.pick.is_some() {
+            self.draw_pick(&mut cv, w as f32, h as f32);
+        }
         if self.drag.as_ref().is_some_and(|d| d.active) {
             self.draw_drag(&mut cv, w as f32, h as f32, target);
         }
@@ -1217,6 +1373,69 @@ impl App {
         self.hits.push((cr, Hit::FindClose));
     }
 
+    /// Auswahlfenster: Dateiname, Dateityp und die Knöpfe
+    fn draw_pick(&mut self, cv: &mut Sc, w: f32, h: f32) {
+        let pal = self.pal.clone();
+        let Some(p) = &self.pick else { return };
+        let y = h - PICK_H + 8.0;
+        cv.fill_rect(Rect::new(SIDE_W as i32 + 1, (h - PICK_H) as i32, w as i32 - SIDE_W as i32 - 1, 1), pal.line);
+        let files = self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.dir).count();
+        let ready = match p.kind {
+            PickKind::Open => !self.selected.is_empty(),
+            PickKind::Save => !p.name.trim().is_empty(),
+            PickKind::Folder => true,
+        };
+        let label = if p.kind == PickKind::Open && files == 0 { "Öffnen".to_string() } else { self.fit(&p.button, 13.0, 160.0) };
+        let mut x = w - 10.0;
+        for (t, hit) in [(label, Hit::Accept), ("Abbrechen".to_string(), Hit::Cancel)] {
+            let bw = self.measure(&t, 13.0) + 30.0;
+            x -= bw;
+            let r = Rect::new(x as i32, y as i32, bw as i32, 32);
+            let main = hit == Hit::Accept;
+            let c = if main { pal.accent } else { pal.hover };
+            let on = !main || ready;
+            cv.fill_rrect(r, 8.0, if !on { c.mul_alpha(0.35) } else if self.hover == Some(hit) { c } else { c.mul_alpha(0.85) });
+            self.text(cv, x + 15.0, y + 20.5, &t, 13.0, if main { Color::WHITE.with_alpha(if on { 1.0 } else { 0.6 }) } else { pal.text }, false);
+            if on {
+                self.hits.push((r, hit));
+            }
+            x -= 8.0;
+        }
+        let Some(p) = &self.pick else { return };
+        if let Some((name, _)) = p.filters.get(p.filter) {
+            let t = self.fit(name, 12.5, 150.0);
+            let fw = self.measure(&t, 12.5) + 40.0;
+            x -= fw;
+            let r = Rect::new(x as i32, y as i32, fw as i32, 32);
+            let many = p.filters.len() > 1;
+            cv.fill_rrect(r, 8.0, if many && self.hover == Some(Hit::Filter) { pal.hover } else { pal.hover.mul_alpha(0.7) });
+            self.text(cv, x + 12.0, y + 20.5, &t, 12.5, pal.text_dim, false);
+            if many {
+                self.icon(cv, Icon::ChevronDown, x + fw - 22.0, y + 10.0, 12.0, pal.text_dim);
+                self.hits.push((r, Hit::Filter));
+            }
+            x -= 8.0;
+        }
+        let Some(p) = &self.pick else { return };
+        let x0 = SIDE_W + 10.0;
+        if p.kind == PickKind::Save {
+            let r = Rect::new(x0 as i32, y as i32, (x - x0) as i32, 32);
+            cv.fill_rrect(r, 8.0, pal.hover.mul_alpha(0.7));
+            let inner = Rect::new(r.x + 10, r.y + 1, r.w - 20, 30);
+            if p.focus {
+                cv.stroke_rrect(r, 8.0, pal.accent);
+                self.field(cv, inner, &p.name, p.caret);
+            } else {
+                let t = self.fit(&p.name, 13.0, inner.w as f32);
+                self.text(cv, inner.x as f32, y + 20.5, &t, 13.0, pal.text, false);
+            }
+            self.hits.push((r, Hit::Name));
+        } else {
+            let t = self.fit(&p.title, 13.0, x - x0 - 8.0);
+            self.text(cv, x0 + 4.0, y + 20.5, &t, 13.0, pal.text, true);
+        }
+    }
+
     fn panel(&self, cv: &mut Sc, r: Rect) {
         for i in 1..5 {
             cv.fill_rrect(Rect::new(r.x - i, r.y - i + 3, r.w + 2 * i, r.h + 2 * i), 12.0 + i as f32, Color::rgb(0, 0, 0).with_alpha(0.07));
@@ -1284,7 +1503,8 @@ impl App {
     fn draw_dialog(&mut self, cv: &mut Sc, w: i32, h: i32) {
         let pal = self.pal.clone();
         let Some(d) = &self.dialog else { return };
-        let (title, icon, rows, ask) = (d.title.clone(), d.icon, d.rows.clone(), d.delete.is_some());
+        let (title, icon, rows) = (d.title.clone(), d.icon, d.rows.clone());
+        let (ask, replace) = (d.delete.is_some() || d.replace.is_some(), d.replace.is_some());
         let dw = 440.min(w - 24);
         let dh = 112 + rows.len() as i32 * 24;
         let r = Rect::new((w - dw) / 2, ((h - dh) / 2).max(4), dw, dh);
@@ -1305,7 +1525,7 @@ impl App {
             y += 24.0;
         }
         let mut bx = (r.x + r.w) as f32 - 16.0;
-        let buttons: &[(&str, Hit)] = if ask { &[("Löschen", Hit::DialogOk), ("Abbrechen", Hit::DialogClose)] } else { &[("Schließen", Hit::DialogClose)] };
+        let buttons: &[(&str, Hit)] = if ask { &[(if replace { "Ersetzen" } else { "Löschen" }, Hit::DialogOk), ("Abbrechen", Hit::DialogClose)] } else { &[("Schließen", Hit::DialogClose)] };
         for (label, hit) in buttons {
             let bw = self.measure(label, 13.0) + 30.0;
             bx -= bw;
@@ -1460,7 +1680,7 @@ impl App {
             }
             if self.drag.as_ref().is_some_and(|d| d.active) {
                 // Am Rand der Liste weiterblättern
-                let (top, bottom) = (BAR_H + HEAD_H, self.view_h - FOOT_H);
+                let (top, bottom) = (BAR_H + HEAD_H, self.view_h - self.foot());
                 if x > SIDE_W && y < top + 20.0 && y > BAR_H {
                     self.scroll -= 10.0;
                 } else if x > SIDE_W && y > bottom - 20.0 && y < bottom {
@@ -1488,6 +1708,9 @@ impl App {
             }
             self.dirty = true;
             return;
+        }
+        if let Some(p) = &mut self.pick {
+            p.focus = h == Hit::Name;
         }
         if let Some(m) = self.menu.take() {
             self.dirty = true;
@@ -1535,6 +1758,19 @@ impl App {
             Hit::Find => self.open_find(false),
             Hit::Scope => self.toggle_scope(),
             Hit::FindClose => self.close_find(),
+            Hit::Name => {}
+            Hit::Accept => self.accept(),
+            Hit::Cancel => {
+                if let Some(p) = &mut self.pick {
+                    p.result = Some(Vec::new());
+                }
+            }
+            Hit::Filter => {
+                if let Some(p) = &mut self.pick {
+                    p.filter = (p.filter + 1) % p.filters.len().max(1);
+                }
+                self.reload();
+            }
             Hit::Menu(_) | Hit::Body | Hit::Outside | Hit::DialogOk | Hit::DialogClose => {}
             Hit::Back => {
                 if let Some(p) = self.history.pop() {
@@ -1581,6 +1817,10 @@ impl App {
                 if !self.mods.shift {
                     self.anchor = Some(i);
                 }
+                if self.pick.as_ref().is_some_and(|p| !p.multiple) {
+                    self.selected = vec![i];
+                }
+                self.take_name(i);
                 self.status = None;
                 if right {
                     self.open_menu(h);
@@ -1597,6 +1837,9 @@ impl App {
     }
 
     fn confirm(&mut self) {
+        if let (Some(to), Some(p)) = (self.dialog.as_mut().and_then(|d| d.replace.take()), &mut self.pick) {
+            p.result = Some(vec![to]);
+        }
         if let Some(v) = self.dialog.as_mut().and_then(|d| d.delete.take()) {
             self.selected.clear();
             self.start(Job::delete(v));
@@ -1624,9 +1867,17 @@ impl App {
         self.reload();
     }
 
+    /// Beim Speichern übernimmt ein Klick auf eine Datei deren Namen
+    fn take_name(&mut self, i: usize) {
+        if let (Some(p), Some(e)) = (self.pick.as_mut().filter(|p| p.kind == PickKind::Save), self.entries.get(i).filter(|e| !e.dir)) {
+            p.name = e.name.clone();
+            p.caret = Caret::at_end(&p.name);
+        }
+    }
+
     /// Zeile in den sichtbaren Bereich holen
     fn keep_visible(&mut self, i: usize) {
-        let vis = self.view_h - FOOT_H - BAR_H - HEAD_H;
+        let vis = self.view_h - self.foot() - BAR_H - HEAD_H;
         let y = i as f32 * ROW_H;
         if y < self.scroll {
             self.scroll = y;
@@ -1645,6 +1896,8 @@ impl App {
         } else if let Some(f) = &mut self.find {
             f.caret.insert(&mut f.text, t, 250);
             self.reload();
+        } else if let Some(p) = &mut self.pick {
+            p.caret.insert(&mut p.name, t, 250);
         }
     }
 
@@ -1737,6 +1990,40 @@ impl App {
                 },
             }
             return;
+        }
+        if let Some(p) = self.pick.as_mut().filter(|p| p.focus) {
+            match key {
+                Key::Enter => self.accept(),
+                Key::Escape => p.result = Some(Vec::new()),
+                Key::Tab | Key::Down => p.focus = false,
+                _ => match p.caret.key(&mut p.name, key, &self.mods, 250, false) {
+                    Out::Copy(t) | Out::Cut(t) => self.clip_out = Some(t),
+                    Out::Paste => self.want_paste = true,
+                    _ => {}
+                },
+            }
+            return;
+        }
+        if let Some(p) = &mut self.pick {
+            match key {
+                Key::Escape if self.find.is_none() => {
+                    p.result = Some(Vec::new());
+                    return;
+                }
+                Key::Enter if !self.mods.alt => {
+                    // Ordner öffnen, sonst bestätigen
+                    match self.selected.last() {
+                        Some(&i) => self.open(i),
+                        None => self.accept(),
+                    }
+                    return;
+                }
+                Key::Tab => {
+                    p.focus = p.kind == PickKind::Save;
+                    return;
+                }
+                _ => {}
+            }
         }
         let n = self.entries.len();
         let cur = self.selected.last().copied();
@@ -1856,6 +2143,12 @@ fn demo(app: &mut App, what: &str) {
             std::thread::sleep(std::time::Duration::from_millis(300));
             app.poll_search();
         }
+        "save" | "open" => {
+            let a = if what == "save" { vec!["speichern".into(), "name=Rechnung Dezember.pdf".into()] } else { vec!["oeffnen".into(), "filter=Bilder\t*.jpg\t*.png".into(), "filter=Alle Dateien\t*".into(), "titel=Bild hochladen".into()] };
+            app.pick = Some(Pick::parse(&a).0);
+            app.selected.clear();
+            app.reload();
+        }
         "drag" => {
             app.set_media(vec![stick(false)]);
             app.drag = Some(Drag { from: (0.0, 0.0), items: app.sel_paths(), active: true });
@@ -1884,8 +2177,27 @@ fn main() {
         return;
     }
     // `lucent-files --laufwerk sdb1 …`: einhängen und das letzte davon öffnen
-    let start = if args.get(1).is_some_and(|a| a == "--laufwerk") { mount_all(&args[2..]) } else { args.get(1).map(PathBuf::from) };
-    if let Err(e) = run(start) {
+    // `--dienst`: Auswahlfenster für andere Programme, siehe portal.rs
+    let mode = args.get(1).map(String::as_str);
+    if mode == Some("--dienst") {
+        portal::run();
+    }
+    if mode == Some("--waehlen") {
+        let (p, dir) = Pick::parse(&args[2..]);
+        match run(dir.or_else(|| Some(home().join("Downloads"))), None, Some(p)) {
+            Ok(v) => {
+                print!("{}", v.iter().map(|p| portal::uri(p)).collect::<Vec<_>>().join("\0"));
+                return;
+            }
+            Err(e) => {
+                eprintln!("lucent-files: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let item = (mode == Some("--zeigen")).then(|| args.get(2).map(PathBuf::from)).flatten();
+    let start = if item.is_some() { item.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)) } else if args.get(1).is_some_and(|a| a == "--laufwerk") { mount_all(&args[2..]) } else { args.get(1).map(PathBuf::from) };
+    if let Err(e) = run(start, item, None) {
         eprintln!("lucent-files: {e}");
         std::process::exit(1);
     }
@@ -1916,10 +2228,19 @@ fn mount_all(devs: &[String]) -> Option<PathBuf> {
     last
 }
 
-fn run(start: Option<PathBuf>) -> Result<(), String> {
+/// Fenster zeigen; `item` wird markiert. Ergebnis: im Auswahlfenster gewählte Dateien
+fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Result<Vec<PathBuf>, String> {
     let start = start.filter(|p| p.is_dir()).unwrap_or_else(home);
     let mut app = App::new(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"), start);
-    let mut win = Window::open_with("Dateien", "files", W, H, true)?;
+    let title = pick.as_ref().map(|p| p.title.clone()).unwrap_or_else(|| "Dateien".into());
+    if pick.is_some() {
+        app.pick = pick;
+        app.reload();
+    }
+    if let Some(p) = item {
+        app.show(p);
+    }
+    let mut win = Window::open_with(&title, "files", W, H, true)?;
     // Ordner beobachten: Änderungen von außen sofort zeigen
     const IN_MOVED_FROM: u32 = 0x40;
     let mut notify = -1;
@@ -1960,7 +2281,7 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
         }
         for ev in events {
             match ev {
-                Event::Close => return Ok(()),
+                Event::Close => return Ok(Vec::new()),
                 Event::Configure { .. } => app.dirty = true,
                 Event::Motion(x, y) => app.motion(x / app.k, y / app.k),
                 Event::Scale(k) => {
@@ -1990,6 +2311,9 @@ fn run(start: Option<PathBuf>) -> Result<(), String> {
                 Event::Focus(true) => app.load_clip(),
                 _ => {}
             }
+        }
+        if let Some(v) = app.pick.as_mut().and_then(|p| p.result.take()) {
+            return Ok(v);
         }
         if let Some(t) = app.clip_out.take() {
             win.set_clipboard(&t);
@@ -2164,6 +2488,41 @@ mod tests {
         a.addr = Some(("/gibt/es/nicht".into(), Caret::default()));
         a.commit_addr();
         assert!(a.cwd == d && matches!(a.status, Some((_, false))));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn auswahlfenster() {
+        let d = folder("wahl");
+        std::fs::write(d.join("bild.PNG"), "").unwrap();
+        let mut a = app(&d);
+        a.pick = Some(Pick::parse(&["speichern".into(), "name=../neu.txt".into()]).0);
+        a.reload();
+        draw(&mut a);
+        assert_eq!(a.pick.as_ref().unwrap().name, ".._neu.txt");
+        // Vorhandene Datei: erst fragen
+        let h = row(&a, "a.txt");
+        click(&mut a, h, false);
+        click(&mut a, Hit::Accept, false);
+        assert!(a.pick.as_ref().unwrap().result.is_none());
+        click(&mut a, Hit::DialogOk, false);
+        assert_eq!(a.pick.as_mut().unwrap().result.take(), Some(vec![d.join("a.txt")]));
+        a.pick.as_mut().unwrap().name = "neu.txt".into();
+        a.accept();
+        assert_eq!(a.pick.as_mut().unwrap().result.take(), Some(vec![d.join("neu.txt")]));
+        // Öffnen mit Dateityp: nur Passendes und Ordner, Doppelklick wählt
+        a.selected.clear();
+        a.pick = Some(Pick::parse(&["oeffnen".into(), "filter=Bilder\t*.png".into(), "filter=Alle\t*".into()]).0);
+        a.reload();
+        draw(&mut a);
+        assert_eq!(a.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Ziel", "bild.PNG"]);
+        click(&mut a, Hit::Filter, false);
+        assert_eq!(a.entries.len(), 4);
+        a.open(a.entries.iter().position(|e| e.name == "b.txt").unwrap());
+        assert_eq!(a.pick.as_ref().unwrap().result, Some(vec![d.join("b.txt")]));
+        click(&mut a, Hit::Cancel, false);
+        assert_eq!(a.pick.as_ref().unwrap().result, Some(Vec::new()));
+        assert!(glob("*.[jJ][pP]g", "x.jpg") && !glob("*.png", "png") && glob("a?c*", "ABCD"));
         let _ = std::fs::remove_dir_all(d);
     }
 

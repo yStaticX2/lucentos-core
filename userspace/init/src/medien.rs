@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 const LIST: &str = "/run/lucent/medien";
-const ROOT: &str = "/run/media";
+pub const ROOT: &str = "/run/media";
 
 struct Medium {
     dev: String,

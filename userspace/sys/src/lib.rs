@@ -89,6 +89,7 @@ pub mod nr {
     pub const MEMFD_CREATE: usize = 319;
     pub const GETRANDOM: usize = 318;
     pub const UNSHARE: usize = 272;
+    pub const SETNS: usize = 308;
     pub const CHROOT: usize = 161;
     pub const PIVOT_ROOT: usize = 155;
     pub const GETEUID: usize = 107;
@@ -116,6 +117,7 @@ pub mod nr {
     pub const TIMERFD_CREATE: usize = 85;
     pub const TIMERFD_SETTIME: usize = 86;
     pub const UNSHARE: usize = 97;
+    pub const SETNS: usize = 268;
     pub const CLOCK_SETTIME: usize = 112;
     pub const CLOCK_GETTIME: usize = 113;
     pub const KILL: usize = 129;
@@ -350,6 +352,10 @@ pub fn geteuid() -> u32 {
 pub fn unshare(flags: usize) -> Result<usize> {
     unsafe { syscall(nr::UNSHARE, flags, 0, 0) }
 }
+/// Einem bestehenden Namespace beitreten (Datei aus /proc/<pid>/ns)
+pub fn setns(fd: i32, kind: usize) -> Result<usize> {
+    unsafe { syscall(nr::SETNS, fd as usize, kind, 0) }
+}
 /// Wurzel wechseln (neue Wurzel muss ein Einhängepunkt sein); alte landet unter `put_old`
 pub fn pivot_root(new_root: &str, put_old: &str) -> Result<usize> {
     let (a, b) = (CPath::new(new_root), CPath::new(put_old));
@@ -496,6 +502,9 @@ pub const MS_BIND: usize = 4096;
 pub const MS_REMOUNT: usize = 32;
 pub const MS_REC: usize = 16384;
 pub const MS_PRIVATE: usize = 1 << 18;
+/// Neues vom Original übernehmen, aber nichts zurückgeben
+pub const MS_SLAVE: usize = 1 << 19;
+pub const MS_SHARED: usize = 1 << 20;
 pub const CLONE_NEWNS: usize = 0x20000;
 pub const MS_RDONLY: usize = 1;
 pub const MNT_DETACH: usize = 2;

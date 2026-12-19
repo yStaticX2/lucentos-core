@@ -253,6 +253,10 @@ fn mount_early() {
     mount("tmpfs", "/dev/shm", "tmpfs", lsys::MS_NOSUID | lsys::MS_NODEV, "mode=1777");
     mount("tmpfs", "/run", "tmpfs", lsys::MS_NOSUID | lsys::MS_NODEV, "mode=0755");
     mount("tmpfs", "/tmp", "tmpfs", lsys::MS_NOSUID | lsys::MS_NODEV, "mode=1777");
+    // Eingesteckte Laufwerke: „geteilt“, damit laufende Apps im Container sie sofort sehen
+    let _ = std::fs::create_dir_all(medien::ROOT);
+    mount("tmpfs", medien::ROOT, "tmpfs", lsys::MS_NOSUID | lsys::MS_NODEV, "mode=0755");
+    let _ = lsys::mount("none", medien::ROOT, "", lsys::MS_SHARED, "");
     let _ = std::os::unix::fs::symlink("/proc/self/fd", "/dev/fd");
 }
 
@@ -368,6 +372,8 @@ fn shutdown(sup: &mut Supervisor, halt: Halt) -> ! {
     log_crit("Prozesse beendet");
     lsys::sync();
     log_crit("Daten geschrieben");
+    // Die gemeinsame Umgebung der Apps hält die Datenpartition fest
+    let _ = lsys::umount("/run/lucent-box/mnt", lsys::MNT_DETACH);
     // Datenpartition sauber aushängen; klappt das nicht, wenigstens schreibgeschützt.
     for t in ["/home", storage::DATA] {
         if lsys::umount(t, 0).is_err() {
