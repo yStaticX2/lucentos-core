@@ -21,13 +21,14 @@ echo '{"lucenttest":{"wineVersion":{"bin":"'\$P'/proton","name":"GE","type":"pro
 curl -s -T a.txt http://10.0.2.2:8099/a.txt
 A
 cat > "$W/b" <<'B'
+ls -l /dev/fuse > fuse.txt; sudo chmod 666 /dev/fuse; pkill -f xdg-document-portal
 ID=com.heroicgameslauncher.hgl; E="$HOME/.var/app/$ID/config/heroic/tools/ergebnis.txt"
 flatpak --user run --no-a11y-bus $ID 'heroic://launch?appName=lucenttest&runner=sideload' > zweiter.log 2>&1 &
 S=$(date +%s); for i in $(seq 360); do grep -qs bilder=30 "$E" && break; sleep 0.5; done
 { echo "SPIEL: $(tr '\r\n' '  ' < "$E" 2>/dev/null) nach $(( $(date +%s) - S )) s"; } > b.txt 2>&1
 curl -s -T b.txt http://10.0.2.2:8099/b.txt
 { echo "PORTAL-ORDNER: $(timeout 20 flatpak --user run --no-a11y-bus --command=sh $ID -c 'ls -A /run/flatpak/doc | head -3 | tr "\n" " "; stat -f -c %T /run/flatpak/doc' 2>&1 | tr '\n' ' ')"
-  echo "DIENST: $(timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames | grep -c 'portal.desktop.lucent\|FileManager1')"
+  cat fuse.txt; echo "DIENST: $(timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames | grep -c 'portal.desktop.lucent\|FileManager1')"
   cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
