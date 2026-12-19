@@ -157,9 +157,14 @@ zustand() { printf 'info status\n' | socat -t 2 - UNIX-CONNECT:"$MON" | tr -d '\
 for _ in $(seq 30); do zustand | grep -q suspended && break; sleep 1; done
 zustand | tee "$DIR/ruhe.txt"
 NETZ=$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")
-sleep 5
+# Sofort wecken wie ein zu empfindliches Gerät: Das System muss von selbst wieder einschlafen
 mon "system_wakeup"
-for _ in $(seq 40); do grep -a -q "lucent-init: aufgewacht" "$DIR/serial.log" && [ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && break; sleep 1; done
+for _ in $(seq 40); do grep -a -q "lucent-init: zu früh aufgewacht" "$DIR/serial.log" && zustand | grep -q suspended && break; sleep 1; done
+zustand | grep -q suspended && echo "wieder eingeschlafen" >> "$DIR/ruhe.txt"
+# Länger als die 8 Sekunden, ab denen ein Wecken als gewollt gilt
+sleep 11
+mon "system_wakeup"
+for _ in $(seq 40); do [ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && break; sleep 1; done
 [ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && echo "netz wieder da" >> "$DIR/ruhe.txt"
 shot ruhe-aufgewacht
 tippe $PW ret
@@ -202,6 +207,7 @@ AFTER=$(grep -a -A100000 "lucent-shell: 1024x768 @" "$DIR/serial.log" | grep -a 
 
 grep -q suspended "$DIR/ruhe.txt" || { echo "FEHLER: Ruhemodus nicht erreicht"; exit 1; }
 grep -a -q "lucent-init: aufgewacht nach" "$DIR/serial.log" || { echo "FEHLER: nicht aus dem Ruhemodus aufgewacht"; exit 1; }
+grep -q "wieder eingeschlafen" "$DIR/ruhe.txt" || { echo "FEHLER: nach sofortigem Wecken nicht wieder eingeschlafen"; exit 1; }
 grep -q "netz wieder da" "$DIR/ruhe.txt" || { echo "FEHLER: nach dem Ruhemodus kein Netz"; exit 1; }
 
 # Neuigkeiten: genau einmal (nach dem Bestätigen nicht mehr, auch nicht nach dem Neustart)

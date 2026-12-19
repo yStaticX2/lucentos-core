@@ -557,7 +557,9 @@ fn run() -> Result<(), String> {
             desk.damage_all();
             drm.set_screen(true);
             drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
-            if answer.as_deref() != Ok("ok") {
+            if let Some(who) = answer.as_ref().ok().and_then(|a| a.strip_prefix("geweckt ")) {
+                desk.notify("system", "PC wurde sofort wieder geweckt", &format!("Von: {who}"), now_ms());
+            } else if answer.as_deref() != Ok("ok") {
                 desk.notify("system", "Ruhemodus nicht möglich", "Ein Gerät oder Programm hat das Einschlafen verhindert", now_ms());
             }
         }

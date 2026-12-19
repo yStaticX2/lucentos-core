@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Ruhemodus: Nur noch Netzschalter und USB-Tastatur wecken den PC; wird er trotzdem sofort geweckt, schläft er von selbst wieder ein
 - Kontrollzentrum: ein Symbol in der Leiste (oder Super + A) statt der Menüs für WLAN und Lautstärke – mit WLAN, Bluetooth, Media Player, Helligkeit, Lautstärke, „Nicht stören“ und Dunkel/Hell
 - Helligkeit: stellt den Monitor direkt ein, wenn er das kann, sonst dunkelt die Grafikkarte ab
 - Zwischenablage mit Verlauf: Super + V (bei Mac-Belegung ⌘⇧V) zeigt die letzten kopierten Texte und Bilder, Eingabe oder Klick fügt ein

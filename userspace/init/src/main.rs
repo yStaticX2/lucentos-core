@@ -229,15 +229,15 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
         }
         // Ruhemodus: kehrt erst nach dem Aufwachen zurück
         let answer = if cmd.trim() == "ruhe" {
-            let ok = ruhe::sleep();
+            let r = ruhe::sleep();
             // WLAN und Adresse frisch holen, Geräte können neu angemeldet sein
             fix_device_permissions();
-            if ok {
+            if !matches!(&r, Err(e) if e.starts_with("fehler")) {
                 sup.restart("net");
             }
-            Some(if ok { "ok" } else { "fehler" })
+            Some(r.err().unwrap_or_else(|| "ok".into()))
         } else {
-            answer
+            answer.map(String::from)
         };
         if let Some(a) = answer {
             let _ = lsys::reply(fd, a.as_bytes(), &msg);
