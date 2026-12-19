@@ -1,0 +1,39 @@
+name: Spiele testen (Heroic, Proton)
+
+# Nur auf dem Zweig „spieltest“: kein Update, nur Fehlersuche
+on:
+  push:
+    branches: [spieltest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spiele:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q musl-tools gcc-mingw-w64-x86-64 > /dev/null
+          rustup target add x86_64-unknown-linux-musl
+      - uses: actions/cache@v4
+        with:
+          path: work/fonts
+          key: lucent-deps-v1-spiele
+      - name: Programme bauen
+        working-directory: userspace
+        run: cargo build --release --target x86_64-unknown-linux-musl -p lucent-box -p lucent-fetch -p lucent-shell
+      - name: Spiele starten
+        run: bash image/spieltest/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spiele
+          retention-days: 3
+          path: out/spiele
