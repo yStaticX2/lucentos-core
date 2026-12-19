@@ -667,6 +667,8 @@ const REPORT: &str = r#"
 t() { printf '\n== %s\n' "$1"; }
 t System; . /etc/os-release; uname -r
 t Grafik; ls /dev/dri /dev/dri/by-path 2>&1; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done 2>/dev/null
+dmesg 2>/dev/null | grep -iE 'amdgpu|drm|segfault|oom' | grep -viE 'BIOS|register' | tail -25
+t Vulkan; timeout 25 flatpak --user run --no-documents-portal --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary 2>&1 | grep -iE 'deviceName|driver|apiVersion|error|fail' | head -20
 t Anzeige; echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix 2>&1
 t Eingabe; grep -E '^(N|U|H):' /proc/bus/input/devices; ls -l /dev/input /dev/hidraw* /dev/uhid /dev/ntsync 2>&1
 t Flatpak; flatpak --user list --columns=ref,version 2>&1
