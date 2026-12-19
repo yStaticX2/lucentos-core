@@ -1,14 +1,25 @@
-//! Schnellmenüs aus der Leiste: WLAN (Netze, verbinden, trennen) und Ton (Lautstärke, stumm).
+//! Schnellmenüs aus der Leiste und die Unterseiten des Kontrollzentrums (Netze, Geräte, Ausgaben).
 
 use super::*;
 use lsys::mixer::Mixer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickKind {
+    Control,
+    /// Unterseiten des Kontrollzentrums
     Wifi,
-    Volume,
+    Bluetooth,
+    Sound,
+    /// Verlauf der Zwischenablage
+    Clipboard,
     /// Laufende Apps (Pfeil in der Leiste)
     Apps,
+}
+
+impl QuickKind {
+    pub(super) fn in_control(self) -> bool {
+        !matches!(self, QuickKind::Clipboard | QuickKind::Apps)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,14 +27,25 @@ pub(super) enum QAct {
     /// Nur Text (Überschrift)
     Info,
     Sep,
-    Slider,
-    Mute,
+    /// Zurück zum Kontrollzentrum
+    Back,
+    BtSwitch,
+    /// Gekoppeltes Gerät: Adresse, gerade verbunden
+    Bt(String, bool),
+    Output(u32),
     /// Netz wählen: SSID, braucht ein Passwort (dann in den Einstellungen eingeben)
     Net(String, bool),
     Disconnect,
     Launch(&'static str),
     /// Laufende App (app_id): Klick holt sie hervor, „Beenden“ rechts beendet sie
     App(String),
+}
+
+impl QAct {
+    /// Eintrag einer Auswahlliste: Haken links, Angaben rechts
+    fn in_list(&self) -> bool {
+        matches!(self, QAct::Net(..) | QAct::Disconnect | QAct::Bt(..) | QAct::Output(_))
+    }
 }
 
 pub(super) struct QRow {
@@ -38,6 +60,10 @@ fn row(label: impl Into<String>, sub: impl Into<String>, icon: Option<Icon>, act
     QRow { label: label.into(), sub: sub.into(), icon, act, on: false }
 }
 
+fn back(title: &str) -> QRow {
+    row(title, "", Some(Icon::Back), QAct::Back)
+}
+
 fn kv(t: &str, k: &str) -> String {
     t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string()
 }
@@ -46,7 +72,6 @@ impl Desktop {
     fn row_h(&self, a: &QAct) -> i32 {
         match a {
             QAct::Sep => self.px(9.0),
-            QAct::Slider => self.px(48.0),
             _ => self.px(40.0),
         }
     }
@@ -55,8 +80,8 @@ impl Desktop {
         let mut v = Vec::new();
         match kind {
             QuickKind::Wifi => {
-                let run = std::env::var("LUCENT_RUN").unwrap_or_else(|_| "/run/lucent".into());
-                let w = std::fs::read_to_string(format!("{run}/wifi")).ok();
+                v.push(back("WLAN"));
+                let w = std::fs::read_to_string(control::run_file("wifi")).ok();
                 let Some(w) = w else {
                     v.push(row("WLAN", "Keine WLAN-Karte gefunden", Some(Icon::WifiOff), QAct::Info));
                     v.push(row("", "", None, QAct::Sep));
@@ -133,27 +158,47 @@ impl Desktop {
                     v.push(r);
                 }
             }
-            QuickKind::Volume => {
-                let (vol, muted) = self.vol;
-                match &self.vol_card {
-                    Some(card) => {
-                        let mut r = row("Lautstärke", format!("{vol} %"), Some(if muted { Icon::Mute } else { Icon::Volume }), QAct::Slider);
-                        r.on = !muted;
-                        v.push(r);
-                        let mut r = row(if muted { "Ton einschalten" } else { "Stumm schalten" }, card.clone(), Some(if muted { Icon::Volume } else { Icon::Mute }), QAct::Mute);
-                        r.on = muted;
+            QuickKind::Bluetooth => {
+                let c = &self.control;
+                v.push(back("Bluetooth"));
+                if !c.bt_adapter || !c.bt_ready {
+                    let t = if c.bt_adapter { "Noch nicht eingerichtet" } else { "Kein Bluetooth-Gerät gefunden" };
+                    v.push(row("Bluetooth", t, Some(Icon::Bluetooth), QAct::Info));
+                } else {
+                    let state = c.bt_busy.clone().or_else(|| c.bt_error.clone()).unwrap_or_else(|| if c.bt_on { "Eingeschaltet" } else { "Ausgeschaltet" }.into());
+                    let mut r = row("Bluetooth", state, Some(Icon::Bluetooth), QAct::BtSwitch);
+                    r.on = c.bt_on;
+                    v.push(r);
+                    for d in c.bt_devices.iter().filter(|_| c.bt_on).take(7) {
+                        let mut r = row(d.name.clone(), if d.connected { "verbunden" } else { "verbinden" }, None, QAct::Bt(d.mac.clone(), d.connected));
+                        r.on = d.connected;
                         v.push(r);
                     }
-                    None => v.push(row("Ton", "Keine Soundkarte gefunden", Some(Icon::Mute), QAct::Info)),
+                }
+                v.push(row("", "", None, QAct::Sep));
+                v.push(row("Geräte koppeln …", "", None, QAct::Launch("/bin/lucent-settings bluetooth")));
+            }
+            QuickKind::Sound => {
+                v.push(back("Tonausgabe"));
+                if self.control.outputs.is_empty() {
+                    let card = self.vol_card.clone().unwrap_or_else(|| "Keine Soundkarte gefunden".into());
+                    v.push(row("Ausgabe", card, Some(Icon::Volume), QAct::Info));
+                }
+                for (id, on, name) in self.control.outputs.iter().take(8) {
+                    let mut r = row(name.clone(), if *on { "aktiv" } else { "" }, None, QAct::Output(*id));
+                    r.on = *on;
+                    v.push(r);
                 }
                 v.push(row("", "", None, QAct::Sep));
                 v.push(row("Toneinstellungen …", "", None, QAct::Launch("/bin/lucent-settings ton")));
             }
+            // Eigene Darstellung
+            QuickKind::Control | QuickKind::Clipboard => {}
         }
         v
     }
 
-    fn quick_kind(&self) -> Option<QuickKind> {
+    pub(super) fn quick_kind(&self) -> Option<QuickKind> {
         match self.overlay {
             Overlay::Quick { kind, .. } => Some(kind),
             _ => None,
@@ -162,14 +207,21 @@ impl Desktop {
 
     pub(super) fn quick_rect(&self) -> Rect {
         let Some(kind) = self.quick_kind() else { return Rect::default() };
-        let rows = self.quick_rows(kind);
-        let h: i32 = rows.iter().map(|r| self.row_h(&r.act)).sum::<i32>() + self.px(8.0) * 2;
-        let w = self.px(320.0);
+        let (w, h) = match kind {
+            QuickKind::Control => self.control_size(),
+            QuickKind::Clipboard => self.clip_size(),
+            _ => (self.px(320.0), self.quick_rows(kind).iter().map(|r| self.row_h(&r.act)).sum::<i32>() + self.px(8.0) * 2),
+        };
         let bar = self.bar_rect();
         let anchor = self
             .bar_items()
             .into_iter()
-            .find(|it| matches!((it.kind, kind), (BarKind::Wifi, QuickKind::Wifi) | (BarKind::Volume, QuickKind::Volume) | (BarKind::Tray, QuickKind::Apps)))
+            .find(|it| match it.kind {
+                BarKind::Control => kind.in_control(),
+                BarKind::Clipboard => kind == QuickKind::Clipboard,
+                BarKind::Tray => kind == QuickKind::Apps,
+                _ => false,
+            })
             .map(|it| it.rect.x + it.rect.w / 2)
             .unwrap_or(bar.x + bar.w / 2);
         let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
@@ -184,8 +236,16 @@ impl Desktop {
         }
         match kind {
             QuickKind::Wifi => self.actions.push(Action::NetCommand("scan".into())),
-            QuickKind::Volume => self.refresh_volume(),
-            QuickKind::Apps => {}
+            QuickKind::Control => {
+                self.refresh_volume();
+                self.actions.push(Action::ControlOpened);
+            }
+            QuickKind::Clipboard => self.clip_opened(),
+            QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Apps => {}
+        }
+        // Das bisherige Menü kann größer sein als das neue
+        if !matches!(self.overlay, Overlay::None) {
+            self.overlay_damage();
         }
         self.overlay = Overlay::Quick { kind, hover: None };
         self.start_overlay(now);
@@ -193,7 +253,7 @@ impl Desktop {
 
     /// lucent-net hat /run/lucent/wifi neu geschrieben
     pub fn wifi_changed(&mut self) {
-        if self.quick_kind() == Some(QuickKind::Wifi) {
+        if matches!(self.quick_kind(), Some(QuickKind::Wifi | QuickKind::Control)) {
             self.overlay_damage();
         }
     }
@@ -210,15 +270,13 @@ impl Desktop {
 
     /// Für die Vorschau
     pub fn preview_quick(&mut self, kind: QuickKind) {
-        if kind == QuickKind::Volume {
-            self.vol = (62, false);
-            self.vol_card = Some("PCH (Realtek ALC897)".into());
-        }
+        self.preview_control();
+        self.preview_clips();
         self.overlay = Overlay::Quick { kind, hover: Some(1) };
         self.ov_anim = Anim::fixed(1.0);
     }
 
-    /// Lautstärke ändern (Leiste: Mausrad; Menü: Regler).
+    /// Lautstärke ändern (Mausrad oder Regler).
     pub(super) fn set_volume(&mut self, pct: i32) {
         self.refresh_volume();
         let Some(m) = &self.mixer else { return };
@@ -229,12 +287,12 @@ impl Desktop {
         }
         self.vol = (m.volume(), m.muted());
         self.bar_changed();
-        if self.quick_kind() == Some(QuickKind::Volume) {
+        if self.quick_kind() == Some(QuickKind::Control) {
             self.overlay_damage();
         }
     }
 
-    fn toggle_mute(&mut self) {
+    pub(super) fn toggle_mute(&mut self) {
         self.refresh_volume();
         if let Some(m) = &self.mixer {
             m.set_muted(!self.vol.1);
@@ -251,6 +309,11 @@ impl Desktop {
             return None;
         }
         let kind = self.quick_kind()?;
+        match kind {
+            QuickKind::Control => return self.control_hit(x, y),
+            QuickKind::Clipboard => return self.clip_hit(x, y),
+            _ => {}
+        }
         let mut yy = r.y + self.px(8.0);
         for (i, q) in self.quick_rows(kind).iter().enumerate() {
             let h = self.row_h(&q.act);
@@ -260,12 +323,6 @@ impl Desktop {
             yy += h;
         }
         None
-    }
-
-    fn slider_track(&self, row: Rect) -> Rect {
-        let l = row.x + self.px(48.0);
-        let r = row.right() - self.px(58.0);
-        Rect::new(l, row.y + row.h / 2 - self.px(3.0), (r - l).max(1), self.px(6.0))
     }
 
     fn row_rect(&self, idx: usize) -> Rect {
@@ -282,15 +339,6 @@ impl Desktop {
         Rect::default()
     }
 
-    /// Regler an Zeigerposition setzen.
-    pub(super) fn slide_to(&mut self, x: f32) {
-        let Some(kind) = self.quick_kind() else { return };
-        let Some(i) = self.quick_rows(kind).iter().position(|q| q.act == QAct::Slider) else { return };
-        let t = self.slider_track(self.row_rect(i));
-        let pct = ((x - t.x as f32) / t.w as f32 * 100.0).round() as i32;
-        self.set_volume(pct);
-    }
-
     /// Klick ins Schnellmenü. true = Menü bleibt offen.
     pub(super) fn quick_click(&mut self, x: f32, y: f32, now: u64) {
         let Some(kind) = self.quick_kind() else { return };
@@ -298,14 +346,29 @@ impl Desktop {
             self.close_overlay(now);
             return;
         }
+        match kind {
+            QuickKind::Control => return self.control_click(x, y, now),
+            QuickKind::Clipboard => return self.clip_click(x, y, now),
+            _ => {}
+        }
         let Some(i) = self.quick_hit(x, y) else { return };
         let act = self.quick_rows(kind).swap_remove(i).act;
         match act {
-            QAct::Slider => {
-                self.vol_drag = true;
-                self.slide_to(x);
+            QAct::Back => self.open_quick(QuickKind::Control, now),
+            QAct::BtSwitch => self.bt_switch(),
+            QAct::Bt(mac, connected) => {
+                self.control.bt_busy = Some(if connected { "Trenne …" } else { "Verbinde …" }.into());
+                self.control.bt_error = None;
+                self.actions.push(Action::Bt(format!("{} {mac}", if connected { "trennen" } else { "verbinden" })));
+                self.overlay_damage();
             }
-            QAct::Mute => self.toggle_mute(),
+            QAct::Output(id) => {
+                for o in &mut self.control.outputs {
+                    o.1 = o.0 == id;
+                }
+                self.actions.push(Action::Output(id));
+                self.overlay_damage();
+            }
             QAct::Net(ssid, true) => {
                 // Passwort eingeben geht in den Einstellungen
                 self.actions.push(Action::Launch(format!("/bin/lucent-settings netzwerk {ssid}")));
@@ -344,6 +407,9 @@ impl Desktop {
 
     pub(super) fn draw_quick_content(&mut self, cv: &mut Canvas, r: Rect) {
         let Overlay::Quick { kind, hover } = self.overlay else { return };
+        if kind == QuickKind::Clipboard {
+            return self.draw_clips(cv, r, hover);
+        }
         let s = self.s;
         let mut y = r.y + self.px(8.0);
         for (i, q) in self.quick_rows(kind).iter().enumerate() {
@@ -354,7 +420,7 @@ impl Desktop {
                 cv.fill_rect(Rect::new(row.x + self.px(6.0), row.y + h / 2, row.w - self.px(12.0), 1), self.pal.line.mul_alpha(1.5));
                 continue;
             }
-            let hot = hover == Some(i) && !matches!(q.act, QAct::Info | QAct::Slider);
+            let hot = hover == Some(i) && q.act != QAct::Info;
             if hot {
                 cv.fill_rrect(row, 9.0 * s, &Paint::Solid(self.pal.hover), true);
             }
@@ -389,7 +455,7 @@ impl Desktop {
                     let base = b.y as f32 + b.h as f32 / 2.0 + (f.ascent(ss) + f.descent(ss)) / 2.0;
                     f.draw(cv, b.x as f32 + (b.w as f32 - lw) / 2.0, base, label, ss, if hot_b { Color::WHITE } else { self.pal.text });
                 }
-            } else if matches!(q.act, QAct::Net(..) | QAct::Disconnect) {
+            } else if q.act.in_list() {
                 if q.on {
                     let isz = self.px(14.0);
                     self.icons.draw(cv, Icon::Check, tx, row.y + (h - isz) / 2, isz, self.pal.accent);
@@ -398,30 +464,13 @@ impl Desktop {
             }
             let Some(f) = self.fonts.ui() else { continue };
             let size = 14.0 * s;
-            if q.act == QAct::Slider {
-                let t = self.slider_track(row);
-                let frac = if self.vol.1 { 0.0 } else { self.vol.0 as f32 / 100.0 };
-                cv.fill_rrect(t, t.h as f32 / 2.0, &Paint::Solid(self.pal.fg.with_alpha(0.16)), true);
-                let fw = (t.w as f32 * frac) as i32;
-                if fw > 0 {
-                    cv.fill_rrect(Rect::new(t.x, t.y, fw.max(t.h), t.h), t.h as f32 / 2.0, &Paint::Solid(self.pal.accent), true);
-                }
-                let k = self.px(9.0) as f32;
-                cv.fill_circle(t.x as f32 + fw as f32, t.y as f32 + t.h as f32 / 2.0, k, Color::WHITE);
-                let txt = &q.sub;
-                let ss = 13.0 * s;
-                let w = f.measure(txt, ss);
-                let base = row.y as f32 + h as f32 / 2.0 + (f.ascent(ss) + f.descent(ss)) / 2.0;
-                f.draw(cv, row.right() as f32 - self.px(8.0) as f32 - w, base, txt, ss, self.pal.text_dim);
-                continue;
-            }
-            let bold = q.act == QAct::Info;
+            let bold = matches!(q.act, QAct::Info | QAct::Back | QAct::BtSwitch);
             let font = if bold { self.fonts.bold().unwrap_or(f) } else { f };
             let maxw = (row.right() - tx - self.px(10.0) - if matches!(q.act, QAct::App(_)) { self.px(84.0) } else { 0 }) as f32;
             if q.sub.is_empty() {
                 let base = row.y as f32 + h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
                 font.draw(cv, tx as f32, base, &font.ellipsize(&q.label, size, maxw), size, self.pal.text);
-            } else if matches!(q.act, QAct::Net(..) | QAct::Disconnect) {
+            } else if q.act.in_list() {
                 // Netzname links, Signal und Art rechts
                 let ss = 12.0 * s;
                 let sw = f.measure(&q.sub, ss);

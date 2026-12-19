@@ -4,6 +4,14 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Ruhemodus: Nur noch Netzschalter und USB-Tastatur wecken den PC; wird er trotzdem sofort geweckt, schläft er von selbst wieder ein
+- Kontrollzentrum: ein Symbol in der Leiste (oder Super + A) statt der Menüs für WLAN und Lautstärke – mit WLAN, Bluetooth, Media Player, Helligkeit, Lautstärke, „Nicht stören“ und Dunkel/Hell
+- Helligkeit: stellt den Monitor direkt ein, wenn er das kann, sonst dunkelt die Grafikkarte ab
+- Zwischenablage mit Verlauf: Super + V (bei Mac-Belegung ⌘⇧V) zeigt die letzten kopierten Texte und Bilder, Eingabe oder Klick fügt ein
+- Kopiertes bleibt erhalten, auch wenn die App geschlossen wird, aus der es stammt
+- Bildschirmfotos: Home-Taste (Pos1) oder Druck, dann Bereich ziehen, Fenster anklicken oder mit Enter alles aufnehmen; landet in Bilder → Bildschirmfotos und in der Zwischenablage (abschaltbar unter Maus & Tastatur)
+- Liquid Glass neu: Der Rand bricht das Licht wie echtes Glas, mit Glanzkanten und klarerer Mitte
+- Einstellungen, Dateien und Terminal sind jetzt wirklich durchscheinend; wie stark, regelt „Intensität“
 - Programme reagieren jetzt auf Beenden und Strg+C, und sie bemerken, wenn von ihnen gestartete Programme fertig sind; Ausschalten geht schneller
 - Ruhemodus: im Menü und über die Suche. Wecken mit Netzschalter oder USB-Tastatur; unter Einstellungen → Energie auf Wunsch auch automatisch
 - Flatpak-Apps und Spiele warten beim Start nicht mehr auf Systemdienste, die es hier nicht gibt (trat nur mit gekoppeltem Bluetooth-Gerät auf)

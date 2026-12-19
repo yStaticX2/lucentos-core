@@ -32,7 +32,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.clock_date", "true"),
     ("bar.seconds", "false"),
     // Module der Leiste von links nach rechts (sep = Trennstrich)
-    ("bar.layout", "logo,workspaces,sep,apps,sep,tray,wifi,volume,sep,clock"),
+    ("bar.layout", "logo,workspaces,sep,apps,sep,tray,clipboard,control,sep,clock"),
     ("bar.style", "island"),
     ("windows.tiling", "false"),
     ("session.login", "true"),
@@ -49,6 +49,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // Mac-Fassung (ARM64): Mac-Belegung und ⌘-Kürzel von Anfang an
     ("input.keyboard", if cfg!(target_arch = "aarch64") { "de-mac" } else { "de" }),
     ("input.mac", if cfg!(target_arch = "aarch64") { "true" } else { "false" }),
+    ("input.home_shot", "true"),
     ("input.pointer_speed", "0"),
     ("input.natural_scroll", "false"),
     ("input.left_handed", "false"),
@@ -134,3 +135,22 @@ impl Settings {
         self.get(key).parse().unwrap_or(default)
     }
 }
+/// Module der Leiste in der eingestellten Reihenfolge. Frühere Symbole für WLAN und Lautstärke
+/// werden einmal zum Kontrollzentrum.
+pub fn bar_modules(s: &Settings) -> Vec<String> {
+    let all: Vec<&str> = s.get("bar.layout").split(',').map(|m| m.trim()).filter(|m| !m.is_empty()).collect();
+    let mut out: Vec<String> = Vec::new();
+    for m in &all {
+        if matches!(*m, "wifi" | "volume") {
+            for new in ["clipboard", "control"] {
+                if !all.contains(&new) && !out.iter().any(|o| o == new) {
+                    out.push(new.into());
+                }
+            }
+        } else {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+

@@ -28,7 +28,8 @@ done
 
 FIFO="$XDG_RUNTIME_DIR/cmd"
 mkfifo "$FIFO"
-LUCENT_XWAYLAND=Xwayland LUCENT_XDEBUG=1 "$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
+FOTOHEIM="$(mktemp -d)"
+HOME="$FOTOHEIM" LUCENT_TEST=1 LUCENT_XWAYLAND=Xwayland LUCENT_XDEBUG=1 "$SHELL_BIN" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
 SPID=$!
 exec 3> "$FIFO"
 cmd() { echo "$*" >&3; }
@@ -59,6 +60,42 @@ if [ "$GOT" = "Grüße aus LucentOS ✓" ]; then
 else
   echo "FEHLER: Zwischenablage liefert „$GOT“"; cat "$OUT/clip-setze.log" "$OUT/clip-lies.log"; clipfail=1
 fi
+# Die App, aus der kopiert wurde, ist jetzt beendet: Der Inhalt muss bleiben
+GOT="$(HOME="$XDG_RUNTIME_DIR" "$CLIP_BIN" --zwischenablage lies 2> "$OUT/clip-lies2.log")"
+if [ "$GOT" = "Grüße aus LucentOS ✓" ]; then echo "Zwischenablage nach Ende der App: ok"
+else echo "FEHLER: Zwischenablage nach Ende der App liefert „$GOT“"; clipfail=1; fi
+# Verlauf: zweiten Text kopieren, ersten über Super+V in foot einfügen
+HOME="$XDG_RUNTIME_DIR" "$CLIP_BIN" --zwischenablage setze "zweiter" 2> /dev/null
+foot sh -c 'head -1 > "$XDG_RUNTIME_DIR/eingefuegt"' > "$OUT/foot-clip.log" 2>&1 &
+sleep 3
+cmd down 125; cmd key 47; cmd up 125; sleep 0.5
+cmd shot zwischenablage
+cmd key 108; cmd key 28; sleep 1; cmd key 28; sleep 1
+GOT="$(cat "$XDG_RUNTIME_DIR/eingefuegt" 2>/dev/null)"
+if [ "$GOT" = "Grüße aus LucentOS ✓" ]; then echo "Verlauf mit Super+V: ok"
+else echo "FEHLER: Verlauf fügt „$GOT“ ein"; cmd shot zwischenablage-fehler; clipfail=1; fi
+
+echo "== Bildschirmfoto mit der Home-Taste"
+cmd move 100 100; cmd key 102; sleep 0.5; cmd shot fotowerkzeug; cmd key 28
+for _ in $(seq 50); do F="$(ls "$FOTOHEIM/Bilder/Bildschirmfotos/"*.png 2>/dev/null | head -1)"; [ -s "$F" ] && break; sleep 0.1; done
+sleep 0.3
+if pngtopnm "$F" 2>/dev/null | head -c 15 | grep -aq '1280 800'; then echo "Bildschirmfoto: ok ($(stat -c %s "$F") Byte)"
+else echo "FEHLER: kein Bildschirmfoto"; ls -lR "$FOTOHEIM"; clipfail=1; fi
+
+echo "== Wiedergabe im Kontrollzentrum"
+dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --nofork --nopidfile > "$OUT/dbus.log" 2>&1 &
+DB=$!
+for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.1; done
+DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" /usr/bin/python3 "$ROOT/image/player.py" "$OUT/zwischenablage.png" > "$OUT/player.log" 2>&1 &
+PL=$!
+warte_auf() { for _ in $(seq 80); do grep -q "$1" "$2" && return 0; sleep 0.1; done; echo "FEHLER: „$1“ fehlt"; cat "$OUT/player.log"; grep Wiedergabe "$OUT/shell.log"; clipfail=1; }
+warte_auf 'Wiedergabe „Testlied 1“ von „Übung“, läuft: true, Bild: true' "$OUT/shell.log"
+cmd medien PlayPause; warte_auf '„Testlied 1“ von „Übung“, läuft: false' "$OUT/shell.log"
+cmd medien Next; warte_auf 'Testlied 2' "$OUT/shell.log"
+cmd down 125; cmd key 30; cmd up 125; sleep 0.5
+cmd shot kontrollzentrum
+cmd key 1
+kill $PL $DB 2>/dev/null
 
 echo "== gtk4-demo"
 gtk4-demo > "$OUT/gtk4-demo.log" 2>&1 &

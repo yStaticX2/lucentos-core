@@ -1127,7 +1127,8 @@ impl App {
         let (w, h) = ((pw as f32 / k).round() as i32, (ph as f32 / k).round() as i32);
         self.view_h = h as f32;
         let pal = self.pal.clone();
-        cv.cv.clear(if self.settings.bool("glass.windows") { pal.window } else { pal.window_solid });
+        // Durchsichtig: Der Compositor legt Glas und Tönung darunter (beides zusammen wäre fast deckend)
+        cv.cv.clear(if self.settings.bool("glass.windows") { Color::TRANSPARENT } else { pal.window_solid });
         self.hits.clear();
 
         // Seitenleiste
@@ -2169,7 +2170,7 @@ fn main() {
         }
         demo(&mut app, &std::env::var("LUCENT_FILES_DEMO").unwrap_or_default());
         let mut img = Image::new(W, H);
-        img.canvas().clear(Color::rgb(0x18, 0x18, 0x1C));
+        lucent_ui::glass::preview_backdrop(&mut img, &app.pal);
         let mut layer = Image::new(W, H);
         app.draw(&mut layer.px, W, H);
         img.canvas().draw_image(&layer, 0, 0, 1.0);
@@ -2186,7 +2187,7 @@ fn main() {
         let (p, dir) = Pick::parse(&args[2..]);
         match run(dir.or_else(|| Some(home().join("Downloads"))), None, Some(p)) {
             Ok(v) => {
-                print!("{}", v.iter().map(|p| portal::uri(p)).collect::<Vec<_>>().join("\0"));
+                print!("{}", v.iter().map(|p| lsys::dbus::uri(p)).collect::<Vec<_>>().join("\0"));
                 return;
             }
             Err(e) => {

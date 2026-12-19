@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
             ccache dosfstools exfatprogs ntfs-3g e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools xorriso \
             qemu-system-x86 ovmf socat netpbm \
-            foot gtk-4-examples xwayland x11-apps libxkbcommon-tools wireless-regdb xxd
+            foot gtk-4-examples xwayland x11-apps dbus python3-dbus python3-gi libxkbcommon-tools wireless-regdb xxd
           rustup target add x86_64-unknown-linux-musl
           # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
@@ -95,7 +95,7 @@ jobs:
         run: |
           mkdir -p out/preview
           cargo build --release -p lucent-shell --manifest-path userspace/Cargo.toml
-          for s in desktop search calc menu windows lock notify tiles wechsler tiling login; do
+          for s in desktop search calc menu windows lock notify tiles wechsler tiling login kontrolle ablage bluetooth foto; do
             userspace/target/release/lucent-shell --preview out/preview/$s.png 1920x1080 $s work/fonts
           done
           # Leistung: ein Fenster über 300 Bilder ziehen (Ziel: deutlich unter 6 ms für 165 Hz)

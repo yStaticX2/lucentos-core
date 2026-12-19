@@ -93,7 +93,7 @@ impl Palette {
         let (surf, alpha, sheen, border, glow, blur, win_active, vib, bright, noise) = match mode {
             GlassMode::Liquid => (
                 base.mix(WHITE, if dark { 0.10 } else { 0.0 }),
-                0.55 - 0.40 * i,
+                0.44 - 0.36 * i,
                 Paint::VGradient(vec![
                     (0.0, WHITE.with_alpha(0.14 + 0.14 * i)),
                     (0.5, WHITE.with_alpha(0.03)),
@@ -102,8 +102,8 @@ impl Palette {
                 WHITE.with_alpha(0.20 + 0.22 * i),
                 WHITE.with_alpha(0.30 + 0.30 * i),
                 blur_px,
-                1.0 - 0.14 * i,
-                1.25,
+                0.96 - 0.52 * i,
+                1.45,
                 1.05,
                 0.012,
             ),
@@ -114,7 +114,7 @@ impl Palette {
                 WHITE.with_alpha(0.16 + 0.10 * i),
                 WHITE.with_alpha(0.22 + 0.12 * i),
                 blur_px * 1.4,
-                1.0 - 0.10 * i,
+                0.96 - 0.36 * i,
                 0.9,
                 if dark { 1.12 } else { 1.18 },
                 0.06,
@@ -128,7 +128,7 @@ impl Palette {
                     tint.mix(WHITE, 0.35).with_alpha(0.45),
                     WHITE.with_alpha(0.18),
                     blur_px,
-                    1.0 - 0.08 * i,
+                    0.96 - 0.34 * i,
                     1.1,
                     0.85,
                     0.02,
@@ -149,7 +149,8 @@ impl Palette {
         };
 
         let win_active = if glass_windows { win_active } else { 1.0 };
-        let win_inactive = (win_active - if win_active < 1.0 { 0.05 } else { 0.0 }).max(0.5);
+        // Inaktive Fenster treten etwas zurück: weniger durchsichtig
+        let win_inactive = (win_active + if win_active < 1.0 { 0.08 } else { 0.0 }).min(1.0);
         let win_base = if dark { Color::rgb(28, 28, 32) } else { Color::rgb(250, 250, 252) };
         let win_base = if mode == GlassMode::Tinted { win_base.mix(tint, 0.12) } else { win_base };
 

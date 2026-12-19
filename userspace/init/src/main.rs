@@ -12,6 +12,7 @@
 //! auf einen Neustart wartet. Im Leerlauf braucht init also keine CPU-Zeit.
 
 mod medien;
+mod hell;
 mod ruhe;
 mod auth;
 mod services;
@@ -217,17 +218,26 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
             }
             _ => None,
         };
+        // Helligkeit: Monitore antworten langsam, init darf darauf nicht warten
+        if let Some(v) = cmd.trim().strip_prefix("helligkeit") {
+            let v = v.trim().parse::<u8>().ok().map(|v| v.clamp(1, 100));
+            std::thread::spawn(move || {
+                let a = hell::brightness(v).map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+                let _ = lsys::reply(fd, a.as_bytes(), &msg);
+            });
+            continue;
+        }
         // Ruhemodus: kehrt erst nach dem Aufwachen zurück
         let answer = if cmd.trim() == "ruhe" {
-            let ok = ruhe::sleep();
+            let r = ruhe::sleep();
             // WLAN und Adresse frisch holen, Geräte können neu angemeldet sein
             fix_device_permissions();
-            if ok {
+            if !matches!(&r, Err(e) if e.starts_with("fehler")) {
                 sup.restart("net");
             }
-            Some(if ok { "ok" } else { "fehler" })
+            Some(r.err().unwrap_or_else(|| "ok".into()))
         } else {
-            answer
+            answer.map(String::from)
         };
         if let Some(a) = answer {
             let _ = lsys::reply(fd, a.as_bytes(), &msg);

@@ -14,6 +14,7 @@
 
 pub mod anim;
 pub mod canvas;
+pub mod deflate;
 pub mod font;
 pub mod glass;
 pub mod icons;

@@ -63,13 +63,58 @@ pub fn encode(img: &Image) -> Vec<u8> {
     }
     z.extend_from_slice(&adler32(&raw).to_be_bytes());
 
+    finish(w, h, 6, &z)
+}
+
+/// Deckendes Bild klein kodieren (RGB, gefiltert und komprimiert), für Bildschirmfotos
+pub fn encode_small(img: &Image) -> Vec<u8> {
+    let (w, h) = (img.w as usize, img.h as usize);
+    let n = w * 3;
+    let (mut up, mut row) = (vec![0u8; n], Vec::with_capacity(n));
+    let mut raw = Vec::with_capacity((n + 1) * h);
+    let mut tries = [Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n)];
+    for y in 0..h {
+        row.clear();
+        for &p in &img.px[y * w..(y + 1) * w] {
+            row.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+        // Filter mit den kleinsten Werten: links, oben oder Paeth
+        for (k, t) in tries.iter_mut().enumerate() {
+            t.clear();
+            for i in 0..n {
+                let (a, c) = if i >= 3 { (row[i - 3], up[i - 3]) } else { (0, 0) };
+                let b = up[i];
+                let pred = match k {
+                    0 => a,
+                    1 => b,
+                    _ => {
+                        let e = a as i32 + b as i32 - c as i32;
+                        let (pa, pb, pc) = ((e - a as i32).abs(), (e - b as i32).abs(), (e - c as i32).abs());
+                        if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                    }
+                };
+                t.push(row[i].wrapping_sub(pred));
+            }
+        }
+        let k = (0..3).min_by_key(|&k| tries[k].iter().map(|&v| (v as i8).unsigned_abs() as u64).sum::<u64>()).unwrap_or(0);
+        raw.push([1, 2, 4][k]);
+        raw.extend_from_slice(&tries[k]);
+        std::mem::swap(&mut up, &mut row);
+    }
+    let mut z = vec![0x78, 0x01];
+    z.extend(crate::deflate::deflate(&raw));
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+    finish(w, h, 2, &z)
+}
+
+fn finish(w: usize, h: usize, color: u8, z: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(w as u32).to_be_bytes());
     ihdr.extend_from_slice(&(h as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    ihdr.extend_from_slice(&[8, color, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IDAT", z);
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -194,6 +239,30 @@ mod tests {
             for s in [0, 8, 16, 24] {
                 assert!(((*a >> s) & 255).abs_diff((b >> s) & 255) <= 1, "{a:08x} {b:08x}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod small_tests {
+    use super::*;
+
+    #[test]
+    fn klein_und_verlustfrei() {
+        let mut img = crate::wallpaper::builtin("abendrot", 301, 203);
+        img.canvas().fill_rect(crate::canvas::Rect::new(20, 20, 200, 90), crate::canvas::Color::rgb(30, 30, 34));
+        // Rauschen: kaum zu verkleinern, darf trotzdem nicht kaputtgehen
+        let mut v = 7u32;
+        for p in img.px[301 * 150..].iter_mut() {
+            v = v.wrapping_mul(1664525).wrapping_add(1013904223);
+            *p = 0xff00_0000 | v >> 8;
+        }
+        let small = encode_small(&img);
+        assert!(small.len() < encode(&img).len() / 2, "{}", small.len());
+        assert!(decode(&small).unwrap().px == img.px);
+        for (w, h) in [(1, 1), (2, 3), (500, 1)] {
+            let i = Image { w, h, px: vec![0xff12_3456; (w * h) as usize] };
+            assert!(decode(&encode_small(&i)).unwrap().px == i.px);
         }
     }
 }

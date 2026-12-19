@@ -8,6 +8,8 @@
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use core::arch::asm;
 #[cfg(unix)]
+pub mod dbus;
+#[cfg(unix)]
 pub mod mixer;
 /// Ohne Linux (Browser-Vorschau): keine Soundkarte
 #[cfg(not(unix))]

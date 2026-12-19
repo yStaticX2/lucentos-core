@@ -19,6 +19,7 @@ mod drm;
 mod input;
 mod lock;
 mod notify;
+mod system;
 mod xkb;
 mod vt;
 mod xwm;
@@ -91,8 +92,28 @@ fn preview(args: &[String]) {
             d.preview_query("12*(3+4)");
         }
         "menu" => d.preview_menu(),
+        "foto" => {
+            d.preview_clips();
+            d.add_window("Dateien", "files", 900, 560, true, 0);
+            d.preview_shot();
+        }
+        "kontrolle-text" => {
+            let id = d.add_window("Terminal", "terminal", 1100, 560, true, 0);
+            let mut img = Image::new(1100, 560);
+            if let Some(f) = lucent_ui::font::Fonts::load(fonts).mono {
+                for i in 0..24 {
+                    f.draw(&mut img.canvas(), 12.0, 24.0 + i as f32 * 22.0, &"LucentOS ❯ lucent-files --laufwerk sda sdb ".repeat(3), 15.0, lucent_ui::Color::WHITE);
+                }
+            }
+            d.set_content(id, img);
+            d.finish_animations();
+            d.preview_quick(desktop::QuickKind::Control);
+        }
+        "kontrolle" => d.preview_quick(desktop::QuickKind::Control),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
-        "ton" => d.preview_quick(desktop::QuickKind::Volume),
+        "bluetooth" => d.preview_quick(desktop::QuickKind::Bluetooth),
+        "ton" => d.preview_quick(desktop::QuickKind::Sound),
+        "ablage" => d.preview_quick(desktop::QuickKind::Clipboard),
         "neu" => {
             let text = "## 17.12.2026\n- Neuer Dateimanager „Dateien“: kopieren, verschieben, umbenennen, Papierkorb und Archive entpacken (zip, tar, tar.gz, tar.zst)\n- Schnellmenüs für WLAN und Lautstärke in der Leiste\n- Fenster lassen sich minimieren und maximieren\n- Neue Einstellungsseiten: Bildschirm, Ton, Maus & Tastatur\n- Weichere Animationen beim Wechseln der Arbeitsflächen\n- Terminal: schlichter Prompt, wahlweise fish\n";
             if let Some(n) = desktop::News::parse("202612172100", "0.1 (2026-12-17, abc1234)", text) {
@@ -230,6 +251,8 @@ fn run() -> Result<(), String> {
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
     server.set_scale(s, &mut desk);
+    server.record = true;
+    let mut system = system::System::start();
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
@@ -304,6 +327,7 @@ fn run() -> Result<(), String> {
             lsys::PollFd::new(notify),
             lsys::PollFd::new(clock),
             lsys::PollFd::new(notes_fd),
+            lsys::PollFd::new(system.as_ref().map(|s| s.fd()).unwrap_or(-1)),
         ];
         fds.extend(dev_fds.iter().map(|&fd| lsys::PollFd::new(fd)));
         let wl_start = fds.len();
@@ -371,7 +395,20 @@ fn run() -> Result<(), String> {
             }
         }
         server.dispatch(&fds[wl_start..], &mut desk, now);
-        for pfd in &fds[5..wl_start] {
+        for (fd, image) in std::mem::take(&mut server.captures) {
+            match &system {
+                Some(s) => s.capture(fd, image),
+                None => lsys::close(fd),
+            }
+        }
+        if fds[5].readable() {
+            if let Some(v) = system.as_mut().and_then(|s| s.drain(&mut desk, now)) {
+                if !drm.set_gamma(v) {
+                    desk.control_brightness_off();
+                }
+            }
+        }
+        for pfd in &fds[6..wl_start] {
             if pfd.readable() || pfd.hangup() {
                 input.read(pfd.fd, now, &mut events);
             }
@@ -418,6 +455,41 @@ fn run() -> Result<(), String> {
 
         let over_window = handle_actions(&mut desk, &mut server, now, &mut |desk, a| match a {
             Action::Launch(exec) => apps::launch(&exec),
+            Action::Shot => desk.shot_begin(now_ms()),
+            Action::ShotSave => {
+                if let (Some(s), Some((img, name))) = (&system, desk.shot_result()) {
+                    s.save_shot(img, name);
+                }
+            }
+            Action::ControlOpened => {
+                if let Some(s) = &system {
+                    s.refresh(desk);
+                }
+            }
+            Action::Bt(cmd) => {
+                if let Some(s) = &system {
+                    s.bt(&cmd);
+                }
+            }
+            Action::Output(id) => {
+                if let Some(s) = &system {
+                    s.outputs(Some(id));
+                }
+            }
+            Action::Media(what) => {
+                if let Some(s) = &system {
+                    s.media(what);
+                }
+            }
+            Action::Brightness(v, done) => {
+                if let Some(v) = system.as_ref().and_then(|s| s.brightness(v)) {
+                    drm.set_gamma(v);
+                }
+                if done {
+                    desk.settings.set("display.brightness", &v.to_string());
+                    let _ = desk.settings.save();
+                }
+            }
             Action::PowerOff => init_command("poweroff"),
             Action::Reboot => init_command("reboot"),
             Action::Sleep => {
@@ -485,7 +557,9 @@ fn run() -> Result<(), String> {
             desk.damage_all();
             drm.set_screen(true);
             drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
-            if answer.as_deref() != Ok("ok") {
+            if let Some(who) = answer.as_ref().ok().and_then(|a| a.strip_prefix("geweckt ")) {
+                desk.notify("system", "PC wurde sofort wieder geweckt", &format!("Von: {who}"), now_ms());
+            } else if answer.as_deref() != Ok("ok") {
                 desk.notify("system", "Ruhemodus nicht möglich", "Ein Gerät oder Programm hat das Einschlafen verhindert", now_ms());
             }
         }
@@ -555,6 +629,7 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
             Action::Focus(id) => server.set_keyboard_focus(id),
             Action::Configure(id, w, h, tile) => server.configure(id, w, h, tile),
             Action::DismissPopups => server.dismiss_popups(),
+            Action::Clip(data, image, pick) => server.set_clip(data, image, pick),
             other => sys(desk, other),
         }
     }
@@ -584,6 +659,8 @@ fn headless(args: &[String]) -> Result<(), String> {
     server.set_layout(lucent_ui::keymap::Layout::parse(desk.settings.get("input.keyboard")));
     let s = desk.s;
     server.set_scale(s, &mut desk);
+    server.record = true;
+    let mut system = system::System::start();
     eprintln!("lucent-shell: kopflos {w}x{h}, Wayland-Socket bereit");
     let mut frame = Image::new(w, h);
     let mut stdin_buf = String::new();
@@ -600,6 +677,12 @@ fn headless(args: &[String]) -> Result<(), String> {
         } else if server.has_pending_frames() && now >= last_frame + 16 {
             server.frame_done();
             last_frame = now;
+        }
+        if let Some(sys) = &mut system {
+            for (fd, image) in std::mem::take(&mut server.captures) {
+                sys.capture(fd, image);
+            }
+            sys.drain(&mut desk, now);
         }
         let mut fds = vec![lsys::PollFd::new(0)];
         server.sync_x(&desk);
@@ -658,16 +741,26 @@ fn headless(args: &[String]) -> Result<(), String> {
                     Some("up") => {
                         desk.key(num(1) as u16, false, now);
                     }
+                    Some("medien") => {
+                        if let Some(s) = &system {
+                            s.media(p.get(1).unwrap_or(&"PlayPause"));
+                        }
+                    }
                     Some("quit") => return Ok(()),
                     _ => {}
                 }
             }
         }
         server.dispatch(&fds[1..], &mut desk, now);
-        let over = handle_actions(&mut desk, &mut server, now, &mut |_, a| {
-            if let Action::Launch(exec) = a {
-                apps::launch(&exec);
+        let over = handle_actions(&mut desk, &mut server, now, &mut |desk, a| match a {
+            Action::Launch(exec) => apps::launch(&exec),
+            Action::Shot => desk.shot_begin(now),
+            Action::ShotSave => {
+                if let (Some(s), Some((img, name))) = (&system, desk.shot_result()) {
+                    s.save_shot(img, name);
+                }
             }
+            _ => {}
         });
         if moved && !over {
             server.pointer_leave_all();
@@ -815,6 +908,27 @@ fn bench(args: &[String]) {
     println!("{w}x{h}: Bild beim Ziehen Ø {avg:.2} ms, Median {:.2} ms, 95 % {:.2} ms, max {:.2} ms, neu gezeichnet Ø {area:.0} % des Bildschirms", times[n / 2], times[n * 95 / 100], times[n - 1]);
     d.button(0x110, false, now);
     now += 1000;
+    // Kontrollzentrum: Regler ziehen (alle Scheiben werden neu gezeichnet)
+    {
+        d.preview_quick(desktop::QuickKind::Control);
+        d.damage_all();
+        let mut t = Vec::new();
+        for _ in 0..60 {
+            now += 6;
+            d.overlay_damage();
+            let dmg = d.take_damage();
+            let t0 = std::time::Instant::now();
+            d.render(&mut frame.canvas(), dmg, now);
+            t.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("{w}x{h}: Kontrollzentrum: Ø {:.2} ms", t[1..].iter().sum::<f64>() / 59.0);
+        d.key(1, true, now);
+        now += 1000;
+        let _ = d.animating(now);
+        d.damage_all();
+        let dmg = d.take_damage();
+        d.render(&mut frame.canvas(), dmg, now);
+    }
     // Animationen: Bilder rendern, bis sie vorbei sind
     let mut run = |d: &mut Desktop, now: &mut u64, name: &str| {
         let mut t = Vec::new();

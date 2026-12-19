@@ -158,6 +158,17 @@ pub struct Image {
 }
 
 impl Image {
+    /// Ausschnitt kopieren
+    pub fn crop(&self, r: Rect) -> Image {
+        let r = r.intersect(&Rect::new(0, 0, self.w, self.h));
+        let mut img = Image::new(r.w, r.h);
+        for y in 0..r.h {
+            let s = ((r.y + y) * self.w + r.x) as usize;
+            img.px[(y * r.w) as usize..((y + 1) * r.w) as usize].copy_from_slice(&self.px[s..s + r.w as usize]);
+        }
+        img
+    }
+
     pub fn new(w: i32, h: i32) -> Image {
         Image { w, h, px: vec![0; (w.max(0) * h.max(0)) as usize] }
     }
@@ -595,12 +606,12 @@ pub fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
 
 /// Abgerundetes Rechteck als Abstandsfeld.
 pub struct RRect {
-    cx: f32,
-    cy: f32,
-    hw: f32,
-    hh: f32,
-    r: f32,
-    smooth: bool,
+    pub(crate) cx: f32,
+    pub(crate) cy: f32,
+    pub(crate) hw: f32,
+    pub(crate) hh: f32,
+    pub(crate) r: f32,
+    pub(crate) smooth: bool,
 }
 
 impl RRect {
