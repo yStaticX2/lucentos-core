@@ -41,7 +41,7 @@ sudo mount "$P" "$W/mnt" || exit 1
 sudo mkdir -p "$W/mnt/home/lucent"; sudo cp "$W/a" "$W/b" "$W/c" "$W/spiel.exe" "$W/mnt/home/lucent/"; sudo chown -R 1000:1000 "$W/mnt/home/lucent"
 sudo umount "$W/mnt"; sudo losetup -d "$L"
 
-cat > "$W/http.py" <<'PY'
+cat > "$W/empfang.py" <<'PY'
 import http.server,os,sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_PUT(s):
@@ -51,7 +51,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(s,*a): pass
 http.server.HTTPServer(('127.0.0.1',8099),H).serve_forever()
 PY
-rm -f "$OUT"/*.txt; python3 "$W/http.py" "$OUT" & HP=$!
+rm -f "$OUT"/*.txt; python3 "$W/empfang.py" "$OUT" & HP=$!
+for _ in $(seq 20); do echo ok > "$W/probe"; curl -sf -T "$W/probe" http://127.0.0.1:8099/probe.txt && break; sleep 0.2; done
+[ -e "$OUT/probe.txt" ] || { echo "Empfänger läuft nicht"; exit 1; }
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/vars.fd"; MON="$W/mon.sock"
 qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 8192 -smp "$(nproc)" \
   -drive if=pflash,format=raw,readonly=on,file=$CODE -drive if=pflash,format=raw,file="$W/vars.fd" \

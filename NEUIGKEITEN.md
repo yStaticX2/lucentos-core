@@ -4,6 +4,8 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Spiele auf AMD-Grafikkarten: Der Kernel erlaubt jetzt den direkten Speicherzugriff, den Vulkan-Spiele erwarten (fehlte bisher)
+- Kernel für Spiele ergänzt: weitere Funktionen, die Proton auch unter Arch und SteamOS vorfindet
 - Behoben: Spiele in Heroic blieben bei „wird gestartet“ stehen und öffneten sich nie
 - Bluetooth: Geräte werden jetzt dauerhaft gekoppelt. Controller wie der DualSense galten vorher als verbunden, ihre Eingaben wurden aber abgelehnt. Bitte einmal „Neu koppeln“
 - Gekoppelte Geräte bleiben gespeichert und verbinden sich nach dem Neustart von selbst (beim Controller die PS- oder Home-Taste drücken)
