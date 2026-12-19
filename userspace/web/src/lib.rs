@@ -156,8 +156,8 @@ impl Web {
                     let animate = self.desk.settings.bool("anim.enabled");
                     self.desk.lock(true, now, animate);
                 }
-                Action::PowerOff | Action::Reboot => {
-                    self.desk.notify("system", "Vorschau", "Ausschalten und Neustart gibt es nur im echten System", now)
+                Action::PowerOff | Action::Reboot | Action::Sleep => {
+                    self.desk.notify("system", "Vorschau", "Ausschalten, Neustart und Ruhemodus gibt es nur im echten System", now)
                 }
                 _ => {}
             }

@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Ruhemodus: im Menü und über die Suche. Wecken mit Netzschalter oder USB-Tastatur; unter Einstellungen → Energie auf Wunsch auch automatisch
 - Flatpak-Apps und Spiele warten beim Start nicht mehr auf Systemdienste, die es hier nicht gibt (trat nur mit gekoppeltem Bluetooth-Gerät auf)
 - WLAN: 5 und 6 GHz werden bevorzugt, wenn ein Router mehrere Bänder hat – schneller, und Bluetooth-Controller stören nicht mehr
 - WLAN: kein Stromsparmodus mehr, das senkt die Verzögerung

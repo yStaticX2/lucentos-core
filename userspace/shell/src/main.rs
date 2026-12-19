@@ -250,6 +250,8 @@ fn run() -> Result<(), String> {
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
 
+    // Bis dahin gelten Tastendrücke als Wecken aus dem Ruhemodus
+    let mut wake_until = 0u64;
     loop {
         let now = now_ms();
         let animating = desk.animating(now);
@@ -403,6 +405,7 @@ fn run() -> Result<(), String> {
                     desk.button(code, pressed, now)
                 }
                 input::Event::Scroll(dx, dy) => desk.scroll(dx, dy),
+                input::Event::Key(_, true) if now < wake_until => {}
                 input::Event::Key(code, pressed) => {
                     // Notausgang: Strg+Alt+Rücktaste beendet die Shell (init startet sie neu).
                     if pressed && code == 14 && desk.mods.ctrl && desk.mods.alt {
@@ -417,6 +420,12 @@ fn run() -> Result<(), String> {
             Action::Launch(exec) => apps::launch(&exec),
             Action::PowerOff => init_command("poweroff"),
             Action::Reboot => init_command("reboot"),
+            Action::Sleep => {
+                if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
+                    desk.lock(true, now_ms(), false);
+                }
+                desk.sleep_soon(now_ms());
+            }
             Action::Lock => {
                 let has = init_request("haspass").as_deref() == Some("yes");
                 desk.lock(has, now_ms(), true);
@@ -465,6 +474,20 @@ fn run() -> Result<(), String> {
                 desk.lock(true, now_ms(), false);
             }
             drm.set_screen(false);
+        }
+        if desk.sleep_due(now_ms()) {
+            drm.set_screen(false);
+            // Die Antwort kommt erst nach dem Aufwachen (die Uhr der Frist steht solange)
+            let answer = lsys::request("/run/lucent/init.sock", b"ruhe", 90_000).map(|b| String::from_utf8_lossy(&b).into_owned());
+            // Die Taste zum Wecken soll nicht im Passwortfeld landen
+            wake_until = now_ms() + 700;
+            desk.activity(now_ms());
+            desk.damage_all();
+            drm.set_screen(true);
+            drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
+            if answer.as_deref() != Ok("ok") {
+                desk.notify("system", "Ruhemodus nicht möglich", "Ein Gerät oder Programm hat das Einschlafen verhindert", now_ms());
+            }
         }
         if moved && !over_window {
             server.pointer_leave_all();

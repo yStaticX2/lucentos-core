@@ -58,6 +58,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("input.repeat_rate", "30"),
     ("power.dim_after", "5"),
     ("power.screen_off_after", "10"),
+    // 0 = nie von selbst
+    ("power.sleep_after", "0"),
     ("notifications.dnd", "false"),
     ("term.shell", "lsh"),
 ];
