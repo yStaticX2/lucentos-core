@@ -330,6 +330,8 @@ fn fix_device_permissions() {
     }
     // Schnelle Windows-Synchronisation für Proton/Wine
     chmod("/dev/ntsync", 0o666);
+    // Einhängen ohne root (iCloud, Dokumenten-Portal): fusermount öffnet es als Benutzer
+    chmod("/dev/fuse", 0o666);
     // Hintergrundbeleuchtung (Laptops): Helligkeit für den Benutzer schreibbar machen.
     if let Ok(entries) = std::fs::read_dir("/sys/class/backlight") {
         for e in entries.flatten() {

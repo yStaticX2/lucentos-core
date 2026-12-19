@@ -6,6 +6,7 @@ Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen 
 ## 19.12.2026
 - Apps zeigen beim Speichern und Öffnen jetzt ein Dateifenster von LucentOS – auch Browser beim Herunterladen
 - „Lokale Dateien durchsuchen“ in Steam und „Im Ordner anzeigen“ in Browsern öffnen den Dateimanager
+- iCloud Drive lässt sich wieder einhängen, das Gerät dafür war nur für das System freigegeben
 - Apps sehen eingesteckte USB-Sticks sofort, ohne Neustart der App
 - Dateimanager: Dateien mit der Maus auf Ordner und Orte ziehen (mit Strg wird kopiert)
 - Dateimanager: Rechtsklick-Menü mit Kopieren, Einfügen, Umbenennen, Duplizieren, Löschen und Eigenschaften – alles auch mit Tastenkürzeln
