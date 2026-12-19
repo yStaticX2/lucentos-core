@@ -377,6 +377,10 @@ fn daemon(u: &User, prog: &str, args: &[&str]) {
     let mut c = Command::new(prog);
     c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     as_user(&mut c, u);
+    // Ton über Bluetooth: nur die Tondienste kennen den Bus von BlueZ
+    if prog.contains("pipewire") || prog.contains("wireplumber") {
+        c.env("DBUS_SYSTEM_BUS_ADDRESS", BT_BUS);
+    }
     unsafe {
         c.pre_exec(|| {
             let _ = lsys::setsid();
@@ -775,10 +779,12 @@ t Eingabe 5 'grep -E "^(N|U|H):" /proc/bus/input/devices; ls -l /dev/hidraw* /de
 t Einhängungen 5 'grep -E "fuse|nfs|doc" /proc/mounts'
 t Prozesse 5 'ps -eo pid,etimes,stat,wchan:20,comm | grep -iE "heroic|umu|python|wine|proton|pv-|pressure|bwrap|portal|flatpak|xwayland|rocket|reaper|steam|dbus|fuse|rclone|blue|pipewire| D" | head -60'
 t Sitzungsbus 10 'dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
-t Systembus 10 'ls -l /run/dbus; dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
+t "Bluetooth-Bus" 10 'ls -l /run/dbus /run/lucent-bt; DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/lucent-bt/bus dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
 t Portal 30 'dbus-send --session --print-reply --reply-timeout=28000 --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'
 t "Flatpak-Liste" 40 'flatpak --user list --columns=ref,version'
-t "Flatpak leer starten" 60 'flatpak --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
+t Netz 60 'cat /run/lucent/net; grep -v ^net= /run/lucent/wifi; g=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p" | head -1); ping -c 10 -i 0.2 -W 1 "$g" | tail -3; for u in https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz "https://onlineservices.epicgames.com/api/cosmos/sdk/download?archive_id=793&archive_type=sdk"; do curl -sfL -r 0-5000000 -o /dev/null --max-time 20 -w "%{speed_download} Byte/s, Name %{time_namelookup} s, Antwort %{time_starttransfer} s\n" "$u"; done'
+t "Flatpak leer starten" 60 'flatpak -vv --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl 2>&1 | { a=$EPOCHREALTIME; while read -r l; do n=$EPOCHREALTIME; d=$(( (${n/[,.]/} - ${a/[,.]/}) / 1000 )); [ $d -gt 300 ] && printf "%s ms Pause nach: %s\n   weiter mit: %s\n" $d "${v:0:200}" "${l:0:200}"; a=$n; v="$l"; done; }; true'
+t "Flatpak ohne Protokoll" 60 'flatpak --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
 t Vulkan 40 'flatpak --user run --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary | grep -iE "deviceName|driver|apiVersion|error|fail" | head -20'
 t "App-Protokolle" 5 'for f in "$HOME"/.cache/lucent/apps/*.log; do [ -f "$f" ] && { echo "-- $f"; tail -n 50 "$f" | cut -c1-300; }; done'
 t "Letzter Spielstart (Heroic)" 5 'L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"; ls -t "$L"/*/launch.log | head -1 | while read -r f; do echo "-- $f"; tail -n 90 "$f" | cut -c1-300; done'
@@ -1149,6 +1155,12 @@ fn icloud_setup(u: &User) {
 // liefern Eingabegeräte über uhid/hidp nach /dev/input, Ton geht über PipeWire.
 // `lucent-box bt …` ist die Schnittstelle für die Einstellungen.
 
+/// Eigener Systembus nur für Bluetooth, nicht am üblichen Platz /run/dbus: Dort fragen ihn
+/// Flatpak (Kindersicherung, bei jedem Start), Steam und Electron nach Diensten, die es hier
+/// nicht gibt, und warten jedes Mal 25 Sekunden auf eine Antwort.
+const BT_DIR: &str = "/run/lucent-bt";
+const BT_BUS: &str = "unix:path=/run/lucent-bt/bus";
+
 fn bt_adapter() -> bool {
     std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false)
 }
@@ -1159,7 +1171,7 @@ fn proc_running(name: &str) -> bool {
 
 fn spawn_root_daemon(prog: &str, args: &[&str]) -> bool {
     let mut c = Command::new(prog);
-    c.args(args).env_clear().env("PATH", "/usr/bin").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.args(args).env_clear().env("PATH", "/usr/bin").env("DBUS_SYSTEM_BUS_ADDRESS", BT_BUS).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     unsafe {
         c.pre_exec(|| {
             let _ = lsys::setsid();
@@ -1179,14 +1191,14 @@ fn bt_services() -> Result<(), String> {
             return Err("bluez ließ sich nicht installieren (Internet?)".into());
         }
     }
-    let sock = "/run/dbus/system_bus_socket";
+    let sock = BT_BUS.trim_start_matches("unix:path=");
     if std::os::unix::net::UnixStream::connect(sock).is_err() {
-        let _ = std::fs::create_dir_all("/run/dbus");
+        let _ = std::fs::create_dir_all(BT_DIR);
         let _ = std::fs::remove_file(sock);
         if !Path::new("/etc/machine-id").exists() {
             root_cmd(&["dbus-uuidgen", "--ensure=/etc/machine-id"]);
         }
-        spawn_root_daemon("/usr/bin/dbus-daemon", &["--system", "--nofork", "--nopidfile"]);
+        spawn_root_daemon("/usr/bin/dbus-daemon", &["--system", "--nofork", "--nopidfile", &format!("--address={BT_BUS}")]);
         for _ in 0..50 {
             if std::os::unix::net::UnixStream::connect(sock).is_ok() {
                 break;
@@ -1208,7 +1220,7 @@ fn bt_services() -> Result<(), String> {
 
 /// bluetoothctl ausführen: (Erfolg, Ausgabe ohne Farbcodes)
 fn bt_ctl(args: &[&str]) -> (bool, String) {
-    let out = Command::new("/usr/bin/bluetoothctl").args(args).env_clear().env("PATH", "/usr/bin").stdin(std::process::Stdio::null()).output();
+    let out = Command::new("/usr/bin/bluetoothctl").args(args).env_clear().env("PATH", "/usr/bin").env("DBUS_SYSTEM_BUS_ADDRESS", BT_BUS).stdin(std::process::Stdio::null()).output();
     let Ok(o) = out else { return (false, String::new()) };
     let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
     t.push_str(&String::from_utf8_lossy(&o.stderr));
@@ -1332,7 +1344,7 @@ impl BtAgent {
     fn start() -> Option<BtAgent> {
         use std::io::Write;
         let mut c = Command::new("/usr/bin/bluetoothctl");
-        c.args(["--agent", "NoInputNoOutput"]).env_clear().env("PATH", "/usr/bin");
+        c.args(["--agent", "NoInputNoOutput"]).env_clear().env("PATH", "/usr/bin").env("DBUS_SYSTEM_BUS_ADDRESS", BT_BUS);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         let mut a = BtAgent(c.spawn().ok()?);
         for i in 0..40 {
@@ -1372,7 +1384,7 @@ fn bt_pair(mac: &str) -> Result<(), String> {
         let known = || bt_macs("").iter().any(|d| d.0.eq_ignore_ascii_case(mac));
         if !known() {
             let mut scan = Command::new("/usr/bin/bluetoothctl");
-            scan.args(["--timeout", "25", "scan", "on"]).env_clear().env("PATH", "/usr/bin");
+            scan.args(["--timeout", "25", "scan", "on"]).env_clear().env("PATH", "/usr/bin").env("DBUS_SYSTEM_BUS_ADDRESS", BT_BUS);
             scan.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             let mut scan = scan.spawn().map_err(|e| e.to_string())?;
             for _ in 0..48 {
@@ -1427,6 +1439,13 @@ fn bt_command(rest: &[String]) {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
+        }
+        return;
+    }
+    // Für den Systemtest (dort gibt es keinen Funkchip)
+    if sub == "dienste" {
+        if let Err(e) = bt_services() {
+            die(&e);
         }
         return;
     }

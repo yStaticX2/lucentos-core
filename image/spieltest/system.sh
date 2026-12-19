@@ -27,6 +27,8 @@ S=$(date +%s); for i in $(seq 360); do grep -qs bilder=30 "$E" && break; sleep 0
 { echo "SPIEL: $(tr '\r\n' '  ' < "$E" 2>/dev/null) nach $(( $(date +%s) - S )) s"; } > b.txt 2>&1
 curl -s -T b.txt http://10.0.2.2:8099/b.txt
 { echo "PORTAL-ORDNER: $(timeout 20 flatpak --user run --no-a11y-bus --command=sh $ID -c 'ls -A /run/flatpak/doc | head -3 | tr "\n" " "; stat -f -c %T /run/flatpak/doc' 2>&1 | tr '\n' ' ')"
+  s=$(date +%s%N); flatpak --user run --no-a11y-bus --command=true $ID; echo "LEERSTART: $(( ($(date +%s%N) - s) / 1000000 )) ms"
+  echo "BT-BUS: $(DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/lucent-bt/bus timeout 10 dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c org.bluez) $(ls /run/dbus 2>/dev/null)"
   echo "DIENST: $(timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames | grep -c 'portal.desktop.lucent\|FileManager1')"
   cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
@@ -127,11 +129,12 @@ sleep 6; mon "sendkey ret"; sleep 3
 # Heroic wie ein Benutzer über die Suche im Startmenü öffnen
 mon "sendkey meta_l"; sleep 2; for k in h e r o i c; do mon "sendkey $k"; sleep 0.2; done; sleep 2; shot suche; mon "sendkey ret"
 sleep 15; shot heroic
-mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash b"
+mon "sendkey meta_l-ret"; sleep 4; text "lucent-box bt dienste; lucent-box run bash b"
 datei b.txt 300; zeit "$(cat "$OUT/b.txt" 2>/dev/null)"; shot spiel
 datei c.txt 60; sleep 1; text "lucent-box bericht; lucent-box run bash c"; datei bericht.txt 40
 [ "${MESSEN:-}" = 1 ] && { mon "sendkey meta_l-q"; sleep 1; mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash d; lucent-box run bash e"; datei d.txt 1000; cat "$OUT/d.txt"; }
 grep -q 'PORTAL-ORDNER: .*fuse' "$OUT/c.txt" || { echo "FEHLER: Dokumenten-Portal fehlt in der zweiten App"; ende ende 1; }
+grep -q '^BT-BUS: 1 $' "$OUT/c.txt" || { echo "FEHLER: Bluetooth-Bus läuft nicht richtig"; ende ende 1; }
 grep -q 'DIENST: 2' "$OUT/c.txt" || { echo "FEHLER: Dateidienst läuft nicht"; ende ende 1; }
 grep -q 'bilder=30 present=00000000' "$OUT/b.txt" && ende ende 0
 echo "FEHLER: Spiel startet im echten System nicht"; ende ende 1
