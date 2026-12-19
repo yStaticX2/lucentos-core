@@ -129,6 +129,44 @@ lucent-box entfernen gnome-calculator | tail -2
 grep -qs "package = gnome-calculator" "$APPS"/*.app && fehler "gnome-calculator nach dem Entfernen noch im Startmenü"
 cat "$OUT/settings.log"
 
+# ---- Dateifenster für Apps: echtes xdg-desktop-portal, unser Dateidienst und Auswahlfenster
+echo "== Gemeinsame Umgebung und Dateifenster"
+[ "$(lucent-box run readlink /proc/self/ns/mnt)" = "$(lucent-box run readlink /proc/self/ns/mnt)" ] || fehler "Apps laufen in getrennten Umgebungen"
+[ "$(lucent-box run readlink /proc/self/ns/mnt)" != "$(readlink /proc/self/ns/mnt)" ] || fehler "Container läuft im Grundsystem"
+lucent-box pacman -S --noconfirm --needed xdg-desktop-portal python-gobject > "$OUT/portal-pacman.log" 2>&1 || fehler "xdg-desktop-portal installieren"
+LUCENT_FONTS="$ROOT/work/fonts" "$BIN/lucent-files" --dienst > "$OUT/dienst.log" 2>&1 &
+DIENST=$!
+cat > "$XDG_RUNTIME_DIR/frage.py" <<'PY'
+import sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop = GLib.MainLoop()
+def antwort(c, s, p, i, sig, params):
+    print("ANTWORT", params.unpack(), flush=True); loop.quit()
+bus.signal_subscribe(None, "org.freedesktop.portal.Request", "Response", None, None, 0, antwort)
+opts = {"current_name": GLib.Variant("s", "Größe 1.txt"), "current_folder": GLib.Variant("ay", sys.argv[1].encode() + b"\0")}
+bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "SaveFile",
+              GLib.Variant("(ssa{sv})", ("", "Bild speichern", opts)), None, 0, 30000, None)
+GLib.timeout_add_seconds(40, loop.quit); loop.run()
+PY
+mkdir -p "$XDG_RUNTIME_DIR/ziel"
+lucent-box run python "$XDG_RUNTIME_DIR/frage.py" "$XDG_RUNTIME_DIR/ziel" > "$OUT/portal.log" 2>&1 &
+FRAGE=$!
+for _ in $(seq 60); do pgrep -f -- "--waehlen speichern" > /dev/null && break; sleep 0.5; done
+sleep 2
+cmd shot box-speichern
+cmd key 28
+wait $FRAGE
+grep -q "ANTWORT (0, .*ziel/Gr%C3%B6%C3%9Fe%201.txt" "$OUT/portal.log" || { fehler "Dateifenster: keine richtige Antwort"; cat "$OUT/portal.log" "$OUT/dienst.log"; }
+# „Lokale Dateien durchsuchen“: Steam ruft dafür xdg-open mit dem Ordner auf
+mkdir -p "$XDG_RUNTIME_DIR/Mein Spiel 50%"
+lucent-box run xdg-open "$XDG_RUNTIME_DIR/Mein Spiel 50%" > "$OUT/xdg-open.log" 2>&1 || { fehler "xdg-open mit Ordner"; cat "$OUT/xdg-open.log"; }
+sleep 2
+pgrep -f "Mein Spiel 50%" > /dev/null || { fehler "Ordner nicht im Dateimanager geöffnet"; cat "$OUT/dienst.log"; }
+cmd shot box-ordner
+kill $DIENST 2>/dev/null
+pkill -x lucent-files 2>/dev/null
+
 # ---- Bluetooth: der CI-Rechner hat keinen Adapter – die Antwort muss das sagen
 echo "== Bluetooth"
 lucent-box bt status | tee "$OUT/bt.log"

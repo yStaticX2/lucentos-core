@@ -22,11 +22,13 @@ curl -s -T a.txt http://10.0.2.2:8099/a.txt
 A
 cat > "$W/b" <<'B'
 ID=com.heroicgameslauncher.hgl; E="$HOME/.var/app/$ID/config/heroic/tools/ergebnis.txt"
-flatpak --user run --no-documents-portal --no-a11y-bus $ID 'heroic://launch?appName=lucenttest&runner=sideload' > zweiter.log 2>&1 &
+flatpak --user run --no-a11y-bus $ID 'heroic://launch?appName=lucenttest&runner=sideload' > zweiter.log 2>&1 &
 S=$(date +%s); for i in $(seq 360); do grep -qs bilder=30 "$E" && break; sleep 0.5; done
 { echo "SPIEL: $(tr '\r\n' '  ' < "$E" 2>/dev/null) nach $(( $(date +%s) - S )) s"; } > b.txt 2>&1
 curl -s -T b.txt http://10.0.2.2:8099/b.txt
-{ cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
+{ echo "PORTAL-ORDNER: $(timeout 20 flatpak --user run --no-a11y-bus --command=sh $ID -c 'ls -A /run/flatpak/doc | head -3 | tr "\n" " "; stat -f -c %T /run/flatpak/doc' 2>&1 | tr '\n' ' ')"
+  echo "DIENST: $(timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames | grep -c 'portal.desktop.lucent\|FileManager1')"
+  cat zweiter.log | tail -20; dmesg 2>&1 | tail -30; } > c.txt 2>&1
 curl -s -T c.txt http://10.0.2.2:8099/c.txt
 B
 cat > "$W/d" <<'D'
@@ -54,10 +56,10 @@ weg() { pkill -f 'heroic|umu|spiel.exe'; pkill wineserver; pkill bwrap; sleep 3;
 lauf() { # Name
   weg; rm -f "$E"; echo "== $1" >> dns.log
   local s=$(date +%s%N) i
-  WAYLAND_DEBUG=1 flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader > "f-$1.log" 2>&1 &
+  WAYLAND_DEBUG=1 flatpak --user run --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader > "f-$1.log" 2>&1 &
   for i in $(seq 2000); do grep -aq get_toplevel "f-$1.log" && break; sleep 0.1; done
   echo "ZEIT $1 Fenster: $(( ($(date +%s%N) - s) / 1000000 )) ms"; weg; s=$(date +%s%N)
-  flatpak --user run --no-documents-portal --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader 'heroic://launch?appName=lucenttest&runner=sideload' > "h-$1.log" 2>&1 &
+  flatpak --user run --no-a11y-bus $H --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader 'heroic://launch?appName=lucenttest&runner=sideload' > "h-$1.log" 2>&1 &
   for i in $(seq 1500); do grep -qs bilder=30 "$E" && break; sleep 0.2; done
   echo "ZEIT $1 Spiel: $(( ($(date +%s%N) - s) / 1000000 )) ms – $(tr '\r\n' '  ' < "$E" 2>/dev/null)"; }
 lauf normal
@@ -127,7 +129,9 @@ mon "sendkey meta_l"; sleep 2; for k in h e r o i c; do mon "sendkey $k"; sleep 
 sleep 15; shot heroic
 mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash b"
 datei b.txt 300; zeit "$(cat "$OUT/b.txt" 2>/dev/null)"; shot spiel
-datei c.txt 20; sleep 1; text "lucent-box bericht; lucent-box run bash c"; datei bericht.txt 40
-[ "${MESSEN:-}" = 1 ] && { mon "sendkey alt-f4"; sleep 1; mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash d; lucent-box run bash e"; datei d.txt 1000; cat "$OUT/d.txt"; }
+datei c.txt 60; sleep 1; text "lucent-box bericht; lucent-box run bash c"; datei bericht.txt 40
+[ "${MESSEN:-}" = 1 ] && { mon "sendkey meta_l-q"; sleep 1; mon "sendkey meta_l-ret"; sleep 4; text "lucent-box run bash d; lucent-box run bash e"; datei d.txt 1000; cat "$OUT/d.txt"; }
+grep -q 'PORTAL-ORDNER: .*fuse' "$OUT/c.txt" || { echo "FEHLER: Dokumenten-Portal fehlt in der zweiten App"; ende ende 1; }
+grep -q 'DIENST: 2' "$OUT/c.txt" || { echo "FEHLER: Dateidienst läuft nicht"; ende ende 1; }
 grep -q 'bilder=30 present=00000000' "$OUT/b.txt" && ende ende 0
 echo "FEHLER: Spiel startet im echten System nicht"; ende ende 1

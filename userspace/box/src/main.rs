@@ -66,8 +66,98 @@ fn ready(root: &str) -> bool {
     Path::new(root).join(DONE).exists()
 }
 
-/// Mount-Namespace, Einhängen und chroot – danach ist `/` der Arch-Ordner.
+/// Umgebung der Apps, solange das System läuft (nur root kommt an den Ordner)
+const SHARED: &str = "/run/lucent-box";
+
+/// Danach ist `/` der Arch-Ordner. Alle Apps teilen sich einen Mount-Namespace: Was eine
+/// einhängt (das Dokumenten-Portal von Flatpak, iCloud), sehen auch die anderen. Der erste
+/// Aufruf legt ihn an und hält ihn unter /run/lucent-box/mnt fest, alle weiteren treten bei.
 fn enter(root: &str, apps: &str) {
+    use std::os::fd::AsRawFd;
+    let resolv = std::fs::read("/etc/resolv.conf").unwrap_or_default();
+    let _ = std::fs::create_dir_all(SHARED);
+    let _ = std::fs::set_permissions(SHARED, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let ns = format!("{SHARED}/mnt");
+    // Zwei Apps gleichzeitig: die zweite wartet, bis die erste fertig ist
+    let lock = std::fs::File::create(format!("{SHARED}/lock")).ok();
+    if let Some(l) = &lock {
+        let _ = l.lock();
+    }
+    let join = |f: &std::fs::File| lsys::setns(f.as_raw_fd(), lsys::CLONE_NEWNS).is_ok();
+    if !std::fs::File::open(&ns).is_ok_and(|f| join(&f)) {
+        let host = std::fs::File::open("/proc/self/ns/mnt");
+        build(root, apps);
+        let own = std::fs::File::open("/proc/self/ns/mnt");
+        // Kurz zurück ins Grundsystem, um ihn dort festzuhalten
+        if let (Ok(host), Ok(own)) = (host, own) {
+            if join(&host) {
+                if !std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default().contains(&format!(" {SHARED} ")) {
+                    let _ = lsys::mount(SHARED, SHARED, "", lsys::MS_BIND, "");
+                    let _ = lsys::mount("none", SHARED, "", lsys::MS_PRIVATE, "");
+                }
+                let _ = std::fs::File::create(&ns);
+                if let Err(e) = lsys::mount(&format!("/proc/self/fd/{}", own.as_raw_fd()), &ns, "", lsys::MS_BIND, "") {
+                    eprintln!("lucent-box: gemeinsame Umgebung geht nicht ({e}) – jede App bekommt ihre eigene");
+                }
+                if !join(&own) {
+                    die("Rückkehr in den Container fehlgeschlagen");
+                }
+            }
+        }
+    }
+    drop(lock);
+    let _ = std::env::set_current_dir("/");
+    // Namensauflösung vom Grundsystem übernehmen
+    put_file("/etc/resolv.conf", &resolv, 0o644);
+    desktop_files();
+}
+
+/// Datei im Container anlegen, falls ihr Inhalt abweicht
+fn put_file(path: &str, data: &[u8], mode: u32) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && std::fs::read(path).is_ok_and(|d| d == data) {
+        return;
+    }
+    if let Some(d) = Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::remove_file(path);
+    if std::fs::write(path, data).is_ok() {
+        let _ = std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode));
+    }
+}
+
+const FIREFOX_ASK: &str = r#"{"policies":{"PromptForDownloadLocation":true}}"#;
+
+/// Dateifenster und „Ordner öffnen“ der Apps zum Dateimanager von LucentOS leiten
+/// (`lucent-files --dienst` nimmt sie am Sitzungsbus entgegen)
+fn desktop_files() {
+    put_file("/usr/share/xdg-desktop-portal/portals/lucent.portal", b"[portal]\nDBusName=org.freedesktop.impl.portal.desktop.lucent\nInterfaces=org.freedesktop.impl.portal.FileChooser;\nUseIn=LucentOS\n", 0o644);
+    put_file("/etc/xdg/xdg-desktop-portal/lucentos-portals.conf", b"[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=lucent\n", 0o644);
+    put_file("/usr/local/bin/xdg-open", XDG_OPEN.as_bytes(), 0o755);
+    // Firefox fragt beim Herunterladen, wohin (eigene Vorgaben bleiben unangetastet)
+    if !Path::new("/etc/firefox/policies/policies.json").exists() {
+        put_file("/etc/firefox/policies/policies.json", FIREFOX_ASK.as_bytes(), 0o644);
+    }
+}
+
+const XDG_OPEN: &str = r#"#!/bin/bash
+# Von lucent-box: Ordner öffnet der Dateimanager von LucentOS, alles andere das normale xdg-open
+p="${1#file://}"
+if [ -d "$p" ]; then
+  unset LD_LIBRARY_PATH LD_PRELOAD
+  case "$1" in
+    file://*) u="${1//,/%2C}" ;;
+    *) u="file://$(realpath "$p" | sed 's/%/%25/g; s/,/%2C/g')" ;;
+  esac
+  exec /usr/bin/dbus-send --session --print-reply=literal --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowFolders "array:string:$u" string:
+fi
+[ -x /usr/bin/xdg-open ] && exec /usr/bin/xdg-open "$@"
+echo "xdg-open: dafür ist kein Programm installiert (Paket xdg-utils)" >&2
+exit 3
+"#;
+
+/// Neuer Mount-Namespace mit dem Arch-Ordner als Wurzel
+fn build(root: &str, apps: &str) {
     let m = |src: &str, dst: &str, fs: &str, flags: usize, data: &str| {
         if let Err(e) = lsys::mount(src, dst, fs, flags, data) {
             die(&format!("Einhängen von {dst} fehlgeschlagen: {e}"));
@@ -76,7 +166,7 @@ fn enter(root: &str, apps: &str) {
     if let Err(e) = lsys::unshare(lsys::CLONE_NEWNS) {
         die(&format!("eigener Mount-Namespace geht nicht: {e}"));
     }
-    m("none", "/", "", lsys::MS_REC | lsys::MS_PRIVATE, "");
+    m("none", "/", "", lsys::MS_REC | lsys::MS_SLAVE, "");
     // Eigener Einhängepunkt ohne nosuid (die Datenpartition hat es, sudo braucht es nicht)
     m(root, root, "", lsys::MS_BIND | lsys::MS_REC, "");
     m("none", root, "", lsys::MS_REMOUNT | lsys::MS_BIND | lsys::MS_NOATIME, "");
@@ -90,10 +180,6 @@ fn enter(root: &str, apps: &str) {
     let _ = std::fs::create_dir_all(&ia);
     m(apps, &ia, "", lsys::MS_BIND, "");
     m("proc", &format!("{root}/proc"), "proc", lsys::MS_NOSUID | lsys::MS_NODEV | lsys::MS_NOEXEC, "");
-    // Namensauflösung vom Grundsystem übernehmen
-    let rc = format!("{root}/etc/resolv.conf");
-    let _ = std::fs::remove_file(&rc);
-    let _ = std::fs::copy("/etc/resolv.conf", &rc);
     // pivot_root statt chroot: aus einem chroot heraus verbietet Linux neue User-Namespaces,
     // die Steam (bwrap, Chromium-Sandbox) und Browser-Sandboxes brauchen.
     if let Err(e) = std::env::set_current_dir(root) {
@@ -255,6 +341,10 @@ fn env(cmd: &mut Command, u: &User) {
     // übergibt fertige Bilder im Arbeitsspeicher. Ohne das öffnen Spiele kein Fenster.
     cmd.env("MESA_VK_WSI_DEBUG", "sw");
     cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
+    // GTK-Programme (Firefox) nehmen das Dateifenster von LucentOS statt ihres eigenen
+    if Path::new("/usr/lib/xdg-desktop-portal").exists() {
+        cmd.env("GTK_USE_PORTAL", "1");
+    }
     cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", runtime_dir(u)));
 }
 
@@ -688,8 +778,8 @@ t Sitzungsbus 10 'dbus-send --session --print-reply --dest=org.freedesktop.DBus 
 t Systembus 10 'ls -l /run/dbus; dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
 t Portal 30 'dbus-send --session --print-reply --reply-timeout=28000 --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'
 t "Flatpak-Liste" 40 'flatpak --user list --columns=ref,version'
-t "Flatpak leer starten" 60 'flatpak --user run --no-documents-portal --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
-t Vulkan 40 'flatpak --user run --no-documents-portal --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary | grep -iE "deviceName|driver|apiVersion|error|fail" | head -20'
+t "Flatpak leer starten" 60 'flatpak --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
+t Vulkan 40 'flatpak --user run --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary | grep -iE "deviceName|driver|apiVersion|error|fail" | head -20'
 t "App-Protokolle" 5 'for f in "$HOME"/.cache/lucent/apps/*.log; do [ -f "$f" ] && { echo "-- $f"; tail -n 50 "$f" | cut -c1-300; }; done'
 t "Letzter Spielstart (Heroic)" 5 'L="$HOME/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games"; ls -t "$L"/*/launch.log | head -1 | while read -r f; do echo "-- $f"; tail -n 90 "$f" | cut -c1-300; done'
 echo; echo "== Ende"
@@ -754,9 +844,15 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         "starten" => {
             let Some(id) = ids.first() else { die("welche App?") };
             session_services(u);
-            // Ohne Dokumenten-Portal: es hängt sich nur im Dateibaum der zuerst gestarteten App ein,
-            // alle weiteren Starts scheitern daran. Bedienungshilfen-Bus gibt es hier nicht.
-            let mut args = vec!["run", "--no-documents-portal", "--no-a11y-bus", id.as_str()];
+            if id == "org.mozilla.firefox" {
+                // Auch hier beim Herunterladen fragen; als Benutzer, denn es liegt in seinem Ordner
+                let mut c = Command::new("sh");
+                c.args(["-c", r#"d="$HOME/.local/share/flatpak/extension/org.mozilla.firefox.systemconfig/x86_64/stable/policies"; [ -e "$d/policies.json" ] || { mkdir -p "$d" && printf %s "$1" > "$d/policies.json"; }"#, "sh", FIREFOX_ASK]);
+                as_user(&mut c, u);
+                let _ = c.status();
+            }
+            // Den Bedienungshilfen-Bus gibt es hier nicht
+            let mut args = vec!["run", "--no-a11y-bus", id.as_str()];
             // Electron zeichnet sein Fenster über gemeinsamen Speicher, ohne die Grafikkarte zu
             // probieren. Nicht „--disable-gpu“: Heroic fragt vor jedem Spielstart die Grafikkarte
             // ab (app.getGPUInfo); damit schlägt das fehl und der Start bleibt für immer hängen.

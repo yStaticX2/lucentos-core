@@ -1,3 +1,4 @@
 # name     benutzer  neustart  befehl …
 shell      lucent    always    /bin/lucent-shell
 net        root      always    /bin/lucent-net
+files      lucent    always    /bin/lucent-files --dienst
