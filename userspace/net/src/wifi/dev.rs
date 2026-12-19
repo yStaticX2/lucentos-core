@@ -30,6 +30,15 @@ pub struct Bss {
     pub sec: Sec,
 }
 
+impl Bss {
+    /// Rang bei der Auswahl: 5 und 6 GHz sind viel schneller und stören Bluetooth nicht, ihr
+    /// Signal ist aber immer schwächer. Reicht es gut aus, geht es deshalb vor. Ein Zugangspunkt,
+    /// mit dem es eben nicht klappte, kommt zuletzt.
+    fn rank(&self, weak: bool) -> i32 {
+        self.signal + if self.freq > 4000 && self.signal >= -72 { 40 } else { 0 } - if weak { 200 } else { 0 }
+    }
+}
+
 #[derive(Clone)]
 pub struct Saved {
     pub ssid: Vec<u8>,
@@ -64,6 +73,9 @@ pub struct Wifi {
     conf: String,
     /// Gerade fehlgeschlagene Netze nicht sofort wieder versuchen
     blocked: Vec<(Vec<u8>, Instant)>,
+    /// Zuletzt versuchter Zugangspunkt, und solche, mit denen es vor Kurzem nicht klappte
+    last: [u8; 6],
+    weak: Vec<([u8; 6], Instant)>,
 }
 
 fn log(m: &str) {
@@ -107,6 +119,8 @@ impl Wifi {
             error: None,
             conf,
             blocked: Vec::new(),
+            last: [0; 6],
+            weak: Vec::new(),
         };
         w.load();
         iface::set_up(&w.ifc.name);
@@ -196,7 +210,7 @@ impl Wifi {
         s.push_str(&format!("state={state}\niface={}\n", self.ifc.name));
         if let Some(b) = bss {
             let sig = self.scan.iter().find(|x| x.bssid == b.bssid).map(|x| x.signal).unwrap_or(b.signal);
-            s.push_str(&format!("ssid={}\nsignal={sig}\n", ssid_text(&b.ssid)));
+            s.push_str(&format!("ssid={}\nsignal={sig}\nfreq={}\n", ssid_text(&b.ssid), b.freq));
         }
         if let Some(e) = &self.error {
             s.push_str(&format!("error={e}\n"));
@@ -359,14 +373,16 @@ impl Wifi {
                 self.pending = None;
             }
         }
-        // Gewünschtes Netz zuerst, sonst das stärkste
-        cands.sort_by_key(|(b, w)| (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), -b.signal));
+        // Gewünschtes Netz zuerst, sonst das beste
+        self.weak.retain(|w| w.1 > now);
+        cands.sort_by_key(|(b, w)| (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), -b.rank(self.weak.iter().any(|x| x.0 == b.bssid))));
         if let Some((b, w)) = cands.first().map(|(b, w)| ((*b).clone(), w.clone())) {
             self.connect(b, w);
         }
     }
 
     fn connect(&mut self, bss: Bss, want: Saved) {
+        self.last = bss.bssid;
         log(&format!("{}: verbinde mit „{}“ ({} MHz, {} dBm)", self.ifc.name, ssid_text(&bss.ssid), bss.freq, bss.signal));
         if let (Sec::Sae(_), Some(pass)) = (&bss.sec, want.pass.as_ref()) {
             return self.sae_start(bss, pass.clone());
@@ -630,7 +646,13 @@ impl Wifi {
         }
     }
 
+    /// Den letzten Zugangspunkt eine Weile nur nehmen, wenn es keinen anderen gibt
+    fn avoid_last(&mut self) {
+        self.weak.push((self.last, Instant::now() + Duration::from_secs(600)));
+    }
+
     fn fail(&mut self, ssid: &[u8]) {
+        self.avoid_last();
         self.to_idle();
         self.blocked.push((ssid.to_vec(), Instant::now() + Duration::from_secs(30)));
         if self.pending.as_ref().is_some_and(|p| p.ssid == ssid) {
@@ -821,6 +843,7 @@ impl Wifi {
                         }
                         State::Connected { .. } | State::Connecting { .. } | State::Auth { .. } => {
                             log(&format!("{}: getrennt (Grund {reason})", self.ifc.name));
+                            self.avoid_last();
                             self.to_idle();
                             self.next_scan = Some(Instant::now() + Duration::from_secs(2));
                         }
@@ -856,5 +879,21 @@ impl Wifi {
             changed = true;
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schnelles_band_zuerst() {
+        let b = |freq, signal| Bss { bssid: [0; 6], freq, signal, ssid: Vec::new(), sec: Sec::Open };
+        // Üblicher Router: 2,4 GHz ist stärker, 5 GHz trotzdem die bessere Wahl
+        assert!(b(5180, -65).rank(false) > b(2437, -45).rank(false));
+        // Zu schwach: lieber das stabile Netz
+        assert!(b(5180, -80).rank(false) < b(2437, -70).rank(false));
+        // Eben gescheitert: erst der andere, aber besser als keiner
+        assert!(b(5180, -50).rank(true) < b(2437, -85).rank(false));
     }
 }

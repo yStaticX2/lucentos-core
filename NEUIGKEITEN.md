@@ -4,6 +4,10 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Flatpak-Apps und Spiele warten beim Start nicht mehr auf Systemdienste, die es hier nicht gibt (trat nur mit gekoppeltem Bluetooth-Gerät auf)
+- WLAN: 5 und 6 GHz werden bevorzugt, wenn ein Router mehrere Bänder hat – schneller, und Bluetooth-Controller stören nicht mehr
+- WLAN: kein Stromsparmodus mehr, das senkt die Verzögerung
+- „lucent-box bericht“ misst jetzt auch das Netz und zeigt, worauf Flatpak beim Start wartet
 - Apps zeigen beim Speichern und Öffnen jetzt ein Dateifenster von LucentOS – auch Browser beim Herunterladen
 - „Lokale Dateien durchsuchen“ in Steam und „Im Ordner anzeigen“ in Browsern öffnen den Dateimanager
 - iCloud Drive lässt sich wieder einhängen, das Gerät dafür war nur für das System freigegeben
