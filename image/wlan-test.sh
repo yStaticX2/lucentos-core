@@ -164,10 +164,15 @@ ip addr add 192.168.79.1/24 dev wlan4
 hostapd -B -P $T/hostapd5.pid -f $OUT/hostapd-5ghz.log $T/ap-5ghz.conf || fehler "5-GHz-Zugangspunkt startet nicht"
 dnsmasq --interface=wlan4 --bind-interfaces --port=0 --dhcp-range=192.168.79.50,192.168.79.99,1h --pid-file=$T/dnsmasq5.pid
 warte 'iw dev wlan4 info | grep -q "channel 36"' 70 || { fehler "5 GHz funkt nicht"; cat $OUT/hostapd-5ghz.log; iw reg get; iw phy "$(cat /sys/class/net/wlan4/phy80211/name)" info | grep "MHz \["; }
+# Wie nach dem Einschalten: nur dieses Netz ist gespeichert, LucentOS sucht frisch
 in_ns "$NET" wlan verbinden LucentTest lucent-geheim-123
+warte 'grep -q "^ssid=LucentTest" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 30 || fehler "LucentTest lässt sich nicht speichern"
+in_ns "$NET" wlan vergessen LucentOffen; in_ns "$NET" wlan vergessen LucentWPA3
+stoppe; echo "-- Neustart mit 5 GHz --" >> $OUT/lucent-net.log
+in_ns ip addr flush dev wlan2; rm -f $T/run/net $T/run/wifi; starte
 warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 40 && echo "5 GHz gewählt: ok" || fehler "5 GHz nicht bevorzugt"
-warte 'grep -q "^ip=192.168.79." $T/run/net' 20 || fehler "keine Adresse über 5 GHz"
-in_ns ping -c 2 -W 2 192.168.79.1 > /dev/null && echo "Ping über 5 GHz: ok" || fehler "Ping über 5 GHz"
+warte 'grep -q "^ip=192.168.79." $T/run/net 2>/dev/null' 20 || fehler "keine Adresse über 5 GHz"
+in_ns ping -c 2 -W 2 -I wlan2 192.168.79.1 > /dev/null && grep -q "^freq=5180" $T/run/wifi && echo "Ping über 5 GHz: ok" || fehler "Ping über 5 GHz"
 kill "$(cat $T/hostapd5.pid)"
 warte 'grep -q "^freq=2437" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 60 && echo "Rückfall auf 2,4 GHz: ok" || fehler "kein Rückfall auf 2,4 GHz"
 warte 'grep -q "^ip=192.168.77." $T/run/net' 30 || fehler "keine Adresse nach dem Rückfall"
