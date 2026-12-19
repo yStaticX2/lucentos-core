@@ -242,6 +242,7 @@ fn run() -> Result<(), String> {
     // Zeigerform: (Form, Stil, Größe) des gerade gezeigten Bildes
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
+    let mut direct = false;
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
 
@@ -266,10 +267,23 @@ fn run() -> Result<(), String> {
         }
 
         if desk.has_damage() && !drm.flip_pending && drm.screen_on {
-            let dmg = desk.take_damage();
-            let mut cv = frame.canvas();
-            desk.render(&mut cv, dmg, now);
-            drm.present(&frame, dmg);
+            let mut dmg = desk.take_damage();
+            if let Some(img) = desk.direct(now) {
+                // Vollbild: das Bild der App ohne Umweg in den Bildschirmpuffer
+                drm.present(&img, lucent_ui::Rect::new(0, 0, drm.width, drm.height));
+                if !direct {
+                    eprintln!("lucent-shell: Vollbild direkt");
+                }
+                direct = true;
+            } else {
+                if std::mem::take(&mut direct) {
+                    // `frame` ist veraltet: einmal alles neu zeichnen
+                    dmg = lucent_ui::Rect::new(0, 0, drm.width, drm.height);
+                }
+                let mut cv = frame.canvas();
+                desk.render(&mut cv, dmg, now);
+                drm.present(&frame, dmg);
+            }
             server.frame_done();
         } else if !desk.has_damage() && server.has_pending_frames() && !drm.flip_pending {
             // Nichts Sichtbares geändert: Apps trotzdem weiterzeichnen lassen.
@@ -812,4 +826,30 @@ fn bench(args: &[String]) {
     run(&mut d, &mut now, "App öffnen");
     d.remove_window(nid, now);
     run(&mut d, &mut now, "App schließen");
+    // Spiel im Vollbild: ganzer Desktop gezeichnet gegen den direkten Weg
+    d.set_full(id, true);
+    d.finish_animations();
+    now += 5000;
+    let spiel = std::rc::Rc::new({
+        let mut i = Image::new(w, h);
+        i.px.fill(0xff20_3040);
+        i
+    });
+    let mut screen = Image::new(w, h);
+    let mut t = [0.0f64; 2];
+    for _ in 0..100 {
+        d.set_content(id, spiel.clone());
+        let dmg = d.take_damage();
+        let t0 = std::time::Instant::now();
+        d.render(&mut frame.canvas(), dmg, now);
+        screen.px.copy_from_slice(&frame.px);
+        t[0] += t0.elapsed().as_secs_f64() * 10.0;
+        let t0 = std::time::Instant::now();
+        match d.direct(now) {
+            Some(i) => screen.px.copy_from_slice(&i.px),
+            None => println!("FEHLER: kein direkter Weg"),
+        }
+        t[1] += t0.elapsed().as_secs_f64() * 10.0;
+    }
+    println!("{w}x{h}: Vollbild: gezeichnet Ø {:.2} ms, direkt Ø {:.2} ms", t[0], t[1]);
 }

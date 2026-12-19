@@ -73,6 +73,18 @@ cmd shot fremd-gtk4-demo-max
 kill $DEMO 2>/dev/null
 sleep 1
 
+echo "== Vollbild (foot --fullscreen)"
+foot --fullscreen > "$OUT/foot-voll.log" 2>&1 &
+FV=$!
+sleep 4
+cmd shot vollbild
+# Super+F: zurück zum normalen Fenster mit Leiste
+cmd down 125; cmd key 33; cmd up 125
+sleep 2
+cmd shot vollbild-aus
+kill $FV 2>/dev/null
+sleep 1
+
 echo "== gtk4-widget-factory"
 WAYLAND_DEBUG=1 gtk4-widget-factory > "$OUT/gtk4-widget-factory.log" 2>&1 &
 WF=$!

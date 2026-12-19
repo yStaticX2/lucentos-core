@@ -3,6 +3,7 @@
 //! Plattformunabhängig: Diese Datei kennt weder DRM noch evdev. Sie bekommt Eingaben,
 //! meldet geänderte Bereiche (Damage) und zeichnet auf eine beliebige Zeichenfläche.
 
+use std::rc::Rc;
 use crate::apps::{self, App};
 use crate::calc;
 use crate::lock::{self, Lock};
@@ -64,6 +65,8 @@ pub enum Tile {
     Left,
     Right,
     Max,
+    /// Echtes Vollbild: ganzer Bildschirm, ohne Leiste und Titelzeile (Spiele, Videos)
+    Full,
 }
 
 pub const WORKSPACES: u8 = 4;
@@ -84,13 +87,15 @@ pub struct Window {
     pub app_id: String,
     /// Gesamtes Fenster inkl. Titelzeile
     pub frame: Rect,
-    pub content: Option<Image>,
+    pub content: Option<Rc<Image>>,
     /// Inhalt ganz undurchsichtig (dann braucht nur die Titelzeile Glas)
     pub opaque: bool,
     pub open: Anim,
     pub closing: bool,
     pub ws: u8,
     pub tile: Tile,
+    /// Zustand vor dem Vollbild
+    before_full: Tile,
     /// Größe vor dem Andocken/Maximieren
     restore: Rect,
     /// Titelzeile und Rahmen vom Compositor (sonst zeichnet die App sie selbst)
@@ -105,6 +110,13 @@ pub struct Window {
     /// Gleitender Übergang beim Andocken/Maximieren: von hier zum neuen Rahmen
     geo_from: Rect,
     geo: Anim,
+}
+
+impl Window {
+    /// Zeichnet der Compositor Titelzeile und Rahmen? (nie im Vollbild)
+    fn framed(&self) -> bool {
+        self.decorated && self.tile != Tile::Full
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -202,6 +214,8 @@ pub struct Desktop {
     tile_order: Vec<u32>,
     /// Tiling: Anteil, den ein Fenster von seinem Platz nimmt (ohne Eintrag: die Hälfte)
     tile_ratio: std::collections::HashMap<u32, f32>,
+    /// Vollbild-Fenster beim letzten Zeichnen
+    last_full: Option<u32>,
     /// Aktuelle Arbeitsfläche (0–3)
     pub ws: u8,
     snap: Option<(Tile, Rect)>,
@@ -311,6 +325,7 @@ impl Desktop {
             free_popups: Default::default(),
             tile_order: Vec::new(),
             tile_ratio: Default::default(),
+            last_full: None,
             ws: 0,
             snap: None,
             title_click: (0, 0),
@@ -372,6 +387,12 @@ impl Desktop {
         self.damage = self.damage.union(&r.intersect(&Rect::new(0, 0, self.w, self.h)));
     }
     pub fn take_damage(&mut self) -> Rect {
+        // Im Vollbild wird nur dieses Fenster gezeichnet: beim Wechsel alles erneuern
+        let full = self.fullscreen().map(|w| w.id);
+        if full != self.last_full {
+            self.last_full = full;
+            self.damage_all();
+        }
         std::mem::take(&mut self.damage)
     }
     pub fn has_damage(&self) -> bool {
@@ -587,6 +608,9 @@ impl Desktop {
     }
 
     fn bar_items(&self) -> Vec<BarItem> {
+        if self.fullscreen().is_some() {
+            return Vec::new(); // im Vollbild ist keine Leiste da
+        }
         let s = self.s;
         let bh = self.px(self.settings.num("bar.height", 38.0));
         let ih = self.px(30.0);
@@ -1330,6 +1354,7 @@ impl Desktop {
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
+            before_full: Tile::Free,
             restore: Rect::new(x, y, fw, fh),
             decorated,
             popup: None,
@@ -1361,6 +1386,7 @@ impl Desktop {
             closing: false,
             ws,
             tile: Tile::Free,
+            before_full: Tile::Free,
             restore: r,
             decorated: false,
             popup: Some(parent),
@@ -1385,18 +1411,26 @@ impl Desktop {
     }
 
     pub fn body_rect(&self, w: &Window) -> Rect {
-        let th = if w.decorated { self.px(TITLE_H) } else { 0 };
+        if w.tile == Tile::Full {
+            // Kleineres Bild als der Bildschirm: mittig auf Schwarz
+            return match w.content.as_ref().filter(|_| w.pending.is_none()) {
+                Some(c) if c.w <= w.frame.w && c.h <= w.frame.h => Rect::new(w.frame.x + (w.frame.w - c.w) / 2, w.frame.y + (w.frame.h - c.h) / 2, c.w, c.h),
+                _ => w.frame,
+            };
+        }
+        let th = if w.framed() { self.px(TITLE_H) } else { 0 };
         Rect::new(w.frame.x, w.frame.y + th, w.frame.w, w.frame.h - th)
     }
 
-    pub fn set_content(&mut self, id: u32, img: Image) {
+    pub fn set_content(&mut self, id: u32, img: impl Into<Rc<Image>>) {
+        let img: Rc<Image> = img.into();
         let th = self.title_h();
         let wa = self.work_area();
         let tiling = self.tiling();
         self.damage_window(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             let (iw, ih) = (img.w, img.h);
-            let extra = if w.decorated { th } else { 0 };
+            let extra = if w.framed() { th } else { 0 };
             match w.pending {
                 // Die App hat die angefragte Größe geliefert
                 Some(p) if p == (iw, ih) => w.pending = None,
@@ -1415,7 +1449,8 @@ impl Desktop {
                 }
                 None => {}
             }
-            w.opaque = img.px.iter().all(|p| p >> 24 == 0xff);
+            // Blockweise: so nutzt der Prozessor breite Register
+            w.opaque = img.px.chunks(4096).all(|c| c.iter().fold(u32::MAX, |a, p| a & p) >> 24 == 0xff);
             w.content = Some(img);
         }
         self.damage_window(id);
@@ -1454,7 +1489,7 @@ impl Desktop {
     /// App möchte verschoben werden (xdg_toplevel.move): Ziehen mit dem Zeiger beginnen.
     pub fn begin_move(&mut self, id: u32) {
         let (x, y) = self.pointer;
-        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none()) {
+        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none() && w.tile != Tile::Full) {
             self.drag = Some(Drag::Move { id, ox: x - w.frame.x as f32, oy: y - w.frame.y as f32, sx: x, sy: y });
         }
     }
@@ -1462,7 +1497,7 @@ impl Desktop {
     /// App möchte an einer Kante die Größe ändern (xdg_toplevel.resize)
     pub fn begin_resize(&mut self, id: u32, edges: u8) {
         let (x, y) = self.pointer;
-        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none()) {
+        if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none() && w.tile != Tile::Full) {
             if edges != 0 {
                 self.drag = Some(Drag::Resize { id, edges, sx: x, sy: y, start: w.frame });
             }
@@ -1517,6 +1552,7 @@ impl Desktop {
         match t {
             Tile::Free => None,
             Tile::Max => Some(a),
+            Tile::Full => Some(Rect::new(0, 0, self.w, self.h)),
             Tile::Left => Some(Rect::new(a.x, a.y, half, a.h)),
             Tile::Right => Some(Rect::new(a.right() - half, a.y, half, a.h)),
         }
@@ -1530,7 +1566,7 @@ impl Desktop {
         let resized = w.frame.w != r.w || w.frame.h != r.h;
         w.frame = r;
         let tile = w.tile;
-        let bh = r.h - if w.decorated { th } else { 0 };
+        let bh = r.h - if w.framed() { th } else { 0 };
         if resized {
             w.pending = Some((r.w, bh));
         }
@@ -1552,6 +1588,7 @@ impl Desktop {
             w.restore = w.frame;
         }
         let restore = w.restore;
+        let old = w.tile;
         w.tile = t;
         let r = self.tile_rect(t).unwrap_or(restore);
         // weich hinübergleiten (nicht beim Ziehen mit der Maus)
@@ -1567,6 +1604,78 @@ impl Desktop {
             self.add_damage(from.inset(-self.px(48.0)));
         }
         self.set_frame(id, r);
+        if old != t && (old == Tile::Full || t == Tile::Full) {
+            // Die App immer benachrichtigen, auch wenn der Rahmen gleich groß bleibt
+            let th = self.title_h();
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                let (cw, ch) = (w.frame.w, w.frame.h - if w.framed() { th } else { 0 });
+                w.pending = w.content.as_ref().is_some_and(|c| (c.w, c.h) != (cw, ch)).then_some((cw, ch));
+                self.actions.push(Action::Configure(id, cw, ch, t));
+            }
+            self.damage_all();
+            self.retile();
+        }
+    }
+
+    /// Vollbild an oder aus; danach kehrt das Fenster in den vorigen Zustand zurück
+    pub fn set_full(&mut self, id: u32, on: bool) {
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.popup.is_none()) else { return };
+        if on == (w.tile == Tile::Full) {
+            return;
+        }
+        let t = if on {
+            w.before_full = w.tile;
+            Tile::Full
+        } else {
+            w.before_full
+        };
+        self.set_tile(id, t);
+    }
+
+    /// Wunsch der App: maximiert oder nicht. Im Vollbild gilt er erst danach.
+    pub fn set_max(&mut self, id: u32, on: bool) {
+        let t = if on { Tile::Max } else { Tile::Free };
+        match self.windows.iter_mut().find(|w| w.id == id && w.tile == Tile::Full) {
+            Some(w) => w.before_full = t,
+            None => self.set_tile(id, t),
+        }
+    }
+
+    /// Super+F: Vollbild umschalten
+    fn toggle_full(&mut self) {
+        if let Some(id) = self.focused() {
+            let on = self.windows.iter().any(|w| w.id == id && w.tile == Tile::Full);
+            self.set_full(id, !on);
+        }
+    }
+
+    /// Vorderstes Fenster, wenn es im Vollbild ist
+    fn fullscreen(&self) -> Option<&Window> {
+        let id = self.focused()?;
+        self.windows.iter().find(|w| w.id == id && w.tile == Tile::Full)
+    }
+
+    /// Vollbild ohne laufende Übergänge, das alles darunter verdeckt
+    fn covering(&self, now: u64) -> Option<&Window> {
+        self.fullscreen().filter(|w| w.opaque && w.content.is_some() && !w.geo.running(now) && !w.open.running(now) && !self.ws_anim.running(now))
+    }
+
+    /// Kurzer Weg für Spiele: Ist nur dieses eine Bild zu sehen, geht es ohne Umweg über
+    /// den gezeichneten Desktop direkt in den Bildschirmpuffer.
+    pub fn direct(&self, now: u64) -> Option<Rc<Image>> {
+        let w = self.covering(now)?;
+        let img = w.content.as_ref().filter(|c| (c.w, c.h) == (self.w, self.h))?;
+        let alone = self.lock.is_none()
+            && !self.sw_cursor
+            && matches!(self.overlay, Overlay::None)
+            && self.switcher.is_none()
+            && self.mode_confirm.is_none()
+            && self.news.is_none()
+            && self.notes.list.is_empty()
+            && self.snap.is_none()
+            && self.dim.value(now) <= 0.001
+            && !self.windows.iter().any(|p| p.popup.is_some() && p.ws == self.ws);
+        alone.then(|| img.clone())
     }
 
     /// Rahmen, wie er gerade zu sehen ist (während einer Größenanimation dazwischen)
@@ -1590,7 +1699,7 @@ impl Desktop {
         if !self.tiling() {
             return;
         }
-        let ids: Vec<u32> = self.windows.iter().filter(|w| w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max).map(|w| w.id).collect();
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && !matches!(w.tile, Tile::Max | Tile::Full)).map(|w| w.id).collect();
         // feste Reihenfolge: neue Fenster hinten anstellen, geschlossene vergessen
         let alive: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
         self.tile_order.retain(|i| alive.contains(i));
@@ -1618,7 +1727,7 @@ impl Desktop {
             .tile_order
             .iter()
             .copied()
-            .filter(|i| self.windows.iter().any(|w| w.id == *i && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max))
+            .filter(|i| self.windows.iter().any(|w| w.id == *i && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && !matches!(w.tile, Tile::Max | Tile::Full)))
             .collect();
         // Abstände aus Einstellungen → Fenster (work_area hat schon 8 px Rand)
         let out = (self.px(self.settings.num("windows.gaps_out", 12.0)) - self.px(8.0)).max(0);
@@ -1683,7 +1792,7 @@ impl Desktop {
         let target = self
             .windows
             .iter()
-            .find(|w| w.id != id && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && w.tile != Tile::Max && w.frame.contains(x as i32, y as i32))
+            .find(|w| w.id != id && w.ws == self.ws && w.popup.is_none() && !w.minimized && !w.closing && !matches!(w.tile, Tile::Max | Tile::Full) && w.frame.contains(x as i32, y as i32))
             .map(|w| w.id);
         if let Some(t) = target {
             let a = self.tile_order.iter().position(|&i| i == id);
@@ -1786,7 +1895,7 @@ impl Desktop {
             _ => {}
         }
         let (x, y) = self.pointer;
-        if self.bar_rect().contains(x as i32, y as i32) {
+        if self.fullscreen().is_none() && self.bar_rect().contains(x as i32, y as i32) {
             return 1;
         }
         if let Some((_, e)) = self.edge_at(x, y) {
@@ -1815,7 +1924,7 @@ impl Desktop {
             if !f.inset(-band).contains(x, y) {
                 continue;
             }
-            if w.tile == Tile::Max {
+            if matches!(w.tile, Tile::Max | Tile::Full) {
                 return None;
             }
             let mut e = 0;
@@ -1897,7 +2006,7 @@ impl Desktop {
     }
 
     fn title_button_at(&self, w: &Window, x: f32, y: f32) -> Option<u8> {
-        if !w.decorated || w.popup.is_some() {
+        if !w.framed() || w.popup.is_some() {
             return None;
         }
         (0..3).find(|&n| self.title_button(w, n).contains(x as i32, y as i32)).map(|n| n as u8)
@@ -2001,7 +2110,7 @@ impl Desktop {
             let w = &self.windows[idx];
             let mut f = self.visual_frame_of(w, now);
             f.x += self.draw_dx;
-            (f, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.decorated, w.popup.is_some())
+            (f, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.framed(), w.popup.is_some())
         };
         let active = focused == Some(id);
         if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].minimized {
@@ -2022,6 +2131,27 @@ impl Desktop {
         let r = Rect::new(cx - fw / 2, cy - fh / 2, fw, fh);
         let radius = self.settings.num("windows.radius", 14.0) * s * scale;
         let before = if opacity < 0.999 { Some(cv.snapshot(r.inset(-self.px(48.0)))) } else { None };
+
+        if self.windows[idx].tile == Tile::Full {
+            cv.fill_rect(r, Color::BLACK);
+            let w = &self.windows[idx];
+            if let Some(img) = &w.content {
+                let old = cv.clip();
+                cv.set_clip(old.intersect(&r));
+                let body = self.body_rect(w);
+                if (body.w, body.h) == (img.w, img.h) && r == w.frame {
+                    cv.draw_image(img, body.x, body.y, 1.0);
+                } else {
+                    // Übergang: bis die App in der neuen Größe zeichnet, das alte Bild strecken
+                    cv.draw_image_scaled(img, r, 1.0);
+                }
+                cv.set_clip(old);
+            }
+            if let Some(b) = before {
+                fade_over(cv, &b, r.inset(-self.px(48.0)), opacity);
+            }
+            return;
+        }
 
         // Ohne eigene Dekoration (GTK, Menüs): die App zeichnet Rahmen und Ecken selbst
         if !decorated {
@@ -2153,8 +2283,12 @@ impl Desktop {
         self.frame_now = now;
         cv.set_clip(damage);
         let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false);
+        // Vollbild verdeckt alles andere: nichts darunter zeichnen
+        let full = self.covering(now).map(|w| w.id);
         if !covered {
-            cv.copy_image(&self.wallpaper, 0, 0);
+            if full.is_none() {
+                cv.copy_image(&self.wallpaper, 0, 0);
+            }
             if let Some((_, r)) = self.snap {
                 let rad = self.settings.num("windows.radius", 14.0) * self.s;
                 cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
@@ -2175,6 +2309,9 @@ impl Desktop {
                 for pass in [false, true] {
                     for i in 0..self.windows.len() {
                         let w = &self.windows[i];
+                        if !pass && full.is_some_and(|id| id != w.id) {
+                            continue;
+                        }
                         // verkleinerte Fenster nur, solange die Animation läuft
                         if w.ws == ws && w.popup.is_some() == pass && (!w.minimized || w.open.running(now)) {
                             self.draw_window(cv, i, now);
@@ -2185,7 +2322,9 @@ impl Desktop {
             self.draw_dx = 0;
             // Fertig geschlossene Fenster entfernen
             self.windows.retain(|w| !(w.closing && !w.open.running(now)));
-            self.draw_bar(cv);
+            if self.fullscreen().is_none() {
+                self.draw_bar(cv);
+            }
             self.draw_overlay(cv, now);
             self.draw_switcher(cv, now);
             self.draw_mode_confirm(cv);
@@ -2614,7 +2753,13 @@ impl Desktop {
                 _ => {}
             }
             let body = self.body_rect(w);
-            if self.mods.logo && code == 0x111 {
+            if w.tile == Tile::Full {
+                // Vollbild lässt sich nicht verschieben oder in der Größe ziehen
+                if body.contains(x as i32, y as i32) {
+                    self.press_target = Some(id);
+                    self.actions.push(Action::ButtonToClient(id, code, true));
+                }
+            } else if self.mods.logo && code == 0x111 {
                 // Super + rechte Maustaste: Größe von der nächsten Ecke aus ändern
                 let f = w.frame;
                 let e = (if x < (f.x + f.w / 2) as f32 { 1 } else { 2 }) | (if y < (f.y + f.h / 2) as f32 { 4 } else { 8 });
@@ -2762,7 +2907,7 @@ impl Desktop {
                     return true;
                 }
                 Key::Char('f') if ctrl => {
-                    self.toggle_tile(Tile::Max);
+                    self.toggle_full();
                     return true;
                 }
                 Key::Char('t') if ctrl => {
@@ -2930,6 +3075,10 @@ impl Desktop {
                     self.toggle_tile(Tile::Max);
                     return true;
                 }
+                Key::Char('f') | Key::Char('F') => {
+                    self.toggle_full();
+                    return true;
+                }
                 Key::Char('t') | Key::Char('T') => {
                     self.toggle_tiling(now);
                     return true;
@@ -2939,6 +3088,8 @@ impl Desktop {
                     if let Some(id) = self.focused() {
                         if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Free) {
                             self.minimize(id, now);
+                        } else if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Full) {
+                            self.set_full(id, false);
                         } else {
                             self.set_tile(id, Tile::Free);
                         }
@@ -3417,6 +3568,65 @@ mod tiling_tests {
                 assert!(!f.overlaps(&d.bar_rect()), "{style} {pos}: {f:?}");
             }
         }
+    }
+
+    #[test]
+    fn vollbild_hin_und_zurueck() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        let bild = |w, h, c| {
+            let mut i = Image::new(w, h);
+            i.px.fill(c);
+            i
+        };
+        let a = d.add_window("Spiel", "spiel", 500, 400, true, 0);
+        let vorher = frame(&d, a);
+        d.set_full(a, true);
+        assert_eq!(frame(&d, a), Rect::new(0, 0, 1280, 800));
+        // Die App bekommt die ganze Fläche, ohne Titelzeile
+        assert!(d.actions.iter().any(|x| matches!(x, Action::Configure(i, 1280, 800, Tile::Full) if *i == a)));
+        assert!(d.bar_items().is_empty() && d.edge_at(0.0, 0.0).is_none());
+        d.set_content(a, bild(1280, 800, 0xff11_2233));
+        d.finish_animations();
+        let t = 10_000;
+        assert!(d.direct(t).is_some());
+        // Zeichnen zeigt überall das Spiel – auch wo sonst Leiste und Ecken sind
+        let mut f = Image::new(1280, 800);
+        let dmg = d.take_damage();
+        assert_eq!(dmg, Rect::new(0, 0, 1280, 800));
+        d.render(&mut f.canvas(), dmg, t);
+        assert!(f.px.iter().all(|&p| p == 0xff11_2233));
+        // Maximieren-Wunsch der App beendet das Vollbild nicht
+        d.set_max(a, false);
+        assert!(d.fullscreen().is_some());
+        // Menü davor: normal zeichnen
+        let p = d.add_popup(a, Rect::new(10, 10, 50, 50), t);
+        assert!(d.direct(t + 5000).is_none());
+        d.windows.retain(|w| w.id != p);
+        // Kleineres Bild steht mittig auf Schwarz, der Zeiger passt dazu
+        d.set_content(a, bild(640, 400, 0xff44_5566));
+        assert!(d.direct(t).is_none());
+        assert_eq!(d.body_of(a), Some(Rect::new(320, 200, 640, 400)));
+        let dmg = d.take_damage();
+        d.render(&mut f.canvas(), dmg, t);
+        assert_eq!((f.px[0], f.px[400 * 1280 + 640]), (0xff00_0000, 0xff44_5566));
+        // Zurück: alter Rahmen, Leiste wieder da, alles neu zeichnen
+        d.set_full(a, false);
+        assert_eq!(frame(&d, a), vorher);
+        assert_eq!(d.take_damage(), Rect::new(0, 0, 1280, 800));
+        assert!(!d.bar_items().is_empty());
+    }
+
+    #[test]
+    fn vollbild_im_tiling() {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("windows.tiling", "true");
+        let a = d.add_window("A", "a", 500, 400, true, 0);
+        let b = d.add_window("B", "b", 500, 400, true, 0);
+        let vorher = (frame(&d, a), frame(&d, b));
+        d.set_full(b, true);
+        assert_eq!(frame(&d, b), Rect::new(0, 0, 1280, 800));
+        d.set_full(b, false);
+        assert_eq!((frame(&d, a), frame(&d, b)), vorher);
     }
 
     #[test]

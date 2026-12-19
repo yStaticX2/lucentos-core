@@ -4,6 +4,8 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 19.12.2026
+- Echtes Vollbild für Spiele und Videos: ohne Leiste und Titelzeile, auch mit Super+F (am Mac ⌃⌘F) ein- und ausschaltbar
+- Spiele im Vollbild gehen auf kürzerem Weg auf den Bildschirm (weniger Rechenzeit pro Bild)
 - Ton: Geräte werden jetzt gefunden und lassen sich auswählen
 - Controller (Xbox, PlayStation, Switch, Steam) funktionieren in Spielen, über Bluetooth und USB
 - Spiele mit Vulkan (z. B. über Heroic und Proton) können ihr Fenster öffnen

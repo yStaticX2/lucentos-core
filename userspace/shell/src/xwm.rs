@@ -23,8 +23,10 @@ pub enum XEvent {
     Moved(u32),
     /// Fenster will verschoben (8) oder in der Größe geändert werden (0–7, X11-Richtungen)
     MoveResize(u32, u32),
-    /// Vollbild/maximiert an (true) oder aus
+    /// maximiert an (true) oder aus
     Maximize(u32, bool),
+    /// Vollbild an (true) oder aus
+    Fullscreen(u32, bool),
     /// Programm will sich minimieren (WM_CHANGE_STATE → Iconic)
     Minimize(u32),
 }
@@ -51,6 +53,8 @@ pub struct XWin {
     /// _MOTIF_WM_HINTS: ohne Rahmen gewünscht (Steam zeichnet seinen eigenen)
     pub no_border: bool,
     pub transient_for: u32,
+    /// Vollbild schon vor dem ersten Anzeigen gewünscht (_NET_WM_STATE)
+    pub want_full: bool,
     pub kind: Kind,
     delete_window: bool,
 }
@@ -143,6 +147,7 @@ pub struct Xwm {
     focused: u32,
     /// Fenster, die gerade maximiert sind (für _NET_WM_STATE)
     maxed: HashSet<u32>,
+    full: HashSet<u32>,
 }
 
 impl Xwm {
@@ -166,6 +171,7 @@ impl Xwm {
             dead: false,
             focused: 0,
             maxed: HashSet::new(),
+            full: HashSet::new(),
         };
         // Verbindungsaufbau: Little Endian, Protokoll 11.0, ohne Anmeldung
         x.out.extend_from_slice(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -299,19 +305,23 @@ impl Xwm {
         self.configure_raw(win, 1 | 2, &[x, y]);
     }
 
-    /// Maximiert-Zustand ins Fenster schreiben, damit die App ihren Knopf richtig zeigt
-    pub fn set_maximized(&mut self, win: u32, on: bool) {
-        if !self.ready || !self.windows.contains_key(&win) || self.maxed.contains(&win) == on {
+    /// Maximiert- und Vollbild-Zustand ins Fenster schreiben (die App richtet sich danach)
+    pub fn set_state(&mut self, win: u32, maxed: bool, full: bool) {
+        if !self.ready || !self.windows.contains_key(&win) || (self.maxed.contains(&win), self.full.contains(&win)) == (maxed, full) {
             return;
         }
         let prop = self.atom("_NET_WM_STATE");
-        let vals: Vec<u32> = if on {
+        let mut vals = Vec::new();
+        self.maxed.remove(&win);
+        self.full.remove(&win);
+        if maxed {
             self.maxed.insert(win);
-            vec![self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ")]
-        } else {
-            self.maxed.remove(&win);
-            vec![]
-        };
+            vals.extend([self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ")]);
+        }
+        if full {
+            self.full.insert(win);
+            vals.push(self.atom("_NET_WM_STATE_FULLSCREEN"));
+        }
         self.change_prop(win, prop, ATOM_ATOM, &vals);
     }
 
@@ -581,7 +591,7 @@ impl Xwm {
 
     /// Alle Eigenschaften eines Fensters anfordern, die uns interessieren
     fn read_props(&mut self, win: u32) {
-        for n in ["WM_NAME", "_NET_WM_NAME", "WM_CLASS", "WM_TRANSIENT_FOR", "WM_PROTOCOLS", "_NET_WM_WINDOW_TYPE", "_MOTIF_WM_HINTS"] {
+        for n in ["WM_NAME", "_NET_WM_NAME", "WM_CLASS", "WM_TRANSIENT_FOR", "WM_PROTOCOLS", "_NET_WM_WINDOW_TYPE", "_MOTIF_WM_HINTS", "_NET_WM_STATE"] {
             let p = self.atom(n);
             self.get_prop(win, p);
         }
@@ -603,6 +613,7 @@ impl Xwm {
         };
         let utf8 = self.atom("UTF8_STRING");
         let types: Vec<u32> = ["_NET_WM_WINDOW_TYPE_MENU", "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", "_NET_WM_WINDOW_TYPE_POPUP_MENU", "_NET_WM_WINDOW_TYPE_TOOLTIP", "_NET_WM_WINDOW_TYPE_NOTIFICATION", "_NET_WM_WINDOW_TYPE_COMBO", "_NET_WM_WINDOW_TYPE_DND"].iter().map(|n| self.atom(n)).collect();
+        let fullscreen = self.atom("_NET_WM_STATE_FULLSCREEN");
         let (dialog, del) = (self.atom("_NET_WM_WINDOW_TYPE_DIALOG"), self.atom("WM_DELETE_WINDOW"));
         let Some(xw) = self.windows.get_mut(&win) else { return };
         match name {
@@ -629,6 +640,7 @@ impl Xwm {
                 }
             }
             "WM_TRANSIENT_FOR" => xw.transient_for = words.first().copied().unwrap_or(0),
+            "_NET_WM_STATE" => xw.want_full = words.contains(&fullscreen),
             "WM_PROTOCOLS" => xw.delete_window = words.contains(&del),
             "_NET_WM_WINDOW_TYPE" => {
                 xw.kind = if words.iter().any(|w| types.contains(w)) {
@@ -671,6 +683,7 @@ impl Xwm {
                     class: String::new(),
                     no_border: false,
                     transient_for: 0,
+                    want_full: false,
                     kind: Kind::Normal,
                     delete_window: false,
                 };
@@ -684,6 +697,8 @@ impl Xwm {
             // DestroyNotify
             17 => {
                 let win = u32le(m, 8);
+                self.maxed.remove(&win);
+                self.full.remove(&win);
                 if self.windows.remove(&win).is_some() {
                     self.events.push(XEvent::Gone(win));
                 }
@@ -783,14 +798,23 @@ impl Xwm {
                     }
                 } else if ty == self.atom("_NET_WM_STATE") {
                     let (fs, mv, mh) = (self.atom("_NET_WM_STATE_FULLSCREEN"), self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ"));
-                    if [d[1], d[2]].iter().any(|p| *p == fs || *p == mv || *p == mh) {
-                        // 0 entfernen, 1 setzen, 2 umschalten
-                        let on = match d[0] {
-                            0 => false,
-                            1 => true,
-                            _ => !self.maxed.contains(&win),
-                        };
-                        self.events.push(XEvent::Maximize(win, on));
+                    // 0 entfernen, 1 setzen, 2 umschalten
+                    let want = |is: bool| match d[0] {
+                        0 => false,
+                        1 => true,
+                        _ => !is,
+                    };
+                    let has = |a: u32| d[1] == a || d[2] == a;
+                    if has(mv) || has(mh) {
+                        self.events.push(XEvent::Maximize(win, want(self.maxed.contains(&win))));
+                    }
+                    if has(fs) {
+                        let on = want(self.full.contains(&win));
+                        // Noch nicht zu sehen: beim ersten Bild berücksichtigen
+                        if let Some(xw) = self.windows.get_mut(&win) {
+                            xw.want_full = on;
+                        }
+                        self.events.push(XEvent::Fullscreen(win, on));
                     }
                 } else if ty == self.atom("WM_CHANGE_STATE") {
                     // 3 = IconicState: minimieren (z. B. Steams eigener Knopf)
@@ -885,5 +909,14 @@ mod tests {
         x.process();
         assert_eq!(x.windows[&0x400001].w, 640);
         assert!(x.events.contains(&XEvent::Surface(0x400001, 42)));
+        // Spiel verlangt Vollbild (_NET_WM_STATE: setzen)
+        cm[8..12].copy_from_slice(&x.atom("_NET_WM_STATE").to_le_bytes());
+        cm[12..16].copy_from_slice(&1u32.to_le_bytes());
+        cm[16..20].copy_from_slice(&x.atom("_NET_WM_STATE_FULLSCREEN").to_le_bytes());
+        x.inp.extend(&cm);
+        x.process();
+        assert!(x.events.contains(&XEvent::Fullscreen(0x400001, true)));
+        assert!(!x.events.iter().any(|e| matches!(e, XEvent::Maximize(..))));
+        assert!(x.windows[&0x400001].want_full);
     }
 }

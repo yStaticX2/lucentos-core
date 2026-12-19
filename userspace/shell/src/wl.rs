@@ -120,6 +120,7 @@ struct Top {
     size: (i32, i32),
     tile: Tile,
     want_max: bool,
+    want_full: bool,
 }
 
 struct Pop {
@@ -147,7 +148,7 @@ struct Surf {
     p_buf: Option<u32>,
     p_frames: Vec<u32>,
     p_geo: Option<Rect>,
-    img: Option<Image>,
+    img: Option<Rc<Image>>,
     frames: Vec<u32>,
     geo: Option<Rect>,
     xdg: Option<u32>,
@@ -355,6 +356,8 @@ pub struct Server {
     refresh_mhz: i32,
     /// Bildschirmskalierung (physische Pixel je logischem Pixel)
     scale: f32,
+    /// Speicher des zuletzt ersetzten Bildes
+    spare: Option<Image>,
     x: XState,
 }
 
@@ -410,6 +413,7 @@ impl Server {
             out_h: h,
             refresh_mhz: refresh as i32 * 1000,
             scale: 1.0,
+            spare: None,
             x: XState { listen: -1, ..Default::default() },
         })
     }
@@ -893,7 +897,7 @@ impl Server {
                 let surface = *surface;
                 c.objs.insert(id, Ent { o: Obj::Toplevel { surface }, v: ver });
                 if let Some(s) = c.surf_mut(surface) {
-                    s.role = Role::Toplevel(Top { tl: id, title: String::new(), app_id: String::new(), deco: None, deco_mode: 1, size: (0, 0), tile: Tile::Free, want_max: false });
+                    s.role = Role::Toplevel(Top { tl: id, title: String::new(), app_id: String::new(), deco: None, deco_mode: 1, size: (0, 0), tile: Tile::Free, want_max: false, want_full: false });
                 }
             }
             ("xdg_surface", 2) => {
@@ -1087,17 +1091,21 @@ impl Server {
                     desk.begin_resize(w, edges);
                 }
             }
-            9 | 11 => match window {
-                Some(w) => desk.set_tile(w, Tile::Max),
-                None => {
-                    if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(surface) {
-                        t.want_max = true;
+            // 9/10: maximieren an/aus, 11/12: Vollbild an/aus
+            9..=12 => {
+                let on = op == 9 || op == 11;
+                match window {
+                    Some(w) if op <= 10 => desk.set_max(w, on),
+                    Some(w) => desk.set_full(w, on),
+                    None => {
+                        if let Some(Surf { role: Role::Toplevel(t), .. }) = c.surf_mut(surface) {
+                            if op <= 10 {
+                                t.want_max = on;
+                            } else {
+                                t.want_full = on;
+                            }
+                        }
                     }
-                }
-            },
-            10 | 12 => {
-                if let Some(w) = window {
-                    desk.set_tile(w, Tile::Free);
                 }
             }
             13 => {
@@ -1303,19 +1311,20 @@ impl Server {
         if let Some(v) = s.p_dst.take() {
             s.dst = v;
         }
+        let mut old = None;
         if let Some(buf_id) = pending {
             let img = if buf_id == 0 {
                 None
             } else {
                 let im = match c.objs.get(&buf_id) {
-                    Some(Ent { o: Obj::Buffer(b), .. }) => copy_buffer(b),
+                    Some(Ent { o: Obj::Buffer(b), .. }) => copy_buffer(b, self.spare.take()),
                     _ => None,
                 };
                 c.conn.send(buf_id, 0, Args::new()); // sofort zurückgeben
                 im
             };
             if let Some(s) = c.surf_mut(sid) {
-                s.img = img;
+                old = std::mem::replace(&mut s.img, img.map(Rc::new));
             }
         }
 
@@ -1335,16 +1344,21 @@ impl Server {
         }
         let root = self.root_of(ci, sid);
         self.update_window(ci, root, desk, now);
+        // Speicher des alten Bildes fürs nächste wiederverwenden (bei Spielen jedes Bild)
+        if let Some(im) = old.and_then(|o| Rc::try_unwrap(o).ok()) {
+            self.spare = Some(im);
+        }
     }
 
     fn initial_toplevel(&mut self, ci: usize, sid: u32, desk: &Desktop) {
         let serial = self.next_serial();
         let wa = desk.work_area();
         let (bw, bh) = (self.lg(wa.w), self.lg(wa.h));
+        let (sw, sh) = (self.lg(self.out_w), self.lg(self.out_h));
         let c = &mut self.clients[ci];
         let Some(s) = c.surf(sid) else { return };
         let Role::Toplevel(t) = &s.role else { return };
-        let (tl, deco, mode, xdg) = (t.tl, t.deco, t.deco_mode, s.xdg.unwrap_or(0));
+        let (tl, deco, mode, xdg, full) = (t.tl, t.deco, t.deco_mode, s.xdg.unwrap_or(0), t.want_full);
         let v = c.objs.get(&tl).map(|e| e.v).unwrap_or(1);
         if v >= 4 {
             c.conn.send(tl, 2, Args::new().i(bw).i(bh));
@@ -1352,7 +1366,13 @@ impl Server {
         if v >= 5 {
             c.conn.send(tl, 3, Args::new().arr(&2u32.to_ne_bytes()));
         }
-        c.conn.send(tl, 0, Args::new().i(0).i(0).arr(&4u32.to_ne_bytes()));
+        if full {
+            // Gleich im Vollbild starten: aktiviert (4) + Vollbild (2)
+            let st: Vec<u8> = [4u32, 2].iter().flat_map(|s| s.to_ne_bytes()).collect();
+            c.conn.send(tl, 0, Args::new().i(sw).i(sh).arr(&st));
+        } else {
+            c.conn.send(tl, 0, Args::new().i(0).i(0).arr(&4u32.to_ne_bytes()));
+        }
         if let Some(d) = deco {
             c.conn.send(d, 0, Args::new().u(mode));
         }
@@ -1442,7 +1462,7 @@ impl Server {
                 None => {
                     let decorated = t.deco.is_some() && t.deco_mode == 2;
                     let title = if t.title.is_empty() { "Fenster".to_string() } else { t.title.clone() };
-                    let (app_id, want_max) = (t.app_id.clone(), t.want_max);
+                    let (app_id, want_max, want_full) = (t.app_id.clone(), t.want_max, t.want_full);
                     let w = desk.add_window(&title, &app_id, img.w, img.h, decorated, now);
                     desk.set_content(w, img);
                     if let Some(s) = c.surf_mut(root) {
@@ -1454,6 +1474,9 @@ impl Server {
                     self.windows.insert(w, (cid, root));
                     if want_max {
                         desk.set_tile(w, Tile::Max);
+                    }
+                    if want_full {
+                        desk.set_full(w, true);
                     }
                     self.set_keyboard_focus(Some(w));
                 }
@@ -1562,10 +1585,10 @@ impl Server {
         if let Some(Surf { role: Role::X11(xid), .. }) = self.clients[ci].surf(sid) {
             let xid = *xid;
             if let Some(wm) = &mut self.x.wm {
-                if let Some((x, y)) = wm.windows.get(&xid).map(|xw| (xw.x, xw.y)) {
+                if let Some((x, y)) = wm.windows.get(&xid).map(|xw| if tile == Tile::Full { (0, 0) } else { (xw.x, xw.y) }) {
                     wm.configure(xid, x, y, w, h);
                 }
-                wm.set_maximized(xid, tile == Tile::Max);
+                wm.set_state(xid, tile == Tile::Max, tile == Tile::Full);
             }
             return;
         }
@@ -1589,6 +1612,7 @@ impl Server {
         let mut states: Vec<u32> = Vec::new();
         match tile {
             Tile::Max => states.push(1),
+            Tile::Full => states.push(2),
             Tile::Left if v >= 2 => states.extend([5, 7, 8]),
             Tile::Right if v >= 2 => states.extend([6, 7, 8]),
             _ => {}
@@ -1798,7 +1822,12 @@ impl Server {
                 }
                 XEvent::Maximize(xid, on) => {
                     if let Some(w) = self.x_desk(xid) {
-                        desk.set_tile(w, if on { Tile::Max } else { Tile::Free });
+                        desk.set_max(w, on);
+                    }
+                }
+                XEvent::Fullscreen(xid, on) => {
+                    if let Some(w) = self.x_desk(xid) {
+                        desk.set_full(w, on);
                     }
                 }
             }
@@ -1806,11 +1835,14 @@ impl Server {
     }
 
     /// Erstes Bild eines X-Fensters: als normales Fenster oder als Menü/Tooltip zeigen
-    fn x_show(&mut self, ci: usize, sid: u32, xid: u32, img: Image, desk: &mut Desktop, now: u64) {
+    fn x_show(&mut self, ci: usize, sid: u32, xid: u32, img: Rc<Image>, desk: &mut Desktop, now: u64) {
         let Some(xw) = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).cloned() else { return };
         let cid = self.clients[ci].id;
         let scale = self.scale;
-        let w = if xw.is_popup() {
+        // Rahmenlos über den ganzen Bildschirm (so starten viele Spiele): wie Vollbild behandeln
+        let covers = xw.w >= self.lg(self.out_w) && xw.h >= self.lg(self.out_h);
+        let full = !matches!(xw.kind, crate::xwm::Kind::Popup) && (xw.want_full || (covers && (xw.no_border || xw.override_redirect)));
+        let w = if xw.is_popup() && !full {
             // Elternfenster: das fokussierte X-Fenster, sonst irgendeins
             let parent = self.keyboard_focus.filter(|&w| self.x_window(w).is_some()).or_else(|| self.windows.iter().find(|(w, (c, _))| *c == cid && self.x_window(**w).is_some()).map(|(w, _)| *w));
             match parent {
@@ -1840,6 +1872,9 @@ impl Server {
             desk.set_content(w, img);
             w
         };
+        if full {
+            desk.set_full(w, true);
+        }
         let c = &mut self.clients[ci];
         if let Some(s) = c.surf_mut(sid) {
             s.window = Some(w);
@@ -1849,7 +1884,7 @@ impl Server {
         }
         self.windows.insert(w, (cid, sid));
         eprintln!("lucent-shell: X11-Fenster „{}“{}", xw.title, if xw.is_popup() { " (Menü)" } else { "" });
-        if !xw.is_popup() {
+        if !xw.is_popup() || full {
             self.sync_x(desk);
             self.set_keyboard_focus(Some(w));
         }
@@ -2125,12 +2160,12 @@ impl Server {
 }
 
 /// Pufferinhalt in ein eigenes Bild kopieren.
-fn copy_buffer(b: &Buf) -> Option<Image> {
+fn copy_buffer(b: &Buf, spare: Option<Image>) -> Option<Image> {
     let pool = b.pool.borrow();
     if b.offset + b.stride as usize * b.h as usize > pool.len {
         return None;
     }
-    let mut im = Image::new(b.w, b.h);
+    let mut im = spare.filter(|i| (i.w, i.h) == (b.w, b.h)).unwrap_or_else(|| Image::new(b.w, b.h));
     for y in 0..b.h as usize {
         let src = unsafe { pool.ptr.add(b.offset + y * b.stride as usize) as *const u32 };
         let row = unsafe { std::slice::from_raw_parts(src, b.w as usize) };
@@ -2188,7 +2223,7 @@ fn draw_children(c: &Client, sid: u32, cv: &mut lucent_ui::canvas::Canvas, ox: f
 
 /// Oberfläche samt Unterflächen in physischen Pixeln zusammensetzen und auf die
 /// Fenstergeometrie (logisch) zuschneiden.
-fn compose(c: &Client, root: u32, scale: f32) -> Option<Image> {
+fn compose(c: &Client, root: u32, scale: f32) -> Option<Rc<Image>> {
     let s = c.surf(root)?;
     let base = s.img.as_ref()?;
     let (lw, lh) = s.logical()?;
@@ -2206,7 +2241,7 @@ fn compose(c: &Client, root: u32, scale: f32) -> Option<Image> {
         draw_surface(s, &mut cv, ox, oy, scale);
         draw_children(c, root, &mut cv, ox, oy, scale, 0);
     }
-    Some(out)
+    Some(Rc::new(out))
 }
 
 #[cfg(test)]
