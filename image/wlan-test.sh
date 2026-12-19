@@ -167,7 +167,7 @@ warte 'iw dev wlan4 info | grep -q "channel 36"' 70 || { fehler "5 GHz funkt nic
 # Wie nach dem Einschalten: nur dieses Netz ist gespeichert, LucentOS sucht frisch
 in_ns "$NET" wlan verbinden LucentTest lucent-geheim-123
 warte 'grep -q "^ssid=LucentTest" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 30 || fehler "LucentTest lässt sich nicht speichern"
-in_ns "$NET" wlan vergessen LucentOffen; in_ns "$NET" wlan vergessen LucentWPA3
+in_ns "$NET" wlan vergessen LucentOffen; sleep 1; in_ns "$NET" wlan vergessen LucentWPA3; sleep 1
 stoppe; echo "-- Neustart mit 5 GHz --" >> $OUT/lucent-net.log
 in_ns ip addr flush dev wlan2; rm -f $T/run/net $T/run/wifi; starte
 warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 40 && echo "5 GHz gewählt: ok" || fehler "5 GHz nicht bevorzugt"
