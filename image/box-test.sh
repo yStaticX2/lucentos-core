@@ -17,6 +17,8 @@ sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
 [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
 sudo cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs.pem
 sudo install -m 0755 "$BIN/lucent-fetch" /usr/local/bin/lucent-fetch
+# Dort liegen sie im System; gebraucht für den Weg aus dem Container zurück
+sudo install -m 0755 "$BIN/lucent-fetch" "$BIN/lsh" /usr/bin/
 
 echo "== HTTPS mit eigenem TLS"
 for u in https://archlinux.org/ https://aur.archlinux.org/ https://github.com/ https://www.kernel.org/; do
@@ -38,6 +40,12 @@ lucent-box run unshare --user --map-root-user --mount sh -c 'id -u' | grep -qx 0
 
 echo "== Kommandozeile wie in Arch"
 lucent-box shell -c 'set -e; for b in pacman yay vim nano htop man less rsync ssh wget unzip sed awk grep find tar git fastfetch; do command -v $b > /dev/null || { echo "fehlt: $b"; exit 1; }; done; echo "Befehle: $(compgen -c | sort -u | wc -l)"' || fehler "Befehle fehlen"
+# Aus der bash im Container: lucent-box und die eigenen Befehle, mit den Rechten des Benutzers
+[ "$(lucent-box shell -c 'lucent-box run bash -c "echo drin-\$(id -u)"')" = "drin-$(id -u)" ] || fehler "lucent-box im Terminal"
+lucent-box shell -c 'lucent-fetch https://archlinux.org/' | grep -qi '<html' || fehler "lucent-fetch im Terminal"
+lucent-box shell -c 'lsh -c "cat /proc/self/status"' | grep -qP "^Uid:\t$(id -u)\t$(id -u)\t$(id -u)\t$(id -u)$" || fehler "Befehle im Terminal laufen mit falschen Rechten"
+lucent-box shell -c 'for b in reboot poweroff passwd notify lucent-install lucent-settings; do [ "$(command -v $b)" = "/usr/local/bin/$b" ] || exit 1; done' || fehler "eigene Befehle fehlen im Terminal"
+lucent-box shell -c 'lucent-box aussen id' 2>/dev/null && fehler "aussen startet fremde Programme"
 # Leeres HOME: die ~/.bashrc des CI-Rechners (Ubuntu) würde den Prompt überschreiben
 lucent-box run env HOME=/nirgends bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll; echo "PS1=$PS1"' > "$OUT/bash.log" 2>&1
 grep -q "ls -lh" "$OUT/bash.log" && grep -q "PS1=.*VitreOS" "$OUT/bash.log" || { fehler "bash-Vorgaben"; cat "$OUT/bash.log"; }

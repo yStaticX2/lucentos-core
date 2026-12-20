@@ -69,6 +69,47 @@ fn ready(root: &str) -> bool {
 /// Umgebung der Apps, solange das System läuft (nur root kommt an den Ordner)
 const SHARED: &str = "/run/lucent-box";
 
+/// Aus dem Container gerufen (Terminal mit der bash von Arch)? Dann zuerst zurück ins Grundsystem,
+/// sonst gäbe es /data/arch und die übrigen Programme von VitreOS nicht.
+fn back_to_host() {
+    use std::os::fd::AsRawFd;
+    let ns = |p: &str| std::fs::read_link(format!("/proc/{p}/ns/mnt")).ok();
+    let (Some(own), Some(host)) = (ns("self"), ns("1")) else { return };
+    if own == host {
+        return;
+    }
+    match std::fs::File::open("/proc/1/ns/mnt").map(|f| lsys::setns(f.as_raw_fd(), lsys::CLONE_NEWNS).is_ok()) {
+        Ok(true) => {}
+        _ => die("der Wechsel ins Grundsystem geht von hier aus nicht"),
+    }
+}
+
+/// Programme des Grundsystems und Befehle der eigenen Kommandozeile (lsh), die auch im Terminal
+/// mit der bash von Arch gehen sollen. Dort liegt je ein kleines Skript, das `aussen` ruft.
+const HOST_PROGRAMS: [&str; 8] = ["lucent-install", "lucent-settings", "lucent-files", "lucent-apps", "lucent-term", "lucent-net", "lucent-fetch", "lsh"];
+const HOST_COMMANDS: [&str; 5] = ["reboot", "poweroff", "passwd", "notify", "fetch"];
+
+/// Programm im Grundsystem mit den Rechten des Aufrufers starten
+fn outside(u: &User, here: Option<std::path::PathBuf>, rest: &[String]) -> ! {
+    let Some(name) = rest.first().map(String::as_str) else { die("welcher Befehl?") };
+    let mut c = if HOST_PROGRAMS.contains(&name) {
+        Command::new(format!("/bin/{name}"))
+    } else if HOST_COMMANDS.contains(&name) {
+        let mut c = Command::new("/bin/lsh");
+        c.args(["--befehl", name]);
+        c
+    } else {
+        die(&format!("„{name}“ ist kein Befehl von VitreOS"))
+    };
+    if lsys::setgid(u.gid).is_err() || lsys::setuid(u.uid).is_err() {
+        die("Rechte lassen sich nicht abgeben");
+    }
+    c.args(&rest[1..]).env("PATH", "/bin").env("SHELL", "/bin/lsh").env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+    c.current_dir(here.filter(|d| d.is_dir()).unwrap_or_else(|| u.home.clone().into()));
+    let e = c.exec();
+    die(&format!("{name}: {e}"))
+}
+
 /// Danach ist `/` der Arch-Ordner. Alle Apps teilen sich einen Mount-Namespace: Was eine
 /// einhängt (das Dokumenten-Portal von Flatpak, iCloud), sehen auch die anderen. Der erste
 /// Aufruf legt ihn an und hält ihn unter /run/lucent-box/mnt fest, alle weiteren treten bei.
@@ -135,6 +176,9 @@ fn desktop_files() {
     put_file("/etc/xdg/xdg-desktop-portal/lucentos-portals.conf", b"[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=lucent\n", 0o644);
     put_file("/usr/local/bin/xdg-open", XDG_OPEN.as_bytes(), 0o755);
     put_file("/etc/vitreos.bashrc", BASHRC.as_bytes(), 0o644);
+    for n in HOST_PROGRAMS.iter().chain(&HOST_COMMANDS) {
+        put_file(&format!("/usr/local/bin/{n}"), format!("#!/bin/sh\n# Von lucent-box: Befehl von VitreOS\nexec /usr/local/bin/lucent-box aussen {n} \"$@\"\n").as_bytes(), 0o755);
+    }
     // Firefox fragt beim Herunterladen, wohin (eigene Vorgaben bleiben unangetastet)
     if !Path::new("/etc/firefox/policies/policies.json").exists() {
         put_file("/etc/firefox/policies/policies.json", FIREFOX_ASK.as_bytes(), 0o644);
@@ -180,6 +224,15 @@ fn build(root: &str, apps: &str) {
     let ia = format!("{root}{INSIDE_APPS}");
     let _ = std::fs::create_dir_all(&ia);
     m(apps, &ia, "", lsys::MS_BIND, "");
+    // lucent-box selbst auch im Container (siehe back_to_host)
+    if let Ok(exe) = std::env::current_exe() {
+        let dst = format!("{root}/usr/local/bin/lucent-box");
+        let _ = std::fs::create_dir_all(format!("{root}/usr/local/bin"));
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(&dst);
+        if let Err(e) = lsys::mount(&exe.to_string_lossy(), &dst, "", lsys::MS_BIND, "") {
+            eprintln!("lucent-box: im Terminal nicht verfügbar ({e})");
+        }
+    }
     m("proc", &format!("{root}/proc"), "proc", lsys::MS_NOSUID | lsys::MS_NODEV | lsys::MS_NOEXEC, "");
     // pivot_root statt chroot: aus einem chroot heraus verbietet Linux neue User-Namespaces,
     // die Steam (bwrap, Chromium-Sandbox) und Browser-Sandboxes brauchen.
@@ -1769,14 +1822,18 @@ fn main() {
     }
     let root = ROOT;
     let apps = APPS;
+    let here = std::env::current_dir().ok();
+    back_to_host();
     let u = caller();
+    if cmd == "aussen" {
+        outside(&u, here, &args[1..]);
+    }
     // Ganz root werden (auch die reale ID): Shells wie bash geben sonst die Rechte ab.
     // Programme für den Benutzer wechseln vor dem Start ausdrücklich zu ihm (as_user).
     if lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
         die("Root-Rechte lassen sich nicht übernehmen");
     }
     let rest: Vec<String> = args[1..].to_vec();
-    let here = std::env::current_dir().ok();
     // Steam aus dem Startmenü, aber noch nicht eingerichtet: im Terminal einrichten
     // (sudo braucht dort das Passwort). Das Terminal läuft als Benutzer, nicht als root.
     if cmd == "steam" && !steam_installed(root) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {

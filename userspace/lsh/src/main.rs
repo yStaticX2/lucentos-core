@@ -26,6 +26,10 @@ fn main() {
     if args.len() > 2 && args[1] == "-c" {
         std::process::exit(run_line(&args[2..].join(" ")));
     }
+    // Ein eingebauter Befehl mit fertig getrennten Wörtern (aus der bash, siehe lucent-box)
+    if args.len() > 2 && args[1] == "--befehl" {
+        std::process::exit(run(args[2..].to_vec()));
+    }
     let interactive = args.len() < 2;
     if interactive {
         println!("{C_ACCENT}◆{C_RESET} {C_BOLD}VitreOS{C_RESET}  –  {C_DIM}„help“ zeigt alle Befehle{C_RESET}");
