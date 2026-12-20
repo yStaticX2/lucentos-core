@@ -38,7 +38,9 @@ lucent-box run unshare --user --map-root-user --mount sh -c 'id -u' | grep -qx 0
 
 echo "== Kommandozeile wie in Arch"
 lucent-box shell -c 'set -e; for b in pacman yay vim nano htop man less rsync ssh wget unzip sed awk grep find tar git fastfetch; do command -v $b > /dev/null || { echo "fehlt: $b"; exit 1; }; done; echo "Befehle: $(compgen -c | sort -u | wc -l)"' || fehler "Befehle fehlen"
-lucent-box run bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll > /dev/null && [[ "$PS1" == *VitreOS* ]]' || fehler "bash-Vorgaben"
+# Leeres HOME: die ~/.bashrc des CI-Rechners (Ubuntu) würde den Prompt überschreiben
+lucent-box run env HOME=/nirgends bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll; echo "PS1=$PS1"' > "$OUT/bash.log" 2>&1
+grep -q "ls -lh" "$OUT/bash.log" && grep -q "PS1=.*VitreOS" "$OUT/bash.log" || { fehler "bash-Vorgaben"; cat "$OUT/bash.log"; }
 
 echo "== Suche und Installation samt AUR"
 lucent-box suche pfetch | tee "$OUT/suche.log" | head -5
