@@ -5,6 +5,7 @@
 //!
 //! `lucent-settings --preview bild.png [seite] [schriftordner]` zeichnet eine Seite als PNG.
 
+use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::settings::Settings;
@@ -549,13 +550,15 @@ struct App {
     regular: Option<Font>,
     bold: Option<Font>,
     page: Page,
+    /// Gezeigte Scrollposition; `glide` bewegt sie
     scroll: f32,
+    glide: lucent_ui::anim::Scroller,
     content_h: f32,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
     drag: Option<Hit>,
-    /// Gezeigte Stellung der Regler (0..1), gleitet dem Wert nach
-    knobs: std::collections::HashMap<&'static str, f32>,
+    /// Gezeigte Stellung der Regler (0..1) und wie weit sie über das Ende gezogen sind (Pixel)
+    knobs: std::collections::HashMap<&'static str, (Anim, Anim)>,
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
@@ -612,6 +615,7 @@ impl App {
             bold: semibold,
             page: Page::Look,
             scroll: 0.0,
+            glide: Default::default(),
             content_h: 0.0,
             hits: Vec::new(),
             hover: None,
@@ -726,6 +730,9 @@ impl App {
         let x0 = NAV_W + 18.0;
         let cw = w as f32 - x0 - 18.0;
         cv.set_clip(Rect::new(NAV_W as i32 + 1, 0, w - NAV_W as i32 - 1, h));
+        let now = lucent_ui::time::ticks();
+        self.scroll = self.glide.pos(now);
+        self.dirty |= self.glide.running(now);
         let mut y = 8.0 - self.scroll;
         let title = self.pages().iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l).unwrap_or("");
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
@@ -833,20 +840,27 @@ impl App {
                 // Beim Ziehen genau am Zeiger statt in ganzen Schritten, sonst zum Wert gleiten
                 let held = matches!(self.drag, Some(Hit::Range(k, ..)) if k == *key);
                 let goal = if held { ((self.pointer.0 - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { (v - lo) / (hi - lo) };
-                let t = self.knobs.entry(key).or_insert(goal);
-                *t += (goal - *t) * if held { 0.6 } else { 0.3 };
-                if (goal - *t).abs() * (x1 - x0) < 0.2 {
-                    *t = goal;
-                } else {
-                    self.dirty = true;
+                // Hinter dem Ende gibt die Schiene etwas nach
+                let pull = if held { anim::rubber(self.pointer.0 - self.pointer.0.clamp(x0, x1), 12.0) } else { 0.0 };
+                let now = lucent_ui::time::ticks();
+                let ms = |ms: u64| if self.settings.bool("anim.enabled") { ms } else { 0 };
+                let (pos, over) = self.knobs.entry(key).or_insert((Anim::fixed(goal), Anim::fixed(0.0)));
+                if pos.to != goal {
+                    pos.go(goal, now, ms(if held { 60 } else { 240 }), anim::FLUID);
                 }
-                let t = *t;
+                if over.to != pull {
+                    over.go(pull, now, ms(if held { 60 } else { 380 }), if held { anim::FLUID } else { anim::SPRING });
+                }
+                self.dirty |= pos.running(now) || over.running(now);
+                let (t, over) = (pos.value(now), over.value(now));
+                let (hit0, hit1) = (x0, x1);
+                let (x0, x1) = (x0 + over.min(0.0), x1 + over.max(0.0));
                 cv.fill_rrect_f(x0, cy - 2.0, x1 - x0, 4.0, 2.0, &Paint::Solid(pal.hover), false);
                 cv.fill_rrect_f(x0, cy - 2.0, (x1 - x0) * t, 4.0, 2.0, &Paint::Solid(pal.accent), false);
                 let kx = x0 + (x1 - x0) * t;
                 cv.fill_circle(kx, cy + 0.8, 9.5, Color::BLACK.with_alpha(0.2));
                 cv.fill_circle(kx, cy, 9.0, Color::WHITE);
-                self.hits.push((Rect::new(x0 as i32 - 10, (cy - 14.0) as i32, (x1 - x0) as i32 + 20, 28), Hit::Range(key, *lo, *hi, *dec, x0, x1)));
+                self.hits.push((Rect::new(x0 as i32 - 10, (cy - 14.0) as i32, (x1 - x0) as i32 + 20, 28), Hit::Range(key, *lo, *hi, *dec, hit0, hit1)));
             }
             Ctl::Swatches(key) => {
                 let cur = self.settings.get(key).to_ascii_uppercase();
@@ -1006,7 +1020,7 @@ impl App {
             Hit::Nav(p) => {
                 if self.page != p {
                     self.page = p;
-                    self.scroll = 0.0;
+                    self.glide.set(0.0);
                     self.dirty = true;
                     for f in &mut self.fields {
                         wipe(f);
@@ -2194,11 +2208,8 @@ impl App {
 
     fn scroll_by(&mut self, dy: f32, view_h: f32) {
         let max = (self.content_h - view_h).max(0.0);
-        let s = (self.scroll + dy * 40.0).clamp(0.0, max);
-        if s != self.scroll {
-            self.scroll = s;
-            self.dirty = true;
-        }
+        self.glide.scroll(dy * 40.0, max, lucent_ui::time::ticks(), self.settings.bool("anim.enabled"));
+        self.dirty = true;
     }
 }
 
@@ -3607,7 +3618,7 @@ impl App {
                         }
                         Err(e) => self.store.error = Some(e),
                     }
-                    self.scroll = 0.0;
+                    self.glide.set(0.0);
                 }
                 StoreMsg::List(..) => {}
                 StoreMsg::Info(a) => {

@@ -356,6 +356,7 @@ fn run() -> Result<(), String> {
             continue;
         }
         let now = now_ms();
+        desk.tick(now);
 
         if fds[0].readable() {
             drm.handle_events();

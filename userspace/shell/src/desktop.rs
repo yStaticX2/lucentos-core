@@ -131,15 +131,35 @@ pub struct Window {
     /// In die Leiste verkleinert; Ziel der Animation (Mitte des Leisten-Symbols)
     pub minimized: bool,
     min_target: (i32, i32),
-    /// Gleitender Übergang beim Andocken/Maximieren: von hier zum neuen Rahmen
-    geo_from: Rect,
-    geo: Anim,
+    /// Fliegt zum Leisten-Symbol oder von dort zurück
+    fly: bool,
+    /// Abstand des sichtbaren Rahmens vom echten (x, y, Breite, Höhe); federt auf 0
+    off: [Anim; 4],
+    /// Zuletzt gezeigter Rahmen, solange er unterwegs ist
+    shown: Option<Rect>,
+    /// `open` lief im letzten Bild noch
+    moving: bool,
 }
 
 impl Window {
     /// Zeichnet der Compositor Titelzeile und Rahmen? (nie im Vollbild)
     fn framed(&self) -> bool {
         self.decorated && self.tile != Tile::Full
+    }
+
+    /// Rahmen unterwegs?
+    fn gliding(&self, now: u64) -> bool {
+        self.off.iter().any(|a| a.running(now))
+    }
+
+    /// Ändert sich gerade die gezeigte Größe?
+    fn resizing(&self, now: u64) -> bool {
+        self.off[2].running(now) || self.off[3].running(now)
+    }
+
+    /// Unterwegs zum Leisten-Symbol oder zurück?
+    fn flying(&self, now: u64) -> bool {
+        self.fly && (self.minimized || self.open.running(now))
     }
 }
 
@@ -290,6 +310,12 @@ pub struct Desktop {
     draw_dx: i32,
     /// Leiste: Symbol unter dem Zeiger hebt sich (Index, Fortschritt)
     bar_lift: (Option<usize>, Anim),
+    /// Das vorige Symbol sinkt zurück
+    bar_drop: (Option<usize>, Anim),
+    /// Letzte Zeigerstellen (Zeit, x, y) für den Schwung beim Loslassen
+    trail: std::collections::VecDeque<(u64, f32, f32)>,
+    /// Jetzt, auch ohne Eingabe (Bewegungen beginnen damit)
+    clock: u64,
     /// Automatisch ausblendende Leiste: 1 = sichtbar, 0 = versteckt
     bar_vis: Anim,
     /// Zeit des aktuellen Bildes (für Animationen in der Leiste)
@@ -395,6 +421,9 @@ impl Desktop {
             ws_anim: Anim::fixed(1.0),
             draw_dx: 0,
             bar_lift: (None, Anim::fixed(0.0)),
+            bar_drop: (None, Anim::fixed(0.0)),
+            trail: Default::default(),
+            clock: 0,
             bar_vis: Anim::fixed(1.0),
             frame_now: 0,
         };
@@ -431,6 +460,13 @@ impl Desktop {
         if full != self.last_full {
             self.last_full = full;
             self.damage_all();
+        }
+        // Das Glas der Leiste holt sich Farben aus der Umgebung: ganz oder gar nicht neu zeichnen
+        if full.is_none() && !self.damage.is_empty() {
+            let bar = self.bar_rect().inset(-2);
+            if bar.overlaps(&self.damage) {
+                self.add_damage(bar);
+            }
         }
         std::mem::take(&mut self.damage)
     }
@@ -812,7 +848,7 @@ impl Desktop {
                 }
                 BarKind::App(a) => {
                     // Symbol unter dem Zeiger wird etwas größer (federnd)
-                    let lift = if self.bar_lift.0 == Some(i) { self.bar_lift.1.value(self.frame_now) } else { 0.0 };
+                    let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
                     let sz = self.bpx(20.0 + 4.0 * lift, k);
                     apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
@@ -938,10 +974,12 @@ impl Desktop {
         // Neu installierte Apps (lucent-box) sofort zeigen
         self.apps = apps::load();
         // Beim Schließen erneut geöffnet: vom jetzigen Zustand aus weiter
-        let from = if std::mem::take(&mut self.ov_closing) { self.ov_anim.value(now) } else { 0.0 };
-        let ms = if self.quick_kind() == Some(QuickKind::Control) { 480 } else { 380 };
-        self.ov_anim = Anim { from, to: 1.0, start_ms: now, dur_ms: self.anim_ms(ms), curve: anim::SPRING };
-        self.control.reset_motion();
+        let again = std::mem::take(&mut self.ov_closing);
+        if !again {
+            self.ov_anim = Anim::fixed(0.0);
+        }
+        self.ov_anim.go(1.0, now, self.anim_ms(380), anim::SPRING);
+        self.control_appear(again, now);
         self.overlay_damage();
     }
 
@@ -950,7 +988,8 @@ impl Desktop {
             return;
         }
         self.ov_closing = true;
-        self.ov_anim = Anim { from: self.ov_anim.value(now), to: 0.0, start_ms: now, dur_ms: self.anim_ms(200), curve: anim::EXIT };
+        self.ov_anim.go(0.0, now, self.anim_ms(220), anim::EXIT);
+        self.control_vanish(now);
         self.overlay_damage();
     }
 
@@ -1130,7 +1169,7 @@ impl Desktop {
         }
         // Auftauchen: von 86 % auf 100 % skalieren und einblenden.
         let scale = 0.86 + 0.14 * t;
-        let opacity = (if self.ov_closing { t } else { t * 1.6 }).clamp(0.0, 1.0);
+        let opacity = (t * 1.6).clamp(0.0, 1.0);
         let sw = (full.w as f32 * scale) as i32;
         let sh = (full.h as f32 * scale) as i32;
         let r = Rect::new(full.x + (full.w - sw) / 2, full.y + (full.h - sh) / 2, sw, sh);
@@ -1195,8 +1234,8 @@ impl Desktop {
                 return;
             }
             let sel = if ids.len() > 1 { if back { ids.len() - 1 } else { 1 } } else { 0 };
-            let open = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(340), curve: anim::SPRING };
-            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim { from: 0.0, to: 0.0, start_ms: now, dur_ms: 0, curve: anim::FLUID }, closing: false });
+            let open = Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(340), anim::SPRING);
+            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim::fixed(0.0), closing: false });
             self.damage_all();
             return;
         }
@@ -1212,8 +1251,7 @@ impl Desktop {
             }
             sw.sel = ((sw.sel as i32 + d).rem_euclid(n)) as usize;
             // Ring dreht sich vom alten Platz weiter (weich, ohne Sprung)
-            let left = sw.turn.value(now);
-            sw.turn = Anim { from: left - d as f32, to: 0.0, start_ms: now, dur_ms: dur, curve: anim::FLUID };
+            sw.turn = Anim::new(sw.turn.value(now) - d as f32, 0.0, sw.turn.velocity(now), now, dur, anim::SOFT);
         }
         let r = self.switcher_area();
         self.add_damage(r);
@@ -1238,7 +1276,7 @@ impl Desktop {
                 return;
             }
             sw.closing = true;
-            sw.anim = Anim { from: sw.anim.value(now).min(1.0), to: 0.0, start_ms: now, dur_ms: dur, curve: anim::EXIT };
+            sw.anim.go(0.0, now, dur, anim::EXIT);
         }
         self.damage_all();
     }
@@ -1411,11 +1449,13 @@ impl Desktop {
             frame: Rect::new(x, y, fw, fh),
             content: None,
             opaque: false,
-            open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(420), curve: anim::SPRING },
+            open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(420), anim::SPRING),
             minimized: false,
             min_target: (0, 0),
-            geo_from: Rect::default(),
-            geo: Anim::fixed(1.0),
+            fly: false,
+            off: [Anim::fixed(0.0); 4],
+            shown: None,
+            moving: false,
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
@@ -1443,11 +1483,13 @@ impl Desktop {
             frame: r,
             content: None,
             opaque: false,
-            open: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(140), curve: anim::FLUID },
+            open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(140), anim::FLUID),
             minimized: false,
             min_target: (0, 0),
-            geo_from: Rect::default(),
-            geo: Anim::fixed(1.0),
+            fly: false,
+            off: [Anim::fixed(0.0); 4],
+            shown: None,
+            moving: false,
             closing: false,
             ws,
             tile: Tile::Free,
@@ -1537,7 +1579,8 @@ impl Desktop {
                 if !w.closing {
                     w.closing = true;
                     let d = if w.popup.is_some() { popup_dur } else { dur };
-                    w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: d, curve: anim::EXIT };
+                    w.fly = w.minimized;
+                    w.open.go(0.0, now, d, anim::EXIT);
                 }
             }
         }
@@ -1554,6 +1597,7 @@ impl Desktop {
     /// App möchte verschoben werden (xdg_toplevel.move): Ziehen mit dem Zeiger beginnen.
     pub fn begin_move(&mut self, id: u32) {
         let (x, y) = self.pointer;
+        self.catch(id);
         if let Some(w) = self.windows.iter().find(|w| w.id == id && w.popup.is_none() && w.tile != Tile::Full) {
             self.drag = Some(Drag::Move { id, ox: x - w.frame.x as f32, oy: y - w.frame.y as f32, sx: x, sy: y });
         }
@@ -1645,6 +1689,7 @@ impl Desktop {
     /// Nur für Messungen: Zeit der letzten Eingabe setzen
     pub fn bench_input(&mut self, now: u64) {
         self.last_input = now;
+        self.tick(now);
     }
 
     pub fn set_tile(&mut self, id: u32, t: Tile) {
@@ -1657,18 +1702,7 @@ impl Desktop {
         w.tile = t;
         let r = self.tile_rect(t).unwrap_or(restore);
         // weich hinübergleiten (nicht beim Ziehen mit der Maus)
-        if self.drag.is_none() {
-            let now = self.last_input;
-            let d = self.anim_ms(300);
-            let vf = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or_default();
-            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-                w.geo_from = vf;
-                w.geo = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: d, curve: anim::SOFT };
-            }
-            let from = self.windows.iter().find(|w| w.id == id).map(|w| w.geo_from).unwrap_or_default();
-            self.add_damage(from.inset(-self.px(48.0)));
-        }
-        self.set_frame(id, r);
+        self.glide_to(id, r);
         if old != t && (old == Tile::Full || t == Tile::Full) {
             // Die App immer benachrichtigen, auch wenn der Rahmen gleich groß bleibt
             let th = self.title_h();
@@ -1722,7 +1756,7 @@ impl Desktop {
 
     /// Vollbild ohne laufende Übergänge, das alles darunter verdeckt
     fn covering(&self, now: u64) -> Option<&Window> {
-        self.fullscreen().filter(|w| w.opaque && w.content.is_some() && !w.geo.running(now) && !w.open.running(now) && !self.ws_anim.running(now))
+        self.fullscreen().filter(|w| w.opaque && w.content.is_some() && !w.gliding(now) && !w.open.running(now) && !self.ws_anim.running(now))
     }
 
     /// Kurzer Weg für Spiele: Ist nur dieses eine Bild zu sehen, geht es ohne Umweg über
@@ -1748,13 +1782,13 @@ impl Desktop {
 
     /// Rahmen, wie er gerade zu sehen ist (während einer Größenanimation dazwischen)
     fn visual_frame_of(&self, w: &Window, now: u64) -> Rect {
-        if !w.geo.running(now) {
-            return w.frame;
-        }
-        let t = w.geo.value(now);
-        let (a, b) = (w.geo_from, w.frame);
-        let l = |p: i32, q: i32| p + ((q - p) as f32 * t).round() as i32;
-        Rect::new(l(a.x, b.x), l(a.y, b.y), l(a.w, b.w).max(1), l(a.h, b.h).max(1))
+        let [x, y, ww, h] = [0, 1, 2, 3].map(|i| w.off[i].value(now));
+        let f = w.frame;
+        // Kanten runden, nicht Breiten: sonst zittert die gegenüberliegende Kante
+        let (l, t) = (f.x as f32 + x, f.y as f32 + y);
+        let (r, b) = (l + f.w as f32 + ww, t + f.h as f32 + h);
+        let (l, t) = (l.round() as i32, t.round() as i32);
+        Rect::new(l, t, (r.round() as i32 - l).max(1), (b.round() as i32 - t).max(1))
     }
 
     fn tiling(&self) -> bool {
@@ -1883,17 +1917,100 @@ impl Desktop {
 
     /// Weich in einen neuen Rahmen gleiten
     fn glide_to(&mut self, id: u32, r: Rect) {
-        if self.drag.is_none() {
-            let now = self.last_input;
-            let d = self.anim_ms(300);
-            let vf = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or_default();
-            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-                w.geo_from = vf;
-                w.geo = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: d, curve: anim::SOFT };
-            }
-            self.add_damage(vf.inset(-self.px(48.0)));
-        }
+        let now = self.now();
+        let from = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or_default();
         self.set_frame(id, r);
+        // Beim Ziehen mit der Maus folgt der Rahmen sofort
+        if self.drag.is_none() {
+            self.glide(id, from, 300, anim::PIXEL, now);
+        }
+    }
+
+    /// Vom sichtbaren Rahmen `from` zum echten federn; vorhandener Schwung läuft weiter
+    fn glide(&mut self, id: u32, from: Rect, ms: u64, spring: anim::Spring, now: u64) {
+        let ms = self.anim_ms(ms);
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+        let (a, b) = ([from.x, from.y, from.w, from.h], [w.frame.x, w.frame.y, w.frame.w, w.frame.h]);
+        for (i, o) in w.off.iter_mut().enumerate() {
+            *o = Anim::new((a[i] - b[i]) as f32, 0.0, o.velocity(now), now, ms, spring);
+        }
+        w.shown = Some(from);
+        self.add_damage(from.inset(-self.px(48.0)));
+    }
+
+    /// Geschwindigkeit des Zeigers in Pixeln pro ms (0, wenn er vor dem Loslassen stillstand)
+    fn pointer_speed(&self, now: u64) -> (f32, f32) {
+        let (Some(&last), Some(&first)) = (self.trail.back(), self.trail.iter().find(|p| p.0 + 80 >= now)) else { return (0.0, 0.0) };
+        let dt = last.0.saturating_sub(first.0);
+        if dt < 8 || last.0 + 40 < now {
+            return (0.0, 0.0);
+        }
+        let v = ((last.1 - first.1) / dt as f32, (last.2 - first.2) / dt as f32);
+        // Höchstens 5 Pixel pro ms
+        let k = (5.0 / v.0.hypot(v.1).max(1e-6)).min(1.0);
+        (v.0 * k, v.1 * k)
+    }
+
+    /// Losgelassenes Fenster nimmt den Schwung des Zeigers mit
+    fn push(&mut self, id: u32, now: u64) -> (f32, f32) {
+        let v = self.pointer_speed(now);
+        let ms = self.anim_ms(300);
+        if v == (0.0, 0.0) || ms == 0 {
+            return (0.0, 0.0);
+        }
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            for (o, v) in w.off.iter_mut().zip([v.0, v.1]) {
+                *o = Anim::new(o.value(now), 0.0, v, now, ms, anim::PIXEL);
+            }
+        }
+        v
+    }
+
+    /// Frei losgelassen: noch ein Stück gleiten; am Bildschirmrand federt das Fenster zurück
+    fn throw(&mut self, id: u32, now: u64) {
+        let v = self.push(id, now);
+        if v.0.hypot(v.1) < 0.35 {
+            // Zu langsam: genau hier stehen bleiben
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                w.off[0] = Anim::fixed(0.0);
+                w.off[1] = Anim::fixed(0.0);
+            }
+            return;
+        }
+        let wa = self.work_area();
+        let title = self.px(TITLE_H);
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
+        let (f, from) = (w.frame, self.visual_frame_of(w, now));
+        let far = 70.0;
+        // Was ganz auf dem Bildschirm war, bleibt es auch
+        let x = (f.x + (v.0 * far) as i32).clamp(f.x.min(wa.x), f.x.max(wa.right() - f.w));
+        let low = f.y.max((wa.bottom() - f.h).min(wa.bottom() - title)).max(wa.y);
+        let y = (f.y + (v.1 * far) as i32).clamp(wa.y, low);
+        self.set_frame(id, Rect::new(x, y, f.w, f.h));
+        self.glide(id, from, 540, anim::GLIDE, now);
+    }
+
+    /// Ein noch gleitendes Fenster dort festhalten, wo es gerade zu sehen ist
+    fn catch(&mut self, id: u32) -> Rect {
+        let (now, tiling) = (self.now(), self.tiling());
+        let Some(i) = self.windows.iter().position(|w| w.id == id) else { return Rect::default() };
+        let seen = self.visual_frame_of(&self.windows[i], now);
+        let w = &mut self.windows[i];
+        if w.gliding(now) && w.tile == Tile::Free && !tiling {
+            (w.frame.x, w.frame.y) = (seen.x, seen.y);
+            w.off[0] = Anim::fixed(0.0);
+            w.off[1] = Anim::fixed(0.0);
+        }
+        w.frame
+    }
+
+    /// Jetzige Zeit, auch wenn gerade keine Eingabe kam (z. B. Fenster schließt sich von selbst)
+    fn now(&self) -> u64 {
+        self.clock.max(self.last_input)
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        self.clock = self.clock.max(now);
     }
 
     /// Super+T: Tiling an/aus (gespeichert)
@@ -1917,10 +2034,21 @@ impl Desktop {
         if n >= WORKSPACES || n == self.ws {
             return;
         }
+        let now = self.now();
+        let (t, v) = (self.ws_anim.value(now), self.ws_anim.velocity(now));
+        // Mitten im Wechsel zurück: von derselben Stelle aus; weiter in dieselbe Richtung: mit Schwung
+        let (from, v) = if !self.ws_anim.running(now) {
+            (0.0, 0.0)
+        } else if n == self.ws_from {
+            (1.0 - t, -v)
+        } else if (n > self.ws) == (self.ws > self.ws_from) {
+            (0.0, v)
+        } else {
+            (0.0, 0.0)
+        };
         self.ws_from = self.ws;
         self.ws = n;
-        let now = self.last_input;
-        self.ws_anim = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(340), curve: anim::FLUID };
+        self.ws_anim = Anim::new(from, 1.0, v, now, self.anim_ms(340), anim::FLUID);
         self.drag = None;
         self.snap = None;
         self.damage_all();
@@ -2045,7 +2173,7 @@ impl Desktop {
         if let Some(w) = self.windows.iter().find(|w| w.id == id) {
             let pad = self.px(48.0);
             let mut r = w.frame.inset(-pad);
-            if w.minimized {
+            if w.fly {
                 // Weg bis zum Leisten-Symbol
                 r = r.union(&Rect::new(w.min_target.0 - pad, w.min_target.1 - pad, 2 * pad, 2 * pad));
             }
@@ -2061,7 +2189,8 @@ impl Desktop {
     }
 
     fn window_at(&self, x: f32, y: f32) -> Option<usize> {
-        let hit = |w: &Window| !w.closing && !w.minimized && w.ws == self.ws && w.frame.contains(x as i32, y as i32);
+        let now = self.now();
+        let hit = |w: &Window| !w.closing && !w.minimized && w.ws == self.ws && self.visual_frame_of(w, now).contains(x as i32, y as i32);
         self.windows.iter().rposition(|w| w.popup.is_some() && hit(w)).or_else(|| self.windows.iter().rposition(|w| w.popup.is_none() && hit(w)))
     }
 
@@ -2106,8 +2235,9 @@ impl Desktop {
                 return;
             }
             w.minimized = true;
+            w.fly = true;
             w.min_target = target;
-            w.open = Anim { from: w.open.value(now), to: 0.0, start_ms: now, dur_ms: d, curve: anim::EXIT };
+            w.open.go(0.0, now, d, anim::EXIT);
         }
         self.actions.push(Action::DismissPopups);
         let f = self.focused();
@@ -2122,7 +2252,7 @@ impl Desktop {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             if w.minimized {
                 w.minimized = false;
-                w.open = Anim { from: w.open.value(now), to: 1.0, start_ms: now, dur_ms: d, curve: anim::SPRING };
+                w.open.go(1.0, now, d, anim::SOFT);
             }
         }
         self.focus(id);
@@ -2141,9 +2271,8 @@ impl Desktop {
             .iter()
             .filter(|w| w.ws == ws && (!w.minimized || w.open.running(self.frame_now)))
             .map(|w| {
-                // Unterwegs (Minimieren, Andocken) kann es überall auf dem Weg sein
-                let moving = w.open.running(self.frame_now) && w.minimized || w.geo.running(self.frame_now);
-                if moving { r } else { w.frame.inset(-m).intersect(&r) }
+                // Unterwegs zur Leiste kann es überall auf dem Weg sein
+                if w.flying(self.frame_now) { r } else { self.visual_frame_of(w, self.frame_now).inset(-m).intersect(&r) }
             })
             .filter(|x| !x.is_empty())
             .fold(Rect::default(), |a, b| a.union(&b))
@@ -2204,10 +2333,10 @@ impl Desktop {
             (f, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.framed(), w.popup.is_some())
         };
         let active = focused == Some(id);
-        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].minimized {
+        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].flying(now) {
             return;
         }
-        let (minimized, target) = (self.windows[idx].minimized, self.windows[idx].min_target);
+        let (minimized, target) = (self.windows[idx].flying(now), self.windows[idx].min_target);
         // Verkleinern: zum Symbol in der Leiste fliegen und dabei schrumpfen
         let scale = if minimized { 0.08 + 0.92 * open } else { 0.86 + 0.14 * open };
         let opacity = if minimized { (open * 1.4).clamp(0.0, 1.0) } else { open.clamp(0.0, 1.0) };
@@ -2283,7 +2412,7 @@ impl Desktop {
         // Während einer Größenanimation wird der Inhalt auf die ganze Fläche gestreckt
         let stretch = {
             let w = &self.windows[idx];
-            w.content.is_some() && w.geo.running(now)
+            w.content.is_some() && w.resizing(now)
         };
         let full_opaque = {
             let w = &self.windows[idx];
@@ -2392,6 +2521,41 @@ impl Desktop {
     /// Alles im Bereich `damage` neu zeichnen.
     pub fn render(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         self.frame_now = now;
+        // Fertig geschlossene Fenster entfernen
+        self.windows.retain(|w| !(w.closing && !w.open.running(now)));
+        // Unschärfe braucht ihre Umgebung. Außerhalb von `damage` steht aber schon das fertige
+        // Bild samt Glas: dort einen Rand mitzeichnen und danach wieder zurücksetzen.
+        let wide = damage.inset(-self.px(40.0)).intersect(&cv.bounds());
+        if wide == damage || !self.glass_over_windows(damage) {
+            return self.render_in(cv, damage, now);
+        }
+        let ring = [
+            Rect::new(wide.x, wide.y, wide.w, damage.y - wide.y),
+            Rect::new(wide.x, damage.bottom(), wide.w, wide.bottom() - damage.bottom()),
+            Rect::new(wide.x, damage.y, damage.x - wide.x, damage.h),
+            Rect::new(damage.right(), damage.y, wide.right() - damage.right(), damage.h),
+        ];
+        let old: Vec<(Rect, Image)> = ring.into_iter().filter(|r| !r.is_empty()).map(|r| (r, cv.snapshot(r))).collect();
+        self.render_in(cv, wide, now);
+        cv.reset_clip();
+        for (r, img) in old {
+            cv.copy_image(&img, r.x, r.y);
+        }
+    }
+
+    /// Liegt in `r` Glas über einem Fenster (dann wird dort live weichgezeichnet)?
+    fn glass_over_windows(&self, r: Rect) -> bool {
+        if self.pal.blur <= 0.0 || self.fullscreen().is_some() {
+            return false;
+        }
+        (0..self.windows.len()).any(|i| {
+            let w = &self.windows[i];
+            let f = self.visual_frame_of(w, self.frame_now).intersect(&r);
+            w.ws == self.ws && !w.minimized && w.framed() && !f.is_empty() && !self.below(i, f).is_empty()
+        })
+    }
+
+    fn render_in(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         cv.set_clip(damage);
         let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
@@ -2431,8 +2595,6 @@ impl Desktop {
                 }
             }
             self.draw_dx = 0;
-            // Fertig geschlossene Fenster entfernen
-            self.windows.retain(|w| !(w.closing && !w.open.running(now)));
             if self.fullscreen().is_none() {
                 self.draw_bar(cv);
             }
@@ -2467,6 +2629,7 @@ impl Desktop {
 
     /// Laufen Animationen? Dann braucht es weitere Bilder.
     pub fn animating(&mut self, now: u64) -> bool {
+        self.tick(now);
         let mut any = false;
         if self.shot_animating(now) {
             self.damage_all();
@@ -2527,19 +2690,29 @@ impl Desktop {
             self.bar_strip_damage();
             any = true;
         }
-        if self.bar_lift.1.running(now) {
+        if self.bar_lift.1.running(now) || self.bar_drop.1.running(now) {
             self.bar_changed();
             any = true;
         }
-        let geo: Vec<Rect> = self.windows.iter().filter(|w| w.geo.running(now)).map(|w| w.geo_from.union(&w.frame)).collect();
-        for r in geo {
-            self.add_damage(r.inset(-self.px(48.0)));
-            any = true;
-        }
-        let ids: Vec<u32> = self.windows.iter().filter(|w| w.open.running(now) || w.closing).map(|w| w.id).collect();
-        for id in ids {
-            self.damage_window(id);
-            any = true;
+        for i in 0..self.windows.len() {
+            let w = &self.windows[i];
+            let (run, open) = (w.gliding(now), w.open.running(now) || w.closing);
+            let seen = self.visual_frame_of(w, now);
+            // Was im letzten Bild zu sehen war und was jetzt kommt; am Ende noch ein Bild in Ruhe
+            if let Some(old) = w.shown {
+                self.add_damage(old.union(&seen).inset(-self.px(48.0)));
+            }
+            let w = &mut self.windows[i];
+            w.shown = run.then_some(seen);
+            let last = std::mem::replace(&mut w.moving, open) && !open;
+            let id = w.id;
+            if open || last {
+                self.damage_window(id);
+            }
+            if last && !self.windows[i].minimized {
+                self.windows[i].fly = false;
+            }
+            any |= run || open;
         }
         any
     }
@@ -2561,7 +2734,11 @@ impl Desktop {
             self.damage_all();
             return;
         }
-        let now = self.last_input;
+        let now = self.now();
+        self.trail.push_back((now, x, y));
+        while self.trail.front().is_some_and(|p| p.0 + 120 < now) || self.trail.len() > 256 {
+            self.trail.pop_front();
+        }
         self.update_bar_reveal(now);
         match self.drag {
             Some(Drag::Move { id, mut ox, oy, sx, sy }) => {
@@ -2581,7 +2758,10 @@ impl Desktop {
                         w.tile = Tile::Free;
                     }
                     self.drag = Some(Drag::Move { id, ox, oy, sx, sy });
+                    let seen = self.windows.iter().find(|w| w.id == id).map(|w| self.visual_frame_of(w, now)).unwrap_or(frame);
                     self.set_frame(id, Rect::new((x - ox) as i32, ((y - oy) as i32).clamp(top_min, top_max), restore.w, restore.h));
+                    // Schrumpft unter dem Zeiger auf die alte Größe
+                    self.glide(id, seen, 300, anim::PIXEL, now);
                 } else {
                     self.damage_window(id);
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -2640,8 +2820,11 @@ impl Desktop {
         let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && it.kind != BarKind::Sep);
         if hover != self.bar_hover {
             self.bar_hover = hover;
-            let now = self.last_input;
-            self.bar_lift = (hover, Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(260), curve: anim::SPRING });
+            let (now, ms) = (self.now(), self.anim_ms(260));
+            let back = if self.bar_drop.0 == hover { self.bar_drop.1 } else { Anim::fixed(0.0) };
+            self.bar_drop = std::mem::replace(&mut self.bar_lift, (hover, back));
+            self.bar_lift.1.go(1.0, now, ms, anim::SPRING);
+            self.bar_drop.1.go(0.0, now, ms, anim::FLUID);
             self.bar_changed();
         }
         if self.sliding() {
@@ -2739,17 +2922,27 @@ impl Desktop {
         }
         if !pressed {
             if let Some(d) = self.drag.take() {
+                // Gezogen ist nicht geklickt: gleich wieder angefasst zählt nicht als Doppelklick
+                if matches!(d, Drag::Move { sx, sy, .. } if (x - sx).hypot(y - sy) > 4.0) {
+                    self.title_click = (0, 0);
+                }
                 if let (true, Drag::Move { id, .. }) = (self.tiling(), d) {
                     // Tiling: Ziehen tauscht nur die Plätze
                     if let Some((_, r)) = self.snap.take() {
                         self.add_damage(r.inset(-self.px(4.0)));
                     }
+                    self.push(id, now);
                     self.tile_swap(id, x, y);
                     return;
                 }
-                if let (Drag::Move { id, .. }, Some((t, r))) = (d, self.snap.take()) {
-                    self.add_damage(r.inset(-self.px(4.0)));
-                    self.set_tile(id, t);
+                match (d, self.snap.take()) {
+                    (Drag::Move { id, .. }, Some((t, r))) => {
+                        self.add_damage(r.inset(-self.px(4.0)));
+                        self.push(id, now);
+                        self.set_tile(id, t);
+                    }
+                    (Drag::Move { id, .. }, None) if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Free) => self.throw(id, now),
+                    _ => {}
                 }
                 return;
             }
@@ -2897,7 +3090,8 @@ impl Desktop {
                 self.drag = Some(Drag::Resize { id, edges: e, sx: x, sy: y, start: f });
             } else if !body.contains(x as i32, y as i32) || self.mods.logo {
                 // Titelzeile (oder Super + Ziehen überall): verschieben; Doppelklick maximiert
-                let (frame, tile) = (w.frame, w.tile);
+                let tile = w.tile;
+                let frame = self.catch(id);
                 if !self.mods.logo && self.title_click.0 == id && now.saturating_sub(self.title_click.1) < 400 {
                     self.title_click = (0, 0);
                     self.set_tile(id, if tile == Tile::Max { Tile::Free } else { Tile::Max });
@@ -3522,6 +3716,8 @@ impl Desktop {
         }
         for w in &mut self.windows {
             w.open = Anim::fixed(1.0);
+            w.off = [Anim::fixed(0.0); 4];
+            w.fly = w.minimized;
         }
     }
 }
@@ -3984,5 +4180,170 @@ mod leiste_tests {
         // Ganz leer: das Logo bleibt
         d.settings.set("bar.layout", "");
         assert_eq!(arten(&d), vec![BarKind::Logo]);
+    }
+}
+
+#[cfg(test)]
+mod feder_tests {
+    use super::*;
+
+    fn desk() -> (Desktop, u32) {
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("windows.tiling", "false");
+        let a = d.add_window("A", "a", 500, 300, true, 0);
+        let mut img = Image::new(500, 300);
+        for (i, p) in img.px.iter_mut().enumerate() {
+            *p = 0xff00_0000 | (i as u32).wrapping_mul(2654435761) >> 8;
+        }
+        d.set_content(a, img);
+        d.finish_animations();
+        (d, a)
+    }
+
+    fn win(d: &Desktop, id: u32) -> &Window {
+        d.windows.iter().find(|w| w.id == id).unwrap()
+    }
+
+    /// An der Titelzeile ziehen: je Schritt 8 ms; danach `pause` ms stillhalten und loslassen
+    fn ziehen(d: &mut Desktop, id: u32, t: &mut u64, step: (f32, f32), n: usize, pause: u64) {
+        let f = win(d, id).frame;
+        let (mut x, mut y) = (f.x as f32 + 200.0, f.y as f32 + 10.0);
+        d.activity(*t);
+        d.pointer_motion(x, y);
+        d.button(0x110, true, *t);
+        for _ in 0..n {
+            *t += 8;
+            (x, y) = (x + step.0, y + step.1);
+            d.activity(*t);
+            d.pointer_motion(x, y);
+        }
+        *t += pause;
+        d.activity(*t);
+        d.button(0x110, false, *t);
+    }
+
+    #[test]
+    fn losgelassen_gleitet_weiter() {
+        let (mut d, a) = desk();
+        let mut t = 10_000;
+        let f = win(&d, a).frame;
+        ziehen(&mut d, a, &mut t, (8.0, 0.0), 10, 0);
+        // Im Moment des Loslassens kein Sprung, danach weiter in dieselbe Richtung
+        let seen = |d: &Desktop, t| d.visual_frame_of(win(d, a), t);
+        assert_eq!(seen(&d, t).x, f.x + 80);
+        let v = seen(&d, t + 16).x - seen(&d, t).x;
+        assert!((10..=16).contains(&v), "Tempo des Zeigers bleibt: {v}");
+        assert!(win(&d, a).frame.x > f.x + 120 && win(&d, a).frame.y == f.y);
+        assert_eq!(seen(&d, t + 3000), win(&d, a).frame);
+        // Mitten im Gleiten gefangen: bleibt, wo es ist
+        let at = seen(&d, t + 60);
+        d.activity(t + 60);
+        d.pointer_motion(at.x as f32 + 200.0, at.y as f32 + 10.0);
+        d.button(0x110, true, t + 60);
+        assert_eq!((win(&d, a).frame, seen(&d, t + 90)), (at, at));
+        d.button(0x110, false, t + 400);
+        // Vor dem Loslassen stillgehalten: kein Schwung
+        t += 5000;
+        let f = win(&d, a).frame;
+        ziehen(&mut d, a, &mut t, (-8.0, 0.0), 10, 100);
+        assert_eq!((seen(&d, t).x, win(&d, a).frame.x), (f.x - 80, f.x - 80));
+    }
+
+    #[test]
+    fn rand_und_ohne_animationen() {
+        let (mut d, a) = desk();
+        let mut t = 10_000;
+        ziehen(&mut d, a, &mut t, (30.0, 22.0), 6, 0);
+        let (wa, f) = (d.work_area(), win(&d, a).frame);
+        assert!(f.right() <= wa.right() && f.bottom() <= wa.bottom(), "{f:?} in {wa:?}");
+        let (mut d, a) = desk();
+        d.settings.set("anim.enabled", "false");
+        let f = win(&d, a).frame;
+        ziehen(&mut d, a, &mut t, (8.0, 0.0), 10, 0);
+        assert_eq!(d.visual_frame_of(win(&d, a), t), Rect::new(f.x + 80, f.y, f.w, f.h));
+        assert!(!win(&d, a).gliding(t));
+    }
+
+    #[test]
+    fn umkehren_ohne_sprung() {
+        let (mut d, a) = desk();
+        let t = 10_000;
+        d.activity(t);
+        let nah = |a: Rect, b: Rect, m: i32| (a.x - b.x).abs() <= m && (a.y - b.y).abs() <= m && (a.w - b.w).abs() <= m && (a.h - b.h).abs() <= m;
+        d.set_tile(a, Tile::Max);
+        let seen = d.visual_frame_of(win(&d, a), t + 80);
+        d.activity(t + 80);
+        d.set_tile(a, Tile::Free);
+        assert!(nah(d.visual_frame_of(win(&d, a), t + 80), seen, 1));
+        // Arbeitsfläche: zurück von derselben Stelle
+        d.activity(t + 2000);
+        d.switch_ws(1);
+        let v = d.ws_anim.value(t + 2090);
+        d.activity(t + 2090);
+        d.switch_ws(0);
+        assert!((d.ws_anim.value(t + 2090) - (1.0 - v)).abs() < 1e-3);
+        // Verkleinern und sofort zurück: fliegt von dort zurück, wo es gerade ist
+        d.minimize(a, t + 5000);
+        let o = win(&d, a).open.value(t + 5070);
+        d.restore(a, t + 5070);
+        assert!((win(&d, a).open.value(t + 5070) - o).abs() < 1e-3 && win(&d, a).flying(t + 5070));
+    }
+
+    /// Jedes Teilbild muss so aussehen, als wäre alles neu gezeichnet worden
+    #[test]
+    fn keine_reste() {
+        let (mut d, a) = desk();
+        d.preview_control();
+        let b = d.add_window("B", "b", 420, 260, true, 0);
+        d.set_content(b, Image::new(420, 260));
+        d.finish_animations();
+        let mut t = 10_000u64;
+        let mut f = Image::new(1280, 800);
+        d.activity(t);
+        d.damage_all();
+        let dmg = d.take_damage();
+        d.render(&mut f.canvas(), dmg, t);
+        let mut run = |d: &mut Desktop, t: &mut u64, what: &str, n: usize| {
+            for i in 0..n {
+                *t += 11;
+                d.animating(*t);
+                let dmg = d.take_damage();
+                if dmg.is_empty() {
+                    assert!(i > 0, "{what}: nichts bewegt");
+                    return;
+                }
+                d.render(&mut f.canvas(), dmg, *t);
+                let mut g = Image::new(1280, 800);
+                d.render(&mut g.canvas(), Rect::new(0, 0, 1280, 800), *t);
+                let bad = f.px.iter().zip(&g.px).position(|(a, b)| (0..24).step_by(8).any(|s| (a >> s & 255).abs_diff(b >> s & 255) > 6));
+                if let Some(k) = bad {
+                    panic!("{what}, Bild {i}: Rest bei {},{} ({:08x} statt {:08x}), neu gezeichnet {dmg:?}", k % 1280, k / 1280, f.px[k], g.px[k]);
+                }
+            }
+        };
+        ziehen(&mut d, b, &mut t, (14.0, 6.0), 8, 0);
+        run(&mut d, &mut t, "gleiten", 300);
+        ziehen(&mut d, b, &mut t, (-40.0, -20.0), 8, 0);
+        run(&mut d, &mut t, "Wurf an den Rand", 300);
+        d.activity(t);
+        d.set_tile(b, Tile::Left);
+        run(&mut d, &mut t, "andocken", 6);
+        d.activity(t);
+        d.set_tile(b, Tile::Free);
+        run(&mut d, &mut t, "lösen", 300);
+        d.minimize(a, t);
+        run(&mut d, &mut t, "verkleinern", 8);
+        d.restore(a, t);
+        run(&mut d, &mut t, "zurückholen", 300);
+        d.open_quick(QuickKind::Control, t);
+        run(&mut d, &mut t, "Kontrollzentrum auf", 9);
+        d.close_overlay(t);
+        run(&mut d, &mut t, "Kontrollzentrum zu", 5);
+        d.open_quick(QuickKind::Control, t);
+        run(&mut d, &mut t, "wieder auf", 300);
+        d.close_overlay(t);
+        run(&mut d, &mut t, "Ende", 300);
+        d.remove_window(b, t);
+        run(&mut d, &mut t, "schließen", 300);
     }
 }

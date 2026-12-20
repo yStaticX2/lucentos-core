@@ -201,6 +201,7 @@ pub extern "C" fn init(w: i32, h: i32, zone_minutes: i32) {
 pub extern "C" fn frame(_ms: f64) -> i32 {
     with(|web| {
         let now = web.now();
+        lucent_ui::time::TICKS.store(now, std::sync::atomic::Ordering::Relaxed);
         if now >= web.next_status {
             let secs = web.desk.refresh_status();
             web.next_status = now + secs.clamp(1, 60) * 1000;
@@ -227,8 +228,9 @@ pub extern "C" fn pixels() -> *const u32 {
 #[no_mangle]
 pub extern "C" fn pointer(x: f32, y: f32) {
     with(|w| {
-        w.desk.pointer_motion(x, y);
         let now = w.now();
+        w.desk.tick(now);
+        w.desk.pointer_motion(x, y);
         w.actions(now);
     });
 }

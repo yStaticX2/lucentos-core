@@ -53,7 +53,7 @@ impl Desktop {
         self.render(&mut img.canvas(), self.screen(), now);
         self.sw_cursor = cursor;
         self.drag = None;
-        self.shot = Some(Shot { img, from: None, fade: Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(180), curve: anim::FLUID } });
+        self.shot = Some(Shot { img, from: None, fade: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(180), anim::FLUID) });
         self.damage_all();
     }
 

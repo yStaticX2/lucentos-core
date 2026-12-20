@@ -337,7 +337,11 @@ struct App {
     selected: Vec<usize>,
     anchor: Option<usize>,
     show_hidden: bool,
+    /// Gezeigte Scrollposition. Wer sie direkt setzt, springt; das Mausrad gleitet über `glide`
     scroll: f32,
+    glide: lucent_ui::anim::Scroller,
+    glide_at: f32,
+    max_scroll: f32,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
     pointer: (f32, f32),
@@ -410,6 +414,9 @@ impl App {
             anchor: None,
             show_hidden: false,
             scroll: 0.0,
+            glide: Default::default(),
+            glide_at: 0.0,
+            max_scroll: 0.0,
             hits: Vec::new(),
             hover: None,
             pointer: (0.0, 0.0),
@@ -1204,7 +1211,20 @@ impl App {
         cv.set_clip(list);
         self.hits.push((list, Hit::Empty));
         let max_scroll = (self.entries.len() as f32 * ROW_H + 8.0 - (bottom - top)).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
+        self.max_scroll = max_scroll;
+        let now = lucent_ui::time::ticks();
+        if self.scroll != self.glide_at {
+            self.glide.set(self.scroll);
+        }
+        self.scroll = self.glide.pos(now);
+        if self.glide.running(now) {
+            // Am Ende darf die Liste kurz überstehen
+            self.dirty = true;
+        } else {
+            self.scroll = self.scroll.clamp(0.0, max_scroll);
+            self.glide.set(self.scroll);
+        }
+        self.glide_at = self.scroll;
         let mut ry = top - self.scroll;
         // „Neuer Ordner“ als erste Zeile mit Eingabefeld
         if matches!(self.edit, Some(Edit { target: None, .. })) {
@@ -2299,7 +2319,8 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
                     }
                 }
                 Event::Scroll(_, dy) => {
-                    app.scroll += dy * 3.0;
+                    let on = app.settings.bool("anim.enabled");
+                    app.glide.scroll(dy * 40.0, app.max_scroll, lucent_ui::time::ticks(), on);
                     app.dirty = true;
                 }
                 Event::PointerLeave => {

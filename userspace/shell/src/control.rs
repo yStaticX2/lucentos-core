@@ -45,6 +45,8 @@ pub(super) struct Control {
     bright_drag: bool,
     /// Genaue Stelle beim Ziehen in Prozent (der Wert selbst springt in ganzen Schritten)
     drag_at: Option<f32>,
+    /// So weit (in Pixeln) zieht der Zeiger die Schiene über ihr Ende hinaus
+    drag_over: f32,
     pub media: Option<Media>,
     /// Ausgabegeräte: ID, gewählt, Name
     pub outputs: Vec<(u32, bool, String)>,
@@ -52,6 +54,8 @@ pub(super) struct Control {
     tick: u64,
     /// Seitenwechsel: vorherige Seite und Fortschritt
     page: Option<(QuickKind, Anim)>,
+    /// Die Scheiben hängen jede an einer eigenen Feder (leer = in Ruhe)
+    tiles: Vec<Anim>,
     /// Weich nachgeführte Werte (Schalterfarben, Regler, Hervorhebung)
     eased: std::collections::HashMap<(u8, u8), Anim>,
 }
@@ -91,10 +95,11 @@ impl Control {
     pub(super) fn reset_motion(&mut self) {
         self.page = None;
         self.eased.clear();
+        self.tiles.clear();
     }
 
     pub(super) fn in_motion(&self, now: u64) -> bool {
-        self.page.is_some() || self.eased.values().any(|a| a.running(now))
+        self.page.is_some() || self.tiles.iter().any(|a| a.running(now)) || self.eased.values().any(|a| a.running(now))
     }
 }
 
@@ -238,6 +243,8 @@ impl Desktop {
     pub(super) fn slide_end(&mut self) {
         self.vol_drag = false;
         self.control.drag_at = None;
+        self.control.drag_over = 0.0;
+        self.overlay_damage();
         if std::mem::take(&mut self.control.bright_drag) {
             if let Some(v) = self.control.bright {
                 self.actions.push(Action::Brightness(v, true));
@@ -252,6 +259,9 @@ impl Desktop {
         }
         let g = self.control_geo(self.quick_rect());
         let t = self.tile_track(if self.vol_drag { g.volume } else { g.bright });
+        // Hinter dem Ende gibt die Schiene noch etwas nach
+        let (lo, hi) = (t.x as f32 + t.h as f32 / 2.0, t.right() as f32 - t.h as f32 / 2.0);
+        self.control.drag_over = anim::rubber(x - x.clamp(lo, hi), 10.0 * self.s);
         // Die Füllung beginnt als runder Punkt (so breit wie hoch)
         let at = ((x - t.x as f32 - t.h as f32 / 2.0) / (t.w - t.h) as f32 * 100.0).clamp(0.0, 100.0);
         self.control.drag_at = Some(if self.vol_drag { at } else { at.max(10.0) });
@@ -466,16 +476,22 @@ impl Desktop {
         let held = self.sliding() && (key == 5) == self.vol_drag;
         let grow = self.ease((key, 1), held as u8 as f32, 180) * 2.0 * s;
         let rad = rad + grow;
-        let tf = (tr.x as f32 - grow, tr.y as f32 - grow, tr.w as f32 + 2.0 * grow, tr.h as f32 + 2.0 * grow);
+        // Über das Ende gezogen: die Schiene dehnt sich und wird dabei schmaler
+        let over = self.ease_with((key, 3), if held { self.control.drag_over } else { 0.0 }, if held { 60 } else { 380 }, if held { anim::FLUID } else { anim::SPRING });
+        let thin = over.abs() * 0.12;
+        let rad = rad - thin;
+        let tf = (tr.x as f32 - grow + over.min(0.0), tr.y as f32 - grow + thin, tr.w as f32 + 2.0 * grow + over.abs(), tr.h as f32 + 2.0 * grow - 2.0 * thin);
         cv.fill_rrect_f(tf.0, tf.1, tf.2, tf.3, rad, &Paint::Solid(Color::BLACK.with_alpha(if self.pal.dark { 0.30 } else { 0.12 })), false);
-        cv.stroke_rrect(tr.inset(-grow.round() as i32), rad, 1.0, &Paint::VGradient(vec![(0.0, Color::BLACK.with_alpha(0.20)), (1.0, Color::WHITE.with_alpha(0.22))]), false);
+        let line = Rect::new(tf.0.round() as i32, tf.1.round() as i32, tf.2.round() as i32, tf.3.round() as i32);
+        cv.stroke_rrect(line, rad, 1.0, &Paint::VGradient(vec![(0.0, Color::BLACK.with_alpha(0.20)), (1.0, Color::WHITE.with_alpha(0.22))]), false);
         let mut ink = self.pal.fg.with_alpha(0.45);
         if let Some(v) = value {
             // Auf Bruchteile von Pixeln genau: beim Ziehen dicht am Zeiger, sonst gleitend
             let (to, ms) = if held { (self.control.drag_at.unwrap_or(v as f32), 70) } else { (v as f32, 240) };
             let v = self.ease((key, 0), to, ms);
             let w = tr.h as f32 + (tr.w - tr.h) as f32 * v / 100.0;
-            cv.fill_rrect_f(tf.0, tf.1, w + 2.0 * grow, tf.3, rad, &Paint::VGradient(vec![(0.0, Color::WHITE), (1.0, Color::rgb(226, 228, 234))]), false);
+            let more = if over > 0.0 { over * v / 100.0 } else { -over };
+            cv.fill_rrect_f(tf.0, tf.1, w + 2.0 * grow + more, tf.3, rad, &Paint::VGradient(vec![(0.0, Color::WHITE), (1.0, Color::rgb(226, 228, 234))]), false);
             ink = Color::rgb(70, 72, 80);
         }
         let isz = self.px(15.0);
@@ -531,24 +547,54 @@ impl Desktop {
 
     /// Wert weich nachführen; beim ersten Mal sofort am Ziel
     pub(super) fn ease(&mut self, key: (u8, u8), to: f32, ms: u64) -> f32 {
+        self.ease_with(key, to, ms, anim::FLUID)
+    }
+
+    fn ease_with(&mut self, key: (u8, u8), to: f32, ms: u64, spring: anim::Spring) -> f32 {
         let (now, ms) = (self.frame_now, self.anim_ms(ms));
         let a = self.control.eased.entry(key).or_insert(Anim::fixed(to));
         if (a.to - to).abs() > 1e-4 {
-            a.retarget(to, now, ms, anim::FLUID);
+            a.retarget(to, now, ms, spring);
         }
         a.value(now)
     }
 
     /// Wechsel zwischen Kontrollzentrum und Unterseite beginnen
     pub(super) fn page_turn(&mut self, from: QuickKind, now: u64) {
-        let v = match self.control.page {
-            // Mitten im Wechsel zurück: von derselben Stelle aus
-            Some((f, a)) if a.running(now) && Some(f) == self.quick_kind() => 1.0 - a.value(now).clamp(0.0, 1.0),
-            _ => 0.0,
+        let (at, v) = match self.control.page {
+            // Mitten im Wechsel zurück: von derselben Stelle aus, der Schwung läuft noch kurz weiter
+            Some((f, a)) if a.running(now) && Some(f) == self.quick_kind() => (1.0 - a.value(now), -a.velocity(now)),
+            _ => (0.0, 0.0),
         };
         self.control.eased.clear();
-        self.control.page = Some((from, Anim { from: v, to: 1.0, start_ms: now, dur_ms: self.anim_ms(380), curve: anim::SOFT }));
+        self.control.page = Some((from, Anim::new(at, 1.0, v, now, self.anim_ms(380), anim::SOFT)));
         self.overlay_damage();
+    }
+
+    /// Scheiben tauchen nacheinander auf; `again` = aus dem Verschwinden heraus zurück
+    pub(super) fn control_appear(&mut self, again: bool, now: u64) {
+        let tiles = std::mem::take(&mut self.control.tiles);
+        self.control.reset_motion();
+        if !self.quick_kind().is_some_and(|k| k.in_control()) {
+            return;
+        }
+        let (ms, gap) = (self.anim_ms(400), self.anim_ms(24));
+        self.control.tiles = if again && !tiles.is_empty() {
+            let mut t = tiles;
+            t.iter_mut().for_each(|a| a.go(1.0, now, ms, anim::SPRING));
+            t
+        } else {
+            (0..5).map(|i| Anim::new(0.0, 1.0, 0.0, now + i * gap, ms, anim::SPRING)).collect()
+        };
+    }
+
+    /// Alle Scheiben gemeinsam verschwinden lassen, jede von da, wo sie gerade ist
+    pub(super) fn control_vanish(&mut self, now: u64) {
+        let ms = self.anim_ms(220);
+        if self.control.tiles.is_empty() {
+            self.control.tiles = vec![Anim::fixed(1.0); 5];
+        }
+        self.control.tiles.iter_mut().for_each(|a| a.go(0.0, now, ms, anim::EXIT));
     }
 
     /// Bildschirmfläche, die das Menü gerade einnimmt (auch das, was gerade verschwindet)
@@ -611,25 +657,16 @@ impl Desktop {
         let t = a.value(now);
         if let Some((from, page)) = self.control.page.filter(|p| p.1.running(now)) {
             let v = page.value(now);
-            return self.draw_page_turn(cv, kind, from, v, if closing { t.clamp(0.0, 1.0) } else { 1.0 });
+            return self.draw_page_turn(cv, kind, from, v, if closing { (t * 1.6).clamp(0.0, 1.0) } else { 1.0 });
         }
         self.control.page = None;
-        let moving = closing || a.running(now);
+        let tiles = self.control.tiles.clone();
+        let moving = closing || tiles.iter().any(|a| a.running(now));
         let full = self.quick_rect();
         // Zustand der i-ten Scheibe: (Größe, Deckkraft)
         let state = |i: i32| -> (f32, f32) {
-            if closing {
-                (0.92 + 0.08 * t, t.clamp(0.0, 1.0))
-            } else if !moving {
-                (1.0, 1.0)
-            } else if a.from > 0.0 {
-                (0.92 + 0.08 * t, t.clamp(0.0, 1.0))
-            } else {
-                // Nacheinander, jede federt für sich
-                let u = (now.saturating_sub(a.start_ms)) as f32 / a.dur_ms.max(1) as f32;
-                let u = ((u - i as f32 * 0.05) / 0.8).clamp(0.0, 1.0);
-                (0.80 + 0.20 * a.curve.eval(u), (u * 2.6).min(1.0))
-            }
+            let v = tiles.get(i as usize).map_or(1.0, |a| a.value(now));
+            (0.84 + 0.16 * v, (v * 1.6).clamp(0.0, 1.0))
         };
         if kind != QuickKind::Control {
             // Höhe gleitet mit, wenn Netze oder Geräte dazukommen
