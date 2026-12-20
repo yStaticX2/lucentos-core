@@ -97,7 +97,7 @@ fn fetch(source: Option<&str>) -> (Vec<u8>, Vec<u8>) {
             let dir = format!("{WORK}/laden");
             let _ = std::fs::create_dir_all(&dir);
             let (f, s) = (format!("{dir}/u.efi"), format!("{dir}/u.sig"));
-            lucent_fetch::download(u, &f, &roots, |_, _| {}).unwrap_or_else(|e| die(&format!("Download: {e}")));
+            lucent_fetch::download(u, &f, &roots, crate::progress()).unwrap_or_else(|e| die(&format!("Download: {e}")));
             lucent_fetch::download(&format!("{u}.sig"), &s, &roots, |_, _| {}).unwrap_or_else(|e| die(&format!("Signatur: {e}")));
             let r = (std::fs::read(&f).unwrap_or_default(), std::fs::read(&s).unwrap_or_default());
             let _ = std::fs::remove_dir_all(&dir);

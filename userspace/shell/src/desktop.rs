@@ -230,6 +230,21 @@ struct Switcher {
     /// Drehung des Rings zur Auswahl hin (Bruchteil eines Schritts)
     turn: Anim,
     closing: bool,
+    /// Vorbereitete Bilder (beim ersten Zeichnen), damit jedes weitere Bild nur noch kopiert
+    stage: Option<Stage>,
+}
+
+/// Alles am Wechsler, was sich nicht ändert, solange er offen ist
+struct Stage {
+    /// Desktop dahinter, hell und abgedunkelt
+    scene: Image,
+    dark: Image,
+    /// Glasscheibe mit Schatten und Kreisbahn, ringsum durchsichtig; Rand um die Scheibe
+    disc: Image,
+    margin: i32,
+    /// Je Fenster: Knopf mit Symbol in Ruhe und gewählt, dazu die große Vorschau
+    chips: Vec<(Image, Image)>,
+    thumbs: Vec<Option<Image>>,
 }
 
 enum Overlay {
@@ -1327,7 +1342,7 @@ impl Desktop {
             }
             let sel = if ids.len() > 1 { if back { ids.len() - 1 } else { 1 } } else { 0 };
             let open = Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(340), anim::SPRING);
-            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim::fixed(0.0), closing: false });
+            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim::fixed(0.0), closing: false, stage: None });
             self.damage_all();
             return;
         }
@@ -1389,6 +1404,14 @@ impl Desktop {
         self.focus(id);
     }
 
+    /// Für Messungen: Wechsler öffnen („auf“), weiterdrehen („weiter“) oder Auswahl übernehmen
+    pub fn bench_switcher(&mut self, what: &str, now: u64) {
+        match what {
+            "zu" => self.switcher_commit(now),
+            _ => self.switcher_step(false, now),
+        }
+    }
+
     /// Mitte, Ringradius und Kreisgröße
     fn switcher_geo(&self, n: usize) -> (f32, f32, f32, f32) {
         let s = self.s;
@@ -1438,6 +1461,12 @@ impl Desktop {
     /// Bild kreisrund ausschneiden (Kantenglättung über den Abstand zum Rand)
     fn circle_image(src: &Image, d: i32) -> Image {
         let mut img = lucent_ui::wallpaper::cover(src, d, d);
+        Self::round_edge(&mut img);
+        img
+    }
+
+    fn round_edge(img: &mut Image) {
+        let d = img.w;
         let r = d as f32 / 2.0;
         for y in 0..d {
             for x in 0..d {
@@ -1449,74 +1478,166 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    /// Einmal alles Aufwendige zeichnen: `cv` zeigt gerade den Desktop ohne den Wechsler
+    fn switcher_stage(&self, cv: &Canvas, ids: &[u32]) -> Stage {
+        let s = self.s;
+        let (cx, cy, ring, disc_d) = self.switcher_geo(ids.len());
+        let scene = cv.snapshot(Rect::new(0, 0, self.w, self.h));
+        let mut dark = scene.clone();
+        dark.canvas().fill_rect(Rect::new(0, 0, self.w, self.h), Color::BLACK.with_alpha(0.32));
+        // Scheibe auf dem abgedunkelten Desktop zeichnen, dann kreisrund ausschneiden
+        let rad = (ring + disc_d * 0.75) as i32;
+        let margin = self.px(56.0);
+        let size = 2 * (rad + margin);
+        let (ox, oy) = (cx as i32 - rad - margin, cy as i32 - rad - margin);
+        let mut full = dark.clone();
+        {
+            let mut c = full.canvas();
+            let r = Rect::new(cx as i32 - rad, cy as i32 - rad, 2 * rad, 2 * rad);
+            c.shadow(r, rad as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
+            glass::circle(&mut c, cx as i32 as f32, cy as i32 as f32, rad as f32, &self.pal, false);
+            let rr = ring as i32;
+            c.stroke_rrect(Rect::new(cx as i32 - rr, cy as i32 - rr, 2 * rr, 2 * rr), rr as f32, 1.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.10)), false);
+        }
+        let mut disc = Image::new(size, size);
+        disc.canvas().shadow(Rect::new(margin, margin, 2 * rad, 2 * rad), rad as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
+        let cut = Self::round_cut(&full, ox + margin, oy + margin, 2 * rad);
+        disc.canvas().draw_image(&cut, margin, margin, 1.0);
+        // Knöpfe auf dem Ring: Glas, Schatten, Symbol. Der gewählte ist größer und farbig.
+        let chips = ids.iter().map(|&id| (self.switcher_chip(id, disc_d, false, &full), self.switcher_chip(id, disc_d * 1.24, true, &full))).collect();
+        Stage { scene, dark, disc, margin, chips, thumbs: ids.iter().map(|_| None).collect() }
+    }
+
+    /// Kreis mit dem Durchmesser `d` aus einem deckenden Bild
+    fn round_cut(src: &Image, x: i32, y: i32, d: i32) -> Image {
+        let mut img = Image::new(d, d);
+        img.canvas().copy_image(src, -x, -y);
+        Self::round_edge(&mut img);
         img
     }
 
+    fn switcher_chip(&self, id: u32, d: f32, chosen: bool, full: &Image) -> Image {
+        let s = self.s;
+        let d = d as i32;
+        let m = self.px(16.0);
+        let mut img = Image::new(d + 2 * m, d + 2 * m);
+        let r = Rect::new(m, m, d, d);
+        let rad = d as f32 / 2.0;
+        // Glas, wie es oben auf dem Ring aussieht
+        let (cx, cy, ring, _) = self.switcher_geo(1);
+        let (gx, gy) = (cx as i32 - d / 2, (cy - ring) as i32 - d / 2);
+        let pad = self.px(50.0);
+        let mut part = full.crop(Rect::new(gx - pad, gy - pad, d + 2 * pad, d + 2 * pad).intersect(&Rect::new(0, 0, full.w, full.h)));
+        let (px, py) = (gx - (gx - pad).max(0), gy - (gy - pad).max(0));
+        glass::circle(&mut part.canvas(), px as f32 + rad, py as f32 + rad, rad, &self.pal, true);
+        let glas = Self::round_cut(&part, px, py, d);
+        let mut c = img.canvas();
+        c.shadow(r, rad, 10.0 * s, 3.0 * s, Color::BLACK.with_alpha(0.35));
+        c.draw_image(&glas, m, m, 1.0);
+        if chosen {
+            c.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.85)), false);
+            c.stroke_rrect(r.inset(-self.px(3.0)), rad + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent), false);
+        }
+        let app = self.windows.iter().find(|w| w.id == id).and_then(|w| self.apps.iter().position(|a| a.matches(&w.app_id)));
+        let isz = (d as f32 * 0.56) as i32;
+        self.draw_window_icon(&mut c, id, app, m + (d - isz) / 2, m + (d - isz) / 2, isz);
+        img
+    }
+
+    /// Steht der Wechsler offen und ist sein Hintergrund fertig? Dann braucht darunter nichts gezeichnet zu werden.
+    fn switcher_covers(&self) -> bool {
+        self.switcher.as_ref().is_some_and(|s| !s.closing && s.stage.as_ref().is_some_and(|b| (b.scene.w, b.scene.h) == (self.w, self.h)))
+    }
+
     fn draw_switcher(&mut self, cv: &mut Canvas, now: u64) {
-        let Some(sw) = &self.switcher else { return };
-        let (ids, sel, t, turn) = (sw.ids.clone(), sw.sel, sw.anim.value(now), sw.turn.value(now));
+        let Some(mut sw) = self.switcher.take() else { return };
+        if sw.stage.as_ref().is_none_or(|b| (b.scene.w, b.scene.h) != (self.w, self.h)) {
+            sw.stage = Some(self.switcher_stage(cv, &sw.ids));
+        }
+        if let Some(stage) = &mut sw.stage {
+            self.paint_switcher(cv, now, (&sw.ids, sw.sel, sw.anim.value(now), sw.turn.value(now), sw.closing), stage);
+        }
+        self.switcher = Some(sw);
+    }
+
+    fn paint_switcher(&self, cv: &mut Canvas, now: u64, (ids, sel, t, turn, closing): (&[u32], usize, f32, f32, bool), stage: &mut Stage) {
+        let _ = now;
         let n = ids.len();
         let s = self.s;
         let (cx, cy, ring, disc) = self.switcher_geo(n);
         let op = t.clamp(0.0, 1.0);
-        // Bildschirm leicht abdunkeln, damit der Ring hervortritt
-        cv.fill_rect(cv.clip(), Color::BLACK.with_alpha(0.32 * op));
-        // Glasscheibe hinter dem Ring
+        let clip = cv.clip();
+        // Bildschirm leicht abdunkeln, damit der Ring hervortritt. Beim Schließen lebt der Desktop schon wieder.
+        if closing {
+            cv.fill_rect(clip, Color::BLACK.with_alpha(0.32 * op));
+        } else if op >= 1.0 {
+            cv.copy_image(&stage.dark, 0, 0);
+        } else {
+            for y in clip.y..clip.bottom() {
+                let (a, b) = ((y * self.w + clip.x) as usize, (y * cv.stride + clip.x) as usize);
+                let n = clip.w as usize;
+                lucent_ui::rows::mix(&mut cv.px[b..b + n], &stage.scene.px[a..a + n], &stage.dark.px[a..a + n], (op * 256.0) as u32);
+            }
+        }
+        // Glasscheibe hinter dem Ring, wächst beim Öffnen
         let spread = 0.7 + 0.3 * t;
-        let back_r = ((ring + disc * 0.75) * spread) as i32;
-        if back_r > 4 {
-            let br = Rect::new(cx as i32 - back_r, cy as i32 - back_r, 2 * back_r, 2 * back_r);
-            let before = if op < 1.0 { Some(cv.snapshot(br)) } else { None };
-            cv.shadow(br, back_r as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
-            glass::circle(cv, cx, cy, back_r as f32, &self.pal, false);
-            // Kreisbahn, auf der die Fenster liegen
-            let rr = (ring * spread) as i32;
-            let track = Rect::new(cx as i32 - rr, cy as i32 - rr, 2 * rr, 2 * rr);
-            cv.stroke_rrect(track, rr as f32, 1.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.10)), false);
-            if let Some(b) = before {
-                fade_over(cv, &b, br, op);
+        let put = |cv: &mut Canvas, img: &Image, x: f32, y: f32, k: f32, o: f32| {
+            if (k - 1.0).abs() < 0.004 {
+                return cv.draw_image(img, (x - img.w as f32 / 2.0).round() as i32, (y - img.h as f32 / 2.0).round() as i32, o);
+            }
+            let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
+            cv.draw_image_scaled(img, Rect::new((x - w as f32 / 2.0).round() as i32, (y - h as f32 / 2.0).round() as i32, w, h), o);
+        };
+        debug_assert!(stage.margin > 0);
+        put(cv, &stage.disc, cx, cy, spread, op);
+        // Große Vorschau in der Mitte: beim Weiterschalten blendet sie weich über
+        let center_d = (ring * 1.18) as i32;
+        let near = (1.0 - turn.abs()).clamp(0.0, 1.0);
+        let prev = (sel as i32 + if turn < 0.0 { -1 } else { 1 }).rem_euclid(n as i32) as usize;
+        for (i, o) in [(prev, if n > 1 && near < 1.0 { 1.0 } else { 0.0 }), (sel, near)] {
+            if o <= 0.0 {
+                continue;
+            }
+            if stage.thumbs[i].is_none() {
+                stage.thumbs[i] = self.windows.iter().find(|w| w.id == ids[i]).and_then(|w| w.content.as_ref()).map(|c| Self::circle_image(c, center_d));
+            }
+            match &stage.thumbs[i] {
+                Some(img) => put(cv, img, cx, cy, spread, op * o),
+                None => cv.fill_circle(cx, cy, center_d as f32 * spread / 2.0, self.pal.fg.with_alpha(0.08 * op * o)),
             }
         }
-        // Große Vorschau des gewählten Fensters in der Mitte
-        let sel_id = ids[sel];
-        let center_d = (ring * 1.18 * spread) as i32;
-        if center_d > 8 {
-            let thumb = self.windows.iter().find(|w| w.id == sel_id).and_then(|w| w.content.as_ref()).map(|c| Self::circle_image(c, center_d));
-            let (x0, y0) = (cx as i32 - center_d / 2, cy as i32 - center_d / 2);
-            match thumb {
-                Some(img) => cv.draw_image(&img, x0, y0, op),
-                None => cv.fill_circle(cx, cy, center_d as f32 / 2.0, self.pal.fg.with_alpha(0.08 * op)),
-            }
-            let rr = Rect::new(x0, y0, center_d, center_d);
-            cv.stroke_rrect(rr.inset(-self.px(3.0)), center_d as f32 / 2.0 + 3.0 * s, 2.5 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
-        }
-        // Fenster als Kreise auf dem Ring
-        for i in 0..n {
+        let cd = (center_d as f32 * spread) as i32;
+        let rr = Rect::new(cx as i32 - cd / 2, cy as i32 - cd / 2, cd, cd);
+        cv.stroke_rrect(rr.inset(-self.px(3.0)), cd as f32 / 2.0 + 3.0 * s, 2.5 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+        // Fenster als Kreise auf dem Ring; wer oben ankommt, wächst und färbt sich
+        for (i, (calm, chosen)) in stage.chips.iter().enumerate() {
             let (px, py) = self.switcher_pos(i, sel, n, turn, spread);
-            let chosen = i == sel;
-            let d = if chosen { disc * 1.24 } else { disc };
-            let w = self.windows.iter().find(|w| w.id == ids[i]);
-            let app = w.and_then(|w| self.apps.iter().position(|a| a.matches(&w.app_id)));
-            let r = Rect::new((px - d / 2.0) as i32, (py - d / 2.0) as i32, d as i32, d as i32);
-            cv.shadow(r, d / 2.0, 10.0 * s, 3.0 * s, Color::BLACK.with_alpha(0.35 * op));
-            glass::circle(cv, px, py, d / 2.0, &self.pal, true);
-            if chosen {
-                cv.fill_rrect(r, d / 2.0, &Paint::Solid(self.pal.accent.with_alpha(0.85 * op)), false);
-                cv.stroke_rrect(r.inset(-self.px(3.0)), d / 2.0 + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+            let k = (i as f32 - sel as f32 - turn).rem_euclid(n as f32);
+            let top = if n == 1 { 1.0 } else { (1.0 - k.min(n as f32 - k)).clamp(0.0, 1.0) };
+            let size = disc * (1.0 + 0.24 * top);
+            if top < 1.0 {
+                put(cv, calm, px, py, size / disc, op);
             }
-            let isz = (d * 0.56) as i32;
-            self.draw_window_icon(cv, ids[i], app, px as i32 - isz / 2, py as i32 - isz / 2, isz);
+            if top > 0.0 {
+                put(cv, chosen, px, py, size / (disc * 1.24), op * top);
+            }
         }
         // Titel unter dem Ring
-        let title = self.windows.iter().find(|w| w.id == sel_id).map(|w| w.title.clone()).unwrap_or_default();
+        let title = self.windows.iter().find(|w| w.id == ids[sel]).map(|w| w.title.clone()).unwrap_or_default();
         if let Some(f) = self.fonts.bold() {
             let fs = 15.0 * s;
             let t = f.ellipsize(&title, fs, ring * 1.6);
             let tw = f.measure(&t, fs);
             let ty = cy + (ring + disc * 0.75) * spread + 44.0 * s;
             let pill = Rect::new((cx - tw / 2.0) as i32 - self.px(14.0), (ty - fs) as i32 - self.px(6.0), tw as i32 + self.px(28.0), (fs * 1.4) as i32 + self.px(10.0));
+            let before = (op < 1.0).then(|| cv.snapshot(pill));
             glass::panel(cv, pill, pill.h as f32 / 2.0, &self.pal, true);
-            f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text.mul_alpha(op));
+            f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text);
+            if let Some(b) = before {
+                fade_over(cv, &b, pill, op);
+            }
         }
     }
 
@@ -2296,7 +2417,7 @@ impl Desktop {
         }
     }
 
-    fn focus(&mut self, id: u32) {
+    pub fn focus(&mut self, id: u32) {
         if let Some(i) = self.windows.iter().position(|w| w.id == id) {
             if i + 1 != self.windows.len() {
                 let w = self.windows.remove(i);
@@ -2701,7 +2822,9 @@ impl Desktop {
         let covered = hidden || self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
         let full = self.covering(now).map(|w| w.id);
-        if !covered {
+        if !covered && self.switcher_covers() {
+            self.draw_switcher(cv, now);
+        } else if !covered {
             if full.is_none() {
                 cv.copy_image(&self.wallpaper, 0, 0);
             }

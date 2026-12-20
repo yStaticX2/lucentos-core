@@ -138,6 +138,16 @@ wait $NP || { fehler "offenes Terminal findet nach dem Verbinden keine Adressen"
 [ "$(lucent-box run readlink /etc/resolv.conf)" = /run/lucent/resolv.conf ] || fehler "resolv.conf ist kein Verweis"
 lucent-box pacman -Sy > "$OUT/netz-pacman.log" 2>&1 || { fehler "pacman über den Verweis"; cat "$OUT/netz-pacman.log"; }
 
+# ---- Symbole von Flatpaks: liegen als SVG im Benutzerordner, den sonst niemand lesen darf
+EX="$HOME/.local/share/flatpak/exports/share"
+mkdir -p "$EX/applications" "$EX/icons/hicolor/scalable/apps"; chmod 700 "$HOME/.local/share/flatpak"
+printf '[Desktop Entry]\nType=Application\nName=Probe\nExec=probe\nIcon=org.vitreos.Probe\n' > "$EX/applications/org.vitreos.Probe.desktop"
+echo '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#f00"/></svg>' > "$EX/icons/hicolor/scalable/apps/org.vitreos.Probe.svg"
+lucent-box apps > "$OUT/flatpak-symbole.log" 2>&1
+I="$(sed -n 's/^icon = //p' /data/box/apps/box-org.vitreos.Probe.app)"
+file "$I" | grep -q 'PNG image data, 128 x 128' || { fehler "Flatpak ohne Symbol: $I"; cat "$OUT/flatpak-symbole.log"; }
+rm "$EX/applications/org.vitreos.Probe.desktop" "$EX/icons/hicolor/scalable/apps/org.vitreos.Probe.svg"; lucent-box apps > /dev/null 2>&1
+
 # ---- Liegengebliebene Sperre von pacman: verschwindet von selbst, eine benutzte bleibt
 LCK=/data/arch/var/lib/pacman/db.lck
 sudo touch -d '1 hour ago' $LCK

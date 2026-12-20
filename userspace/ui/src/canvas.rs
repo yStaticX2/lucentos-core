@@ -458,6 +458,10 @@ impl<'a> Canvas<'a> {
             return;
         }
         let f = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
+        if f == 0 {
+            return;
+        }
+        let mut line = Vec::new();
         for py in dst.y..dst.bottom() {
             let sy = py - y;
             if f == 256 {
@@ -467,14 +471,11 @@ impl<'a> Canvas<'a> {
                 rows::blend(&mut self.px[row..row + n], &img.px[a..a + n]);
                 continue;
             }
-            for px in dst.x..dst.right() {
-                let sx = px - x;
-                let mut s = img.px[(sy * img.w + sx) as usize];
-                if f < 256 {
-                    s = scale_px(s, f);
-                }
-                self.put_blend(px, py, s);
-            }
+            let a = (sy * img.w + dst.x - x) as usize;
+            line.clear();
+            line.extend(img.px[a..a + dst.w as usize].iter().map(|&p| scale_px(p, f)));
+            let row = (py * self.stride + dst.x) as usize;
+            rows::blend(&mut self.px[row..row + dst.w as usize], &line);
         }
     }
 

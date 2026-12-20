@@ -1146,6 +1146,12 @@ fn bench(args: &[String]) {
     d.bench_input(now);
     d.preview_overview(now);
     run(&mut d, &mut now, "Mission Control schließen");
+    for (name, what) in [("Alt+Tab öffnen", "auf"), ("Alt+Tab weiter", "weiter"), ("Alt+Tab zurück", "weiter"), ("Alt+Tab schließen", "zu")] {
+        d.bench_input(now);
+        d.bench_switcher(what, now);
+        run(&mut d, &mut now, name);
+    }
+    d.focus(id);
     // Spiel im Vollbild: ganzer Desktop gezeichnet gegen den direkten Weg
     d.set_full(id, true);
     d.finish_animations();
