@@ -17,6 +17,7 @@ use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_ui::settings::Settings;
 use lucent_ui::theme::Palette;
 use lucent_ui::time::{DateTime, Zone};
+use dock::MenuEntry;
 
 #[path = "quick.rs"]
 mod quick;
@@ -29,6 +30,13 @@ mod clip;
 mod shot;
 #[path = "splash.rs"]
 mod splash;
+#[path = "dock.rs"]
+mod dock;
+pub use dock::TrayApp;
+#[path = "overview.rs"]
+mod overview;
+#[path = "center.rs"]
+mod center;
 pub use quick::{News, QuickKind};
 
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
@@ -69,6 +77,8 @@ pub enum Action {
     DismissPopups,
     /// `lucent-box bt …`
     Bt(String),
+    /// App aus dem Infobereich bitten, sich zu zeigen
+    Tray(String),
     /// Ausgabegerät für den Ton wählen
     Output(u32),
     /// Befehl an das Programm, das gerade spielt
@@ -77,6 +87,8 @@ pub enum Action {
     Brightness(u8, bool),
     /// Inhalt für die Zwischenablage, ist ein Bild, sofort gelten (sonst nur, wenn die App endet)
     Clip(std::sync::Arc<Vec<u8>>, bool, bool),
+    /// Alle Fenster zeigen
+    Overview,
     /// Bildschirmfoto: auswählen lassen / fertiges Bild speichern
     Shot,
     ShotSave,
@@ -179,6 +191,13 @@ enum BarKind {
     Clock,
     Search,
     Power,
+    /// Menü in der Menüleiste (1 = Name der App)
+    Menu(u8),
+    /// App mit Symbol im Infobereich
+    TrayApp(usize),
+    Battery,
+    Downloads,
+    Trash,
 }
 
 struct BarItem {
@@ -202,12 +221,6 @@ enum HitIcon {
     Calc,
 }
 
-struct MenuEntry {
-    label: &'static str,
-    icon: Option<Icon>,
-    action: Option<Action>, // None = Trennlinie
-}
-
 /// Fensterwechsler (Alt+Tab / ⌘Tab): Fenster als Kreise auf einem Ring
 struct Switcher {
     /// zuletzt benutztes zuerst
@@ -222,7 +235,8 @@ struct Switcher {
 enum Overlay {
     None,
     Search { query: String, sel: usize, hits: Vec<Hit>, all: bool },
-    Menu { hover: Option<usize> },
+    /// 0 = Logo, sonst das Menü der Menüleiste
+    Menu { which: u8, hover: Option<usize> },
     Quick { kind: QuickKind, hover: Option<usize> },
 }
 
@@ -300,6 +314,18 @@ pub struct Desktop {
     news: Option<quick::News>,
     news_scroll: anim::Scroller,
     splash: Option<splash::Splash>,
+    /// Apps mit Symbol im Infobereich
+    tray: Vec<TrayApp>,
+    battery: Option<(u8, bool)>,
+    trash_full: bool,
+    overview: Option<overview::Overview>,
+    overview_moving: bool,
+    peek: Option<overview::Peek>,
+    peek_wish: Option<overview::PeekWish>,
+    peek_last: Rect,
+    thumbs: std::collections::HashMap<u32, overview::Thumb>,
+    strip_wall: Option<Image>,
+    center_scroll: anim::Scroller,
     /// Spiel, das gerade von selbst ins Vollbild ging: (Fenster, Frist zum Mitmachen)
     auto_full: Option<(u32, u64)>,
     net: NetInfo,
@@ -420,6 +446,17 @@ impl Desktop {
             news: None,
             news_scroll: Default::default(),
             splash: None,
+            tray: Vec::new(),
+            battery: None,
+            trash_full: false,
+            overview: None,
+            overview_moving: false,
+            peek: None,
+            peek_wish: None,
+            peek_last: Rect::default(),
+            thumbs: Default::default(),
+            strip_wall: None,
+            center_scroll: Default::default(),
             auto_full: None,
             net: NetInfo::default(),
             next_id: 1,
@@ -479,6 +516,10 @@ impl Desktop {
             if bar.overlaps(&self.damage) {
                 self.add_damage(bar);
             }
+            let dock = self.dock_rect().inset(-2);
+            if !self.classic() && dock.overlaps(&self.damage) {
+                self.add_damage(dock);
+            }
         }
         std::mem::take(&mut self.damage)
     }
@@ -496,6 +537,7 @@ impl Desktop {
         if spec != self.wall_spec {
             self.wallpaper = lucent_ui::wallpaper::render(&spec, self.w, self.h);
             self.wall_blur = None;
+            self.strip_wall = None;
             self.wall_spec = spec;
         }
         self.s = scale_for(&self.settings, self.h);
@@ -547,21 +589,19 @@ impl Desktop {
             let build = get("build");
             if get("stand") == "neu" && build != self.update_seen {
                 self.update_seen = build;
-                if !self.settings.bool("notifications.dnd") {
-                    self.notes.push("update", "Update verfügbar", "Einstellungen → Über VitreOS → Aktualisieren");
-                }
+                self.notify("update", "Update verfügbar", "Einstellungen → Über VitreOS → Aktualisieren", self.clock);
             }
         }
         // Verbindung hergestellt oder verloren: kurz Bescheid geben (nicht beim Start).
-        if !self.clock_text.is_empty() && net.up != self.net.up && !self.settings.bool("notifications.dnd") {
+        if !self.clock_text.is_empty() && net.up != self.net.up {
             if net.up {
                 let t = std::fs::read_to_string("/run/lucent/net").unwrap_or_default();
                 let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
                 let ip = get("ip").split('/').next().unwrap_or("").to_string();
                 let how = if get("kind") == "wifi" { format!("WLAN „{}“", get("ssid")) } else { "Kabel".to_string() };
-                self.notes.push("network", "Netzwerk verbunden", &format!("{how} · {ip}"));
+                self.notify("network", "Netzwerk verbunden", &format!("{how} · {ip}"), self.clock);
             } else {
-                self.notes.push("network", "Netzwerk getrennt", "Keine Verbindung zum Internet");
+                self.notify("network", "Netzwerk getrennt", "Keine Verbindung zum Internet", self.clock);
             }
         }
         if text != self.clock_text || net != self.net {
@@ -573,6 +613,7 @@ impl Desktop {
             let b = self.bar_rect();
             self.add_damage(b.inset(-self.px(30.0)));
         }
+        self.refresh_dock();
         if self.mode_confirm_tick() {
             return 1;
         }
@@ -588,7 +629,7 @@ impl Desktop {
 
     /// Stil „Durchgehend“: über die ganze Breite am Rand, transparent (wie macOS)
     fn bar_full(&self) -> bool {
-        self.settings.get("bar.style") == "full"
+        !self.classic() || self.settings.get("bar.style") == "full"
     }
 
     /// Abstand der Leiste zum Rand (durchgehend: keiner)
@@ -602,26 +643,26 @@ impl Desktop {
 
     fn bar_rect(&self) -> Rect {
         if self.bar_full() {
-            let h = self.px(self.settings.num("bar.height", 38.0));
+            let h = self.bar_h();
             return Rect::new(0, self.bar_y(), self.w, h);
         }
         let pad = self.bpx(6.0, self.bar_scale());
         let items = self.bar_items();
         let l = items.first().map(|i| i.rect.x).unwrap_or(0) - pad;
         let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + pad;
-        let h = self.px(self.settings.num("bar.height", 38.0));
+        let h = self.bar_h();
         Rect::new(l, self.bar_y(), r - l, h)
     }
 
     fn autohide(&self) -> bool {
-        self.settings.bool("bar.autohide")
+        self.classic() && self.settings.bool("bar.autohide")
     }
 
     /// Oberkante der Leiste – beim automatischen Ausblenden aus dem Bild geschoben
     fn bar_y(&self) -> i32 {
-        let h = self.px(self.settings.num("bar.height", 38.0));
+        let h = self.bar_h();
         let m = self.bar_margin();
-        let bottom = self.settings.get("bar.position") == "bottom";
+        let bottom = self.bar_bottom();
         let y = if bottom { self.h - m - h } else { m };
         if !self.autohide() {
             return y;
@@ -637,15 +678,21 @@ impl Desktop {
 
     /// Leiste zeigen oder verstecken (nur bei „automatisch ausblenden“)
     fn update_bar_reveal(&mut self, now: u64) {
-        let want = if !self.autohide() {
+        let want = if self.dock_hides() {
+            let (_, y) = self.pointer;
+            let edge = y >= (self.h - 1 - self.px(2.0)) as f32;
+            let near = self.bar_vis.to > 0.5 && y >= (self.h - self.px(96.0) - self.px(self.settings.num("bar.height", 38.0))) as f32;
+            let empty = !self.windows.iter().any(|w| w.ws == self.ws && w.popup.is_none() && !w.closing && !w.minimized);
+            edge || near || empty || self.peek.is_some() || self.overview.is_some() || self.lock.is_some()
+        } else if !self.autohide() {
             true
         } else {
             let (_, y) = self.pointer;
-            let bottom = self.settings.get("bar.position") == "bottom";
+            let bottom = self.bar_bottom();
             let edge = if bottom { y >= (self.h - 1 - self.px(2.0)) as f32 } else { y <= self.px(2.0) as f32 };
             let shown = self.bar_vis.to > 0.5;
             let full = {
-                let h = self.px(self.settings.num("bar.height", 38.0));
+                let h = self.bar_h();
                 let m = self.bar_margin();
                 if bottom {
                     y >= (self.h - h - 2 * m - self.px(12.0)) as f32
@@ -661,15 +708,23 @@ impl Desktop {
             let d = if want { self.anim_ms(260) } else { self.anim_ms(320) };
             self.bar_vis.retarget(to, now, d, if want { anim::SOFT } else { anim::FLUID });
             self.bar_strip_damage();
+            self.dock_strip_damage();
+        }
+    }
+
+    fn dock_strip_damage(&mut self) {
+        if self.dock_hides() {
+            let h = self.px(self.settings.num("bar.height", 38.0) * 1.7 + 70.0);
+            self.add_damage(Rect::new(0, self.h - h, self.w, h));
         }
     }
 
     /// Streifen, in dem sich die Leiste bewegt
     fn bar_strip_damage(&mut self) {
-        let h = self.px(self.settings.num("bar.height", 38.0));
+        let h = self.bar_h();
         let m = self.bar_margin();
         let span = h + 2 * m + self.px(40.0);
-        let r = if self.settings.get("bar.position") == "bottom" { Rect::new(0, self.h - span, self.w, span) } else { Rect::new(0, 0, self.w, span) };
+        let r = if self.bar_bottom() { Rect::new(0, self.h - span, self.w, span) } else { Rect::new(0, 0, self.w, span) };
         self.add_damage(r);
     }
 
@@ -757,7 +812,12 @@ impl Desktop {
         if self.fullscreen().is_some() {
             return Vec::new(); // im Vollbild ist keine Leiste da
         }
-        let bh = self.px(self.settings.num("bar.height", 38.0));
+        if !self.classic() {
+            let mut v = self.menu_items();
+            v.extend(self.dock_items());
+            return v;
+        }
+        let bh = self.bar_h();
         let k = self.bar_scale();
         let ih = self.bpx(30.0, k);
         let top = self.bar_y();
@@ -818,6 +878,10 @@ impl Desktop {
     }
 
     fn draw_bar(&mut self, cv: &mut Canvas) {
+        if !self.classic() {
+            self.draw_menubar(cv);
+            return self.draw_dock(cv);
+        }
         let bar = self.bar_rect();
         if !bar.overlaps(&cv.clip()) {
             return;
@@ -827,7 +891,7 @@ impl Desktop {
         if self.bar_full() {
             // Durchgehend: durchscheinender Streifen mit feiner Linie zum Bild
             glass::panel(cv, bar, 0.0, &self.pal, false);
-            let line = if self.settings.get("bar.position") == "bottom" { Rect::new(0, bar.y, bar.w, 1) } else { Rect::new(0, bar.bottom() - 1, bar.w, 1) };
+            let line = if self.bar_bottom() { Rect::new(0, bar.y, bar.w, 1) } else { Rect::new(0, bar.bottom() - 1, bar.w, 1) };
             cv.fill_rect(line, self.pal.fg.with_alpha(0.08));
         } else {
             glass::panel(cv, bar, bar.h as f32 / 2.0, &self.pal, false);
@@ -905,7 +969,11 @@ impl Desktop {
                         let base = cy as f32 + (f.ascent(size) + f.descent(size)) / 2.0;
                         f.draw(cv, (r.x + self.bpx(10.0, k)) as f32, base, &self.clock_text.clone(), size, self.pal.text);
                     }
+                    if self.notes.unread > 0 {
+                        cv.fill_circle((r.x + self.bpx(4.0, k)) as f32, cy as f32, 2.5 * s, self.pal.accent);
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -933,26 +1001,20 @@ impl Desktop {
         Rect::new(x, y, w, h)
     }
 
-    fn menu_entries(&self) -> Vec<MenuEntry> {
-        let e = |label, icon, action| MenuEntry { label, icon, action };
-        vec![
-            e("Einstellungen …", None, Some(Action::Launch("/bin/lucent-settings".into()))),
-            e("Terminal", None, Some(Action::Launch("/bin/lucent-term".into()))),
-            e("", None, None),
-            e("Sperren", Some(Icon::Lock), Some(Action::Lock)),
-            e("Ruhemodus", Some(Icon::Moon), Some(Action::Sleep)),
-            e("Neu starten …", Some(Icon::Restart), Some(Action::Reboot)),
-            e("Ausschalten …", Some(Icon::Power), Some(Action::PowerOff)),
-        ]
-    }
-
     fn menu_rect(&self) -> Rect {
         let bar = self.bar_rect();
-        let entries = self.menu_entries();
-        let h: i32 = entries.iter().map(|e| if e.action.is_some() { self.px(34.0) } else { self.px(9.0) }).sum::<i32>() + self.px(6.0) * 2;
-        let w = self.px(250.0);
-        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
-        Rect::new(bar.x, y, w, h)
+        let entries = self.open_menu_entries();
+        let h: i32 = entries.iter().map(|e| if e.act.is_some() { self.px(34.0) } else { self.px(9.0) }).sum::<i32>() + self.px(6.0) * 2;
+        let w = self.px(if self.classic() { 250.0 } else { 290.0 });
+        let y = if self.bar_bottom() { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
+        let x = match self.overlay {
+            Overlay::Menu { which, .. } if !self.classic() => {
+                let kind = if which == 0 { BarKind::Logo } else { BarKind::Menu(which) };
+                self.menu_items().iter().find(|i| i.kind == kind).map(|i| i.rect.x).unwrap_or(self.px(8.0)).min(self.w - w - self.px(8.0))
+            }
+            _ => bar.x,
+        };
+        Rect::new(x, y - if self.classic() { 0 } else { self.px(4.0) }, w, h)
     }
 
     fn overlay_rect(&self) -> Rect {
@@ -977,12 +1039,24 @@ impl Desktop {
         self.start_overlay(now);
     }
 
+    fn open_menu_entries(&self) -> Vec<MenuEntry> {
+        self.menu_entries(if let Overlay::Menu { which, .. } = self.overlay { which } else { 0 })
+    }
+
     fn open_menu(&mut self, now: u64) {
-        self.overlay = Overlay::Menu { hover: None };
+        self.open_menu_of(0, now);
+    }
+
+    fn open_menu_of(&mut self, which: u8, now: u64) {
+        if !matches!(self.overlay, Overlay::None) {
+            self.overlay_damage();
+        }
+        self.overlay = Overlay::Menu { which, hover: None };
         self.start_overlay(now);
     }
 
     fn start_overlay(&mut self, now: u64) {
+        self.close_peek(now);
         // Neu installierte Apps (lucent-box) sofort zeigen
         self.apps = apps::load();
         // Beim Schließen erneut geöffnet: vom jetzigen Zustand aus weiter
@@ -1034,7 +1108,8 @@ impl Desktop {
             hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.name.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
-        let sys: [(&str, &str, Icon, Action); 5] = [
+        let sys: [(&str, &str, Icon, Action); 6] = [
+            ("Alle Fenster zeigen", "alle fenster mission control übersicht", Icon::Apps, Action::Overview),
             ("Bildschirmfoto", "bildschirmfoto screenshot foto aufnahme", Icon::Image, Action::Shot),
             ("Sperren", "sperren lock bildschirm", Icon::Lock, Action::Lock),
             ("Ruhemodus", "ruhemodus schlafen energie sparen standby suspend sleep", Icon::Moon, Action::Sleep),
@@ -1118,13 +1193,13 @@ impl Desktop {
 
     fn draw_menu_content(&mut self, cv: &mut Canvas, r: Rect, opacity: f32) {
         let hover = match self.overlay {
-            Overlay::Menu { hover } => hover,
+            Overlay::Menu { hover, .. } => hover,
             _ => None,
         };
         let s = self.s;
         let mut y = r.y + self.px(6.0);
-        for (i, e) in self.menu_entries().iter().enumerate() {
-            if e.action.is_none() {
+        for (i, e) in self.open_menu_entries().iter().enumerate() {
+            if e.act.is_none() {
                 cv.fill_rect(Rect::new(r.x + self.px(12.0), y + self.px(4.0), r.w - self.px(24.0), 1), self.pal.line.mul_alpha(opacity * 1.5));
                 y += self.px(9.0);
                 continue;
@@ -1140,11 +1215,16 @@ impl Desktop {
                 let sz = self.px(16.0);
                 self.icons.draw(cv, ic, tx, row.y + (row.h - sz) / 2, sz, fg.mul_alpha(opacity));
             }
-            tx += self.px(26.0);
+            if e.icon.is_some() || self.classic() {
+                tx += self.px(26.0);
+            }
             if let Some(f) = self.fonts.ui() {
                 let size = 14.0 * s;
                 let base = row.y as f32 + row.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
-                f.draw(cv, tx as f32, base, e.label, size, fg.mul_alpha(opacity));
+                let hs = 12.0 * s;
+                let hw = f.measure(e.hint, hs);
+                f.draw(cv, row.right() as f32 - self.px(10.0) as f32 - hw, base, e.hint, hs, (if hot { Color::WHITE.with_alpha(0.8) } else { self.pal.text_dim }).mul_alpha(opacity));
+                f.draw(cv, tx as f32, base, &f.ellipsize(&e.label, size, row.right() as f32 - tx as f32 - hw - self.px(18.0) as f32), size, fg.mul_alpha(opacity));
             }
             y += row.h;
         }
@@ -1156,10 +1236,10 @@ impl Desktop {
             return None;
         }
         let mut yy = r.y + self.px(6.0);
-        for (i, e) in self.menu_entries().iter().enumerate() {
-            let h = if e.action.is_some() { self.px(34.0) } else { self.px(9.0) };
+        for (i, e) in self.open_menu_entries().iter().enumerate() {
+            let h = if e.act.is_some() { self.px(34.0) } else { self.px(9.0) };
             if (y as i32) >= yy && (y as i32) < yy + h {
-                return if e.action.is_some() { Some(i) } else { None };
+                return if e.act.is_some() { Some(i) } else { None };
             }
             yy += h;
         }
@@ -1698,7 +1778,11 @@ impl Desktop {
             return Rect::new(g, g, self.w - 2 * g, self.h - 2 * g);
         }
         let bar = self.bar_rect();
-        if self.settings.get("bar.position") == "bottom" {
+        if !self.classic() {
+            let bottom = if self.dock_hides() || self.fullscreen().is_some() { self.h } else { self.dock_rect().y };
+            return Rect::new(g, bar.bottom() + self.px(4.0), self.w - 2 * g, bottom - g - bar.bottom() - self.px(4.0));
+        }
+        if self.bar_bottom() {
             Rect::new(g, g, self.w - 2 * g, bar.y - 2 * g)
         } else {
             Rect::new(g, bar.bottom() + g, self.w - 2 * g, self.h - bar.bottom() - 2 * g)
@@ -1801,6 +1885,9 @@ impl Desktop {
 
     /// Vorderstes Fenster, wenn es im Vollbild ist
     fn fullscreen(&self) -> Option<&Window> {
+        if self.overview.is_some() {
+            return None; // alle Fenster sind zu sehen, auch das Spiel nur als eines davon
+        }
         let id = self.focused()?;
         self.windows.iter().find(|w| w.id == id && w.tile == Tile::Full)
     }
@@ -2146,7 +2233,7 @@ impl Desktop {
             _ => {}
         }
         let (x, y) = self.pointer;
-        if self.fullscreen().is_none() && self.bar_rect().contains(x as i32, y as i32) {
+        if self.overview.is_some() || self.fullscreen().is_none() && (self.bar_rect().contains(x as i32, y as i32) || self.dock_rect().contains(x as i32, y as i32)) {
             return 1;
         }
         if let Some((_, e)) = self.edge_at(x, y) {
@@ -2238,6 +2325,7 @@ impl Desktop {
         let b = self.bar_rect();
         let r = Rect::new(0, b.y - self.px(20.0), self.w, b.h + self.px(40.0));
         self.add_damage(r);
+        self.dock_damage();
     }
 
     fn window_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -2278,7 +2366,7 @@ impl Desktop {
                 .into_iter()
                 .find(|it| matches!(it.kind, BarKind::App(a) if self.apps[a].matches(&app)))
                 .map(|it| (it.rect.x + it.rect.w / 2, it.rect.y + it.rect.h / 2))
-                .unwrap_or_else(|| { let b = self.bar_rect(); (b.x + b.w / 2, b.y + b.h / 2) })
+                .unwrap_or_else(|| { let b = if self.classic() { self.bar_rect() } else { self.dock_rect() }; (b.x + b.w / 2, b.y + b.h / 2) })
         };
         let d = self.anim_ms(360);
         self.damage_window(id);
@@ -2632,7 +2720,7 @@ impl Desktop {
             } else {
                 vec![(self.ws, 0)]
             };
-            for (ws, dx) in layers {
+            for (ws, dx) in layers.into_iter().filter(|_| self.overview.is_none()).collect::<Vec<_>>() {
                 self.draw_dx = dx;
                 for pass in [false, true] {
                     for i in 0..self.windows.len() {
@@ -2648,8 +2736,10 @@ impl Desktop {
                 }
             }
             self.draw_dx = 0;
+            self.draw_overview(cv, now);
             if self.fullscreen().is_none() {
                 self.draw_bar(cv);
+                self.draw_peek(cv, now);
             }
             self.draw_overlay(cv, now);
             self.draw_switcher(cv, now);
@@ -2658,7 +2748,7 @@ impl Desktop {
         }
         if !covered {
             let geo = self.notes_geo();
-            self.notes.draw(cv, &geo, &self.fonts, &self.pal, now);
+            self.notes.draw(cv, &geo, &self.fonts, &self.pal, now, &|cv, app, x, y, sz| self.draw_note_icon(cv, app, x, y, sz));
         }
         if self.shot.is_some() {
             self.draw_shot(cv, now);
@@ -2707,6 +2797,11 @@ impl Desktop {
             self.damage_all();
             any = true;
         }
+        any |= self.overview_tick(now);
+        if self.center_scroll.running(now) {
+            self.overlay_damage();
+            any = true;
+        }
         if self.news_scroll.running(now) {
             self.damage_all();
             any = true;
@@ -2753,8 +2848,9 @@ impl Desktop {
             }
         }
         self.update_bar_reveal(now);
-        if self.autohide() && self.bar_vis.running(now) {
+        if (self.autohide() || self.dock_hides()) && self.bar_vis.running(now) {
             self.bar_strip_damage();
+            self.dock_strip_damage();
             any = true;
         }
         if self.bar_lift.1.running(now) || self.bar_drop.1.running(now) {
@@ -2807,6 +2903,9 @@ impl Desktop {
             self.trail.pop_front();
         }
         self.update_bar_reveal(now);
+        if self.overview_open() {
+            return self.overview_motion(x, y);
+        }
         match self.drag {
             Some(Drag::Move { id, mut ox, oy, sx, sy }) => {
                 // Titelzeile bleibt immer greifbar: nicht unter der Leiste, nicht unter dem Rand
@@ -2882,6 +2981,7 @@ impl Desktop {
             }
             None => {}
         }
+        self.peek_motion(x, y, now);
         // Hover in der Leiste
         let items = self.bar_items();
         let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && it.kind != BarKind::Sep);
@@ -2904,10 +3004,25 @@ impl Desktop {
                 self.overlay_damage();
             }
         }
-        if let Overlay::Menu { hover } = self.overlay {
+        // Offenes Menü: Nachbarn in der Menüleiste klappen beim Darüberfahren auf
+        if let (Overlay::Menu { which, .. }, false) = (&self.overlay, self.ov_closing) {
+            let over = items.iter().find(|i| i.rect.contains(x as i32, y as i32)).and_then(|i| match i.kind {
+                BarKind::Menu(m) => Some(m),
+                BarKind::Logo if !self.classic() => Some(0),
+                _ => None,
+            });
+            if let Some(m) = over.filter(|m| m != which) {
+                self.overlay_damage();
+                self.overlay = Overlay::Menu { which: m, hover: None };
+                self.ov_anim = Anim::fixed(1.0);
+                self.overlay_damage();
+                self.bar_changed();
+            }
+        }
+        if let Overlay::Menu { which, hover } = self.overlay {
             let h = self.menu_hit(x, y);
             if h != hover {
-                self.overlay = Overlay::Menu { hover: h };
+                self.overlay = Overlay::Menu { which, hover: h };
                 self.overlay_damage();
             }
         }
@@ -2973,14 +3088,31 @@ impl Desktop {
             }
             return;
         }
-        // Klick auf eine Mitteilung schließt sie
+        if self.overview_open() {
+            if pressed && code == 0x110 {
+                let (x, y) = self.pointer;
+                self.overview_click(x, y, now);
+            }
+            return;
+        }
+        // Klick auf eine Mitteilung zeigt ihre App, Rechtsklick schließt sie nur
         if pressed {
             let geo = self.notes_geo();
             if let Some(id) = self.notes.hit(&geo, self.pointer.0 as i32, self.pointer.1 as i32, now) {
+                let app = self.notes.list.iter().find(|n| n.id == id).map(|n| n.app.clone()).unwrap_or_default();
                 self.notes.dismiss(id, now);
+                self.notes.history.retain(|n| n.id != id);
+                self.notes.unread = self.notes.unread.min(self.notes.history.len());
                 self.add_damage(geo.area());
+                self.bar_changed();
+                if code == 0x110 {
+                    self.note_open(&app, now);
+                }
                 return;
             }
+        }
+        if pressed && self.drag.is_none() && self.peek_click(self.pointer.0, self.pointer.1, now) {
+            return;
         }
         let (x, y) = self.pointer;
         if !pressed && self.sliding() {
@@ -3046,6 +3178,7 @@ impl Desktop {
                     BarKind::Control if kind.in_control() => Some(kind),
                     BarKind::Control => Some(QuickKind::Control),
                     BarKind::Tray => Some(QuickKind::Apps),
+                    BarKind::Clock => Some(QuickKind::Center),
                     _ => None,
                 });
                 match other {
@@ -3056,12 +3189,12 @@ impl Desktop {
                 return;
             }
             Overlay::Menu { .. } => {
-                if let Some(i) = self.menu_hit(x, y) {
-                    if let Some(a) = self.menu_entries().swap_remove(i).action {
-                        self.actions.push(a);
-                    }
-                }
+                let act = self.menu_hit(x, y).and_then(|i| self.open_menu_entries().swap_remove(i).act);
                 self.close_overlay(now);
+                self.bar_changed();
+                if let Some(a) = act {
+                    self.menu_do(a, now);
+                }
                 return;
             }
             Overlay::Search { .. } => {
@@ -3100,7 +3233,15 @@ impl Desktop {
                         self.actions.push(Action::Launch(app.exec));
                     }
                 }
-                BarKind::Clock | BarKind::Search => self.open_search(now),
+                BarKind::Search => self.open_search(now),
+                BarKind::Clock => self.open_quick(QuickKind::Center, now),
+                BarKind::Menu(m) => self.open_menu_of(m, now),
+                BarKind::TrayApp(i) => self.tray_click(i, now),
+                BarKind::Downloads | BarKind::Trash => {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into());
+                    let dir = if it.kind == BarKind::Trash { ".local/share/Trash/files" } else { "Downloads" };
+                    self.actions.push(Action::Launch(format!("/bin/lucent-files {home}/{dir}")));
+                }
                 BarKind::Power => self.open_menu(now),
                 BarKind::Clipboard => self.open_quick(QuickKind::Clipboard, now),
                 BarKind::Control => self.open_quick(QuickKind::Control, now),
@@ -3187,6 +3328,15 @@ impl Desktop {
         if dy != 0.0 && self.control_wheel(x, y, dy < 0.0) {
             return;
         }
+        if self.overview.is_some() {
+            return;
+        }
+        if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Center, .. }) && self.quick_rect().contains(x as i32, y as i32) {
+            if dy != 0.0 {
+                self.center_wheel(dy);
+            }
+            return;
+        }
         if matches!(self.overlay, Overlay::Quick { kind: QuickKind::Clipboard, .. }) && self.quick_rect().contains(x as i32, y as i32) {
             if dy != 0.0 {
                 self.clip_wheel(dy > 0.0);
@@ -3213,8 +3363,11 @@ impl Desktop {
         let i = idx.unwrap_or(*sel);
         if let Some(hit) = hits.get(i) {
             if let Some(a) = hit.action.clone() {
-                self.actions.push(a);
                 self.close_overlay(now);
+                if a == Action::Overview {
+                    return self.open_overview(now);
+                }
+                self.actions.push(a);
             }
         }
     }
@@ -3387,6 +3540,10 @@ impl Desktop {
                     return true;
                 }
                 Key::Left | Key::Right => return true,
+                Key::Up => {
+                    self.open_overview(now);
+                    return true;
+                }
                 _ => {}
             }
             if (2..2 + WORKSPACES as u16).contains(&code) {
@@ -3450,9 +3607,24 @@ impl Desktop {
             return true;
         }
 
+        if pressed && self.mods.logo && key == Key::Tab {
+            self.open_overview(now);
+            return true;
+        }
+        if self.overview_open() {
+            if pressed {
+                self.overview_key(key, now);
+            }
+            return true;
+        }
+
         // Systemweite Kürzel
         if pressed && self.mods.logo {
             match key {
+                Key::Char('n') | Key::Char('N') => {
+                    self.open_quick(QuickKind::Center, now);
+                    return true;
+                }
                 Key::Char(' ') => {
                     self.open_search(now);
                     return true;
@@ -3617,12 +3789,32 @@ impl Desktop {
     // ------------------------------------------------------------------ Mitteilungen
 
     fn notes_geo(&self) -> Geo {
-        let top = if self.settings.get("bar.position") == "bottom" { 0 } else { self.bar_rect().bottom() };
+        let top = if self.bar_bottom() { 0 } else { self.bar_rect().bottom() };
         Geo { w: self.w, top, s: self.s }
     }
 
     /// Neue Mitteilung (bei „Nicht stören“ wird sie verworfen).
     pub fn notify(&mut self, app: &str, title: &str, body: &str, now: u64) {
+        // „~app“: dieselbe Mitteilung mit neuem Stand (z. B. Fortschritt) – nicht noch einmal sammeln
+        let app = match app.strip_prefix('~') {
+            Some(a) if self.notes.replace(a, title, body, now_unix()) => {
+                let area = self.notes_geo().area();
+                self.add_damage(area);
+                if self.quick_kind() == Some(QuickKind::Center) {
+                    self.overlay_damage();
+                }
+                return;
+            }
+            Some(a) => a,
+            None => app,
+        };
+        self.notes.remember(app, title, body, now_unix());
+        self.bar_changed();
+        if self.quick_kind() == Some(QuickKind::Center) {
+            // Offene Mitteilungszentrale: dort erscheint sie gleich
+            self.notes.unread = 0;
+            return self.overlay_damage();
+        }
         if self.settings.bool("notifications.dnd") {
             return;
         }
@@ -3640,7 +3832,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand
@@ -3803,15 +3995,19 @@ impl Desktop {
         self.update_hits();
     }
     pub fn preview_menu(&mut self) {
-        self.open_menu(0);
+        self.preview_menu_of(0);
+    }
+    pub fn preview_menu_of(&mut self, which: u8) {
+        self.open_menu_of(which, 0);
         self.ov_anim = Anim::fixed(1.0);
-        if let Overlay::Menu { hover } = &mut self.overlay {
+        if let Overlay::Menu { hover, .. } = &mut self.overlay {
             *hover = Some(1);
         }
     }
     pub fn finish_animations(&mut self) {
         self.ov_anim = Anim::fixed(1.0);
         self.control.reset_motion();
+        self.ws_anim = Anim::fixed(1.0);
         if let Some(sw) = &mut self.switcher {
             sw.anim = Anim::fixed(1.0);
             sw.turn = Anim::fixed(0.0);
@@ -3983,6 +4179,7 @@ mod mac_tests {
     #[test]
     fn leiste_waechst_ganz_mit() {
         let mut d = Desktop::new(1920, 1080, "");
+        d.settings.set("bar.design", "classic");
         let width = |d: &Desktop| d.bar_rect().w;
         let normal = width(&d);
         assert_eq!(d.bar_scale(), 1.0);
@@ -3992,6 +4189,7 @@ mod mac_tests {
         assert!(d.bar_items().iter().all(|i| i.rect.h == 60 && d.bar_rect().intersect(&i.rect) == i.rect));
         // Kleiner Bildschirm: nie breiter als der Platz
         let mut d = Desktop::new(800, 600, "");
+        d.settings.set("bar.design", "classic");
         d.settings.set("bar.height", "76");
         let r = d.bar_rect();
         assert!(r.x >= 0 && r.right() <= 800, "{r:?}");
@@ -4214,6 +4412,7 @@ mod tiling_tests {
     #[test]
     fn leiste_durchgehend() {
         let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("bar.design", "classic");
         d.settings.set("bar.style", "full");
         let b = d.bar_rect();
         assert_eq!((b.x, b.y, b.w), (0, 0, 1280));
@@ -4265,6 +4464,7 @@ mod leiste_tests {
     #[test]
     fn module_frei_waehlbar() {
         let mut d = Desktop::new(1920, 1080, "/gibt/es/nicht");
+        d.settings.set("bar.design", "classic");
         // Eigene Reihenfolge, doppelte/randständige Trennstriche fallen weg
         d.settings.set("bar.layout", "sep,clock,sep,sep,search,power,sep");
         assert_eq!(arten(&d), vec![BarKind::Clock, BarKind::Sep, BarKind::Search, BarKind::Power]);

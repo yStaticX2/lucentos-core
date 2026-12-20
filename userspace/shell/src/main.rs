@@ -133,6 +133,31 @@ fn preview(args: &[String]) {
         }
         // „start-900“ = 900 ms nach Beginn der Start-Animation
         s if s.starts_with("start-") => d.start_splash(10_000u64.saturating_sub(s[6..].parse().unwrap_or(0))),
+        // Aufbau mit Menüleiste und Dock
+        "desk" | "mission" | "vorschau" | "zentrale" | "menue" | "mission-200" | "klassisch" => {
+            if scene == "klassisch" {
+                d.settings.set("bar.design", "classic");
+            }
+            for (t, a, bg, ww, hh) in [("Dateien – Downloads", "files", "lagune", 900, 560), ("System-Monitor", "monitor", "nebel", 560, 620), ("Einstellungen", "settings", "graphit", 1000, 640), ("Terminal", "terminal", "ozean", 760, 480)] {
+                let id = d.add_window(t, a, ww, hh, true, 0);
+                d.set_content(id, lucent_ui::wallpaper::builtin(bg, ww, hh));
+            }
+            d.finish_animations();
+            match scene {
+                "mission" => d.preview_overview(0),
+                "mission-200" => d.preview_overview(9_850),
+                "vorschau" => d.preview_peek("terminal"),
+                "menue" => d.preview_menu_of(3),
+                "zentrale" => {
+                    for (a, t, b) in [("firefox", "Download fertig", "vitreos-hintergrund.png"), ("terminal", "Build fertig", "lucentos-core.img wurde erstellt"), ("Discord", "Kim", "Spielen wir heute Abend?"), ("Discord", "Alex", "Bin um 20 Uhr da")] {
+                        d.notify(a, t, b, 0);
+                    }
+                    d.notes.list.clear();
+                    d.preview_quick(desktop::QuickKind::Center);
+                }
+                _ => {}
+            }
+        }
         "lock" => d.preview_lock(),
         "login" => d.preview_login(),
         "notify" => d.preview_notes(),
@@ -191,7 +216,7 @@ fn preview(args: &[String]) {
         }
         _ => {}
     }
-    if !["auf-", "wlan-", "zurueck-"].iter().any(|p| scene.starts_with(p)) {
+    if !["auf-", "wlan-", "zurueck-", "mission-"].iter().any(|p| scene.starts_with(p)) {
         d.finish_animations();
     }
     let mut img = Image::new(w, h);
@@ -416,6 +441,10 @@ fn run() -> Result<(), String> {
                 for f in m.fds {
                     lsys::close(f);
                 }
+                if buf[..m.len].starts_with(b"!tray") {
+                    desk.set_tray(read_tray());
+                    continue;
+                }
                 if buf[..m.len].starts_with(b"!neuigkeiten") {
                     // Einstellungen → Über VitreOS → „Was ist neu?“
                     if let Some(n) = latest_news() {
@@ -500,6 +529,7 @@ fn run() -> Result<(), String> {
                     s.refresh(desk);
                 }
             }
+            Action::Tray(key) => tray_click(&key),
             Action::Bt(cmd) => {
                 if let Some(s) = &system {
                     s.bt(&cmd);
@@ -870,6 +900,31 @@ fn news_seen_path() -> String {
     format!("{base}/lucent/neuigkeiten-gesehen")
 }
 
+fn tray_dir() -> String {
+    format!("{}/lucent-tray", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into()))
+}
+
+/// Apps im Infobereich, wie sie der Dateidienst gesammelt hat
+fn read_tray() -> Vec<desktop::TrayApp> {
+    let dir = tray_dir();
+    let text = std::fs::read_to_string(format!("{dir}/liste")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let key = p.next().filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))?.to_string();
+            let image = std::fs::read(format!("{dir}/{key}.png")).ok().and_then(|d| lucent_ui::png::decode(&d));
+            Some(desktop::TrayApp { key, id: p.next()?.into(), name: p.next()?.into(), image })
+        })
+        .take(12)
+        .collect()
+}
+
+fn tray_click(key: &str) {
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
+        let _ = s.send_to(key.as_bytes(), format!("{}/klick", tray_dir()));
+    }
+}
+
 /// Apps aus „session.autostart“ nacheinander starten. Die Marke liegt in /run: Startet nur der
 /// Desktop neu (anderer Bildschirmmodus), laufen sie ja noch.
 fn run_autostart(desk: &Desktop) {
@@ -1084,6 +1139,13 @@ fn bench(args: &[String]) {
     run(&mut d, &mut now, "App öffnen");
     d.remove_window(nid, now);
     run(&mut d, &mut now, "App schließen");
+    d.bench_input(now);
+    d.refresh_status();
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Mission Control öffnen");
+    d.bench_input(now);
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Mission Control schließen");
     // Spiel im Vollbild: ganzer Desktop gezeichnet gegen den direkten Weg
     d.set_full(id, true);
     d.finish_animations();

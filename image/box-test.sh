@@ -183,6 +183,50 @@ lucent-box run xdg-open "$XDG_RUNTIME_DIR/Mein Spiel 50%" > "$OUT/xdg-open.log" 
 sleep 2
 pgrep -f "Mein Spiel 50%" > /dev/null || { fehler "Ordner nicht im Dateimanager geöffnet"; cat "$OUT/dienst.log"; }
 cmd shot box-ordner
+# Mitteilungen und Infobereich: ein fremdes Programm meldet sich an, wir klicken sein Symbol an
+cat > "$XDG_RUNTIME_DIR/infobereich.py" <<'PY'
+import os, socket, sys
+from gi.repository import Gio, GLib
+lauf = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.setblocking(False)
+ziel = lauf + "/lucent-notify"
+if os.path.exists(ziel): os.remove(ziel)
+s.bind(ziel)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop = GLib.MainLoop()
+def ruf(name, pfad, iface, was, args):
+    return bus.call_sync(name, pfad, iface, was, args, None, 0, 10000, None).unpack()
+N = "org.freedesktop.Notifications"
+print("NUMMER", ruf(N, "/org/freedesktop/Notifications", N, "Notify", GLib.Variant("(susssasa{sv}i)", ("Testapp", 0, "", "Titel", "<b>Text</b> &amp; mehr", [], {}, -1))), flush=True)
+xml = """<node><interface name="org.kde.StatusNotifierItem"><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/>
+<property name="IconPixmap" type="a(iiay)" access="read"/><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method></interface></node>"""
+werte = {"Id": GLib.Variant("s", "testapp"), "Title": GLib.Variant("s", "Testapp"), "IconPixmap": GLib.Variant("a(iiay)", [(2, 2, bytes([255, 0, 128, 255] * 4))])}
+def methode(c, sender, pfad, iface, was, args, antwort):
+    print("GEKLICKT", was, flush=True); antwort.return_value(None); loop.quit()
+bus.register_object("/StatusNotifierItem", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], methode, lambda c, se, p, i, name: werte[name], None)
+W = "org.kde.StatusNotifierWatcher"
+ruf(W, "/StatusNotifierWatcher", W, "RegisterStatusNotifierItem", GLib.Variant("(s)", ("/StatusNotifierItem",)))
+def lesen():
+    try: d = s.recv(4096)
+    except BlockingIOError: return True
+    print("DATAGRAMM", d.decode().replace("\n", "|"), flush=True)
+    if d == b"!tray":
+        liste = open(lauf + "/lucent-tray/liste").read()
+        print("LISTE", liste.strip().replace("\t", "|"), flush=True)
+        if "Testapp" in liste:
+            key = liste.split("\t")[0]
+            assert open(f"{lauf}/lucent-tray/{key}.png", "rb").read(4) == b"\x89PNG"
+            socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(key.encode(), lauf + "/lucent-tray/klick")
+    return True
+GLib.timeout_add(50, lesen); GLib.timeout_add_seconds(20, loop.quit); loop.run()
+PY
+lucent-box run python "$XDG_RUNTIME_DIR/infobereich.py" "$XDG_RUNTIME_DIR" > "$OUT/infobereich.log" 2>&1
+for t in "NUMMER (1,)" "DATAGRAMM Testapp|Titel|Text & mehr" "|testapp|Testapp" "GEKLICKT Activate"; do
+  grep -qF "$t" "$OUT/infobereich.log" || { fehler "Mitteilungen/Infobereich: „$t“ fehlt"; cat "$OUT/infobereich.log" "$OUT/dienst.log"; }
+done
+# Programm beendet: sein Symbol verschwindet
+for _ in $(seq 20); do [ -s "$XDG_RUNTIME_DIR/lucent-tray/liste" ] || break; sleep 0.2; done
+[ ! -s "$XDG_RUNTIME_DIR/lucent-tray/liste" ] || fehler "Symbol bleibt nach dem Beenden im Infobereich"
 kill $DIENST 2>/dev/null
 pkill -x lucent-files 2>/dev/null
 

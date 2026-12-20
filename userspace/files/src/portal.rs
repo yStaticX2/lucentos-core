@@ -13,10 +13,11 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use crate::tray::{self, Out, Tray};
 
 const CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
 const MANAGER: &str = "org.freedesktop.FileManager1";
-const NAMES: [&str; 2] = ["org.freedesktop.impl.portal.desktop.lucent", MANAGER];
+const NAMES: [&str; 4] = ["org.freedesktop.impl.portal.desktop.lucent", MANAGER, tray::NOTES, tray::WATCHER];
 
 struct Bus {
     out: Mutex<(UnixStream, u32)>,
@@ -25,15 +26,21 @@ struct Bus {
 }
 
 impl Bus {
-    fn send(&self, kind: u8, fields: &[(u8, &str, &str)], reply: u32, sig: &str, body: &[u8]) {
+    fn send(&self, kind: u8, fields: &[(u8, &str, &str)], reply: u32, sig: &str, body: &[u8]) -> u32 {
         let mut o = self.out.lock().unwrap_or_else(|e| e.into_inner());
         o.1 += 1;
         let m = frame(kind, o.1, fields, reply, sig, body);
         let _ = o.0.write_all(&m);
+        o.1
     }
 
     fn call(&self, member: &str, sig: &str, body: &[u8]) {
         self.send(1, &[(1, "o", "/org/freedesktop/DBus"), (6, "s", "org.freedesktop.DBus"), (2, "s", "org.freedesktop.DBus"), (3, "s", member)], 0, sig, body);
+    }
+
+    /// Ein anderes Programm etwas fragen; liefert die Nummer der Nachricht
+    fn ask(&self, dest: &str, path: &str, iface: &str, member: &str, sig: &str, body: &[u8]) -> u32 {
+        self.send(1, &[(1, "o", path), (6, "s", dest), (2, "s", iface), (3, "s", member)], 0, sig, body)
     }
 
     fn reply(&self, to: &Msg, sig: &str, body: &[u8]) {
@@ -196,11 +203,55 @@ fn serve(sock: &Path) -> std::io::Result<()> {
         b.extend(0u32.to_le_bytes());
         bus.call("RequestName", "su", &b);
     }
+    // Bescheid bekommen, wenn ein Programm geht
+    let mut b = Vec::new();
+    put_str(&mut b, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'");
+    bus.call("AddMatch", "s", &b);
+    let tray = Arc::new(Mutex::new(Tray::default()));
+    tray.lock().unwrap_or_else(|e| e.into_inner()).publish();
+    if let Ok(clicks) = tray::clicks() {
+        let (bus, tray) = (Arc::downgrade(&bus), tray.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0; 256];
+            while let Ok(n) = clicks.recv(&mut buf) {
+                let Some(bus) = bus.upgrade() else { return };
+                if let Some((dest, path)) = tray.lock().unwrap_or_else(|e| e.into_inner()).target(&String::from_utf8_lossy(&buf[..n])) {
+                    bus.ask(&dest, &path, tray::ITEM, "Activate", "ii", &[0; 8]);
+                }
+            }
+        });
+    }
     loop {
         let Some(m) = receive(&mut s)? else { continue };
+        let mut t = tray.lock().unwrap_or_else(|e| e.into_inner());
         if m.kind != 1 {
+            if m.kind == 4 && m.member == "NameOwnerChanged" && m.sender == "org.freedesktop.DBus" {
+                if let [V::S(name), _, V::S(new)] = m.args.as_slice() {
+                    if new.is_empty() {
+                        t.gone(name);
+                    }
+                }
+            } else {
+                t.answer(&m);
+            }
             continue;
         }
+        if let Some(out) = t.handle(&m) {
+            for o in out {
+                match o {
+                    Out::Reply(sig, body) => bus.reply(&m, sig, &body),
+                    Out::Ask(key, member) => {
+                        let Some((dest, path)) = t.target(&key) else { continue };
+                        let mut b = Vec::new();
+                        put_str(&mut b, tray::ITEM);
+                        let n = bus.ask(&dest, &path, "org.freedesktop.DBus.Properties", &member, "s", &b);
+                        t.asked.insert(n, key);
+                    }
+                }
+            }
+            continue;
+        }
+        drop(t);
         match (m.iface.as_str(), m.member.as_str()) {
             (CHOOSER, "OpenFile" | "SaveFile" | "SaveFiles") => {
                 let bus = bus.clone();

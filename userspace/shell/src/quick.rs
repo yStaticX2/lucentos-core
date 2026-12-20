@@ -14,11 +14,13 @@ pub enum QuickKind {
     Clipboard,
     /// Laufende Apps (Pfeil in der Leiste)
     Apps,
+    /// Mitteilungszentrale (Klick auf die Uhr)
+    Center,
 }
 
 impl QuickKind {
     pub(super) fn in_control(self) -> bool {
-        !matches!(self, QuickKind::Clipboard | QuickKind::Apps)
+        !matches!(self, QuickKind::Clipboard | QuickKind::Apps | QuickKind::Center)
     }
 }
 
@@ -193,7 +195,7 @@ impl Desktop {
                 v.push(row("Toneinstellungen …", "", None, QAct::Launch("/bin/lucent-settings ton")));
             }
             // Eigene Darstellung
-            QuickKind::Control | QuickKind::Clipboard => {}
+            QuickKind::Control | QuickKind::Clipboard | QuickKind::Center => {}
         }
         v
     }
@@ -213,12 +215,13 @@ impl Desktop {
         let (w, h) = match kind {
             QuickKind::Control => self.control_size(),
             QuickKind::Clipboard => self.clip_size(),
+            QuickKind::Center => self.center_size(),
             _ => (self.px(320.0), self.quick_rows(kind).iter().map(|r| self.row_h(&r.act)).sum::<i32>() + self.px(8.0) * 2),
         };
         let bar = self.bar_rect();
         let anchor = self.quick_anchor(kind);
         let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
-        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
+        let y = if self.bar_bottom() { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
         Rect::new(x, y, w, h)
     }
 
@@ -231,6 +234,7 @@ impl Desktop {
                 BarKind::Control => kind.in_control(),
                 BarKind::Clipboard => kind == QuickKind::Clipboard,
                 BarKind::Tray => kind == QuickKind::Apps,
+                BarKind::Clock => kind == QuickKind::Center,
                 _ => false,
             })
             .map(|it| it.rect.x + it.rect.w / 2)
@@ -249,6 +253,7 @@ impl Desktop {
                 self.actions.push(Action::ControlOpened);
             }
             QuickKind::Clipboard => self.clip_opened(),
+            QuickKind::Center => self.center_opened(),
             QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Apps => {}
         }
         // Das bisherige Menü kann größer sein als das neue
@@ -326,6 +331,7 @@ impl Desktop {
         match kind {
             QuickKind::Control => return self.control_hit(x, y),
             QuickKind::Clipboard => return self.clip_hit(x, y),
+            QuickKind::Center => return self.center_hit(x, y),
             _ => {}
         }
         let mut yy = r.y + self.px(8.0);
@@ -363,6 +369,7 @@ impl Desktop {
         match kind {
             QuickKind::Control => return self.control_click(x, y, now),
             QuickKind::Clipboard => return self.clip_click(x, y, now),
+            QuickKind::Center => return self.center_click(x, y, now),
             _ => {}
         }
         let Some(i) = self.quick_hit(x, y) else { return };
@@ -423,6 +430,9 @@ impl Desktop {
         let Overlay::Quick { kind, hover } = self.overlay else { return };
         if kind == QuickKind::Clipboard {
             return self.draw_clips(cv, r, hover);
+        }
+        if kind == QuickKind::Center {
+            return self.draw_center(cv, r, hover);
         }
         let s = self.s;
         let mut y = r.y + self.px(8.0);
@@ -782,9 +792,9 @@ impl Desktop {
         self.icons.draw(cv, Icon::Up, r.x + self.px(28.0) + (ic - isz) / 2, r.y + self.px(26.0) + (ic - isz) / 2, isz, Color::WHITE);
         let tx = x + self.px(54.0) as f32;
         b.draw(cv, tx, (r.y + self.px(44.0)) as f32, if n.again { "Was ist neu in VitreOS?" } else { "VitreOS wurde aktualisiert" }, 18.0 * s, self.pal.text);
-        // „0.1 (2026-12-17, abc1234)“ → „Version 0.1 · Stand 17.12.2026“
+        // „Beta v0.5 (2026-12-17, abc1234)“ → „Beta v0.5 · Stand …“
         let ver = n.version.split(" (").next().unwrap_or(&n.version);
-        let sub = if n.title.is_empty() { format!("Version {ver} · Build {}", n.build) } else { format!("Version {ver} · Stand {}", n.title) };
+        let sub = if n.title.is_empty() { format!("{ver} · Build {}", n.build) } else { format!("{ver} · Stand {}", n.title) };
         let sub = f.ellipsize(&sub, 13.0 * s, (r.right() - self.px(28.0)) as f32 - tx);
         f.draw(cv, tx, (r.y + self.px(64.0)) as f32, &sub, 13.0 * s, self.pal.text_dim);
         b.draw(cv, x, (r.y + self.px(108.0)) as f32, "Was ist neu?", 14.0 * s, self.pal.text);

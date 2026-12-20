@@ -5,7 +5,6 @@ use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{Canvas, Rect};
 use lucent_ui::font::Fonts;
 use lucent_ui::glass;
-use lucent_ui::icons::AppIcon;
 use lucent_ui::theme::Palette;
 
 const SHOW_MS: u64 = 5000;
@@ -23,9 +22,25 @@ pub struct Note {
     leaving: bool,
 }
 
+/// Mitteilung in der Zentrale
+pub struct Old {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// Unix-Zeit
+    pub time: i64,
+}
+
+/// So viele bleiben in der Zentrale stehen
+const KEEP: usize = 100;
+
 #[derive(Default)]
 pub struct Notes {
     pub list: Vec<Note>,
+    /// Alle Mitteilungen, älteste zuerst
+    pub history: Vec<Old>,
+    pub unread: usize,
     next: u32,
 }
 
@@ -70,8 +85,31 @@ pub fn parse(msg: &[u8]) -> Option<(String, String, String)> {
 }
 
 impl Notes {
-    pub fn push(&mut self, app: &str, title: &str, body: &str) {
+    /// In die Zentrale aufnehmen; die Karte aus `push` bekommt dieselbe Nummer
+    pub fn remember(&mut self, app: &str, title: &str, body: &str, time: i64) {
         self.next += 1;
+        self.history.push(Old { id: self.next, app: app.into(), title: title.into(), body: body.into(), time });
+        if self.history.len() > KEEP {
+            self.history.remove(0);
+        }
+        self.unread = (self.unread + 1).min(KEEP);
+    }
+
+    /// Letzte Mitteilung dieser App mit diesem Titel erneuern. false = gibt es nicht
+    pub fn replace(&mut self, app: &str, title: &str, body: &str, time: i64) -> bool {
+        let Some(o) = self.history.iter_mut().rev().find(|o| o.app == app && o.title == title) else { return false };
+        (o.body, o.time) = (body.into(), time);
+        let id = o.id;
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.body = body.into();
+        }
+        true
+    }
+
+    pub fn push(&mut self, app: &str, title: &str, body: &str) {
+        if self.history.last().is_none_or(|o| self.list.iter().any(|n| n.id == o.id)) {
+            self.next += 1;
+        }
         self.list.push(Note {
             id: self.next,
             app: app.into(),
@@ -137,7 +175,7 @@ impl Notes {
         }
     }
 
-    pub fn draw(&self, cv: &mut Canvas, geo: &Geo, fonts: &Fonts, pal: &Palette, now: u64) {
+    pub fn draw(&self, cv: &mut Canvas, geo: &Geo, fonts: &Fonts, pal: &Palette, now: u64, icon: &dyn Fn(&mut Canvas, &str, i32, i32, i32)) {
         let s = geo.s;
         for n in &self.list {
             if n.shown_at == 0 {
@@ -153,7 +191,7 @@ impl Notes {
             glass::panel(cv, r, radius, pal, true);
             let isz = (36.0 * s) as i32;
             let pad = (14.0 * s) as i32;
-            AppIcon::for_app(&n.app).draw(cv, r.x + pad, r.y + (r.h - isz) / 2, isz);
+            icon(cv, &n.app, r.x + pad, r.y + (r.h - isz) / 2, isz);
             let tx = (r.x + pad + isz + (12.0 * s) as i32) as f32;
             let maxw = r.right() as f32 - tx - 14.0 * s;
             if let Some(f) = fonts.bold() {

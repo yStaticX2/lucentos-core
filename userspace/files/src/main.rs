@@ -9,6 +9,7 @@
 mod fsops;
 mod portal;
 mod search;
+mod tray;
 
 use lucent_pack as pack;
 

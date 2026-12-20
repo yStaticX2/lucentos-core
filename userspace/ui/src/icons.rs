@@ -222,12 +222,12 @@ impl AppIcon {
 
     fn background(self) -> Paint {
         match self {
-            AppIcon::Terminal => Paint::Solid(Color::rgb(0x1C, 0x1C, 0x1E)),
-            AppIcon::Settings => Paint::Solid(Color::rgb(0x8E, 0x8E, 0x93)),
-            AppIcon::Files => Paint::Solid(Color::rgb(0x3A, 0x8D, 0xFF)),
-            AppIcon::Monitor => Paint::Solid(Color::rgb(0x30, 0xB0, 0xC7)),
+            AppIcon::Terminal => Paint::VGradient(vec![(0.0, Color::rgb(0x2B, 0x30, 0x40)), (1.0, Color::rgb(0x12, 0x15, 0x1E))]),
+            AppIcon::Settings => Paint::VGradient(vec![(0.0, Color::rgb(0xA3, 0xA9, 0xB8)), (1.0, Color::rgb(0x66, 0x6C, 0x7C))]),
+            AppIcon::Files => Paint::VGradient(vec![(0.0, Color::rgb(0x38, 0xA8, 0xFF)), (1.0, Color::rgb(0x1F, 0x62, 0xF0))]),
+            AppIcon::Monitor => Paint::VGradient(vec![(0.0, Color::rgb(0x2F, 0xB5, 0x73)), (1.0, Color::rgb(0x14, 0x80, 0x5A))]),
             AppIcon::Store => Paint::VGradient(vec![(0.0, Color::rgb(0x0A, 0x84, 0xFF)), (1.0, Color::rgb(0x5E, 0x5C, 0xE6))]),
-            AppIcon::Browser => Paint::Solid(Color::rgb(0x11, 0x11, 0x14)),
+            AppIcon::Browser => Paint::VGradient(vec![(0.0, Color::rgb(0x8B, 0x6C, 0xFF)), (1.0, Color::rgb(0x6A, 0x2B, 0xE2))]),
             AppIcon::Games => Paint::VGradient(vec![(0.0, Color::rgb(0x2A, 0x47, 0x5E)), (1.0, Color::rgb(0x17, 0x1A, 0x21))]),
             AppIcon::Generic => Paint::VGradient(vec![(0.0, Color::rgb(0x63, 0x63, 0x6A)), (1.0, Color::rgb(0x3A, 0x3A, 0x3F))]),
         }

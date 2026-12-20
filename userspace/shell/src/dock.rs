@@ -1,0 +1,580 @@
+//! Neuer Aufbau der Oberfläche: oben eine durchsichtige Menüleiste mit den Menüs der aktiven
+//! App, unten ein Dock mit angehefteten und geöffneten Apps, Downloads und Papierkorb.
+//! Die bisherige Leiste gibt es weiter: Einstellungen → Leiste → Aufbau „Klassisch“.
+
+use super::*;
+
+/// Was ein Menüeintrag tut
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Do {
+    Act(Action),
+    /// Tastenkürzel an die aktive App: Strg + Zeichen, mit Umschalt
+    Keys(char, bool),
+    Tile(Tile),
+    Full,
+    Minimize,
+    Close,
+    Quit,
+    Overview,
+    Center,
+}
+
+pub(super) struct MenuEntry {
+    pub label: String,
+    /// Kürzel am rechten Rand
+    pub hint: &'static str,
+    pub icon: Option<Icon>,
+    /// None = Trennlinie
+    pub act: Option<Do>,
+}
+
+fn e(label: impl Into<String>, hint: &'static str, act: Do) -> MenuEntry {
+    MenuEntry { label: label.into(), hint, icon: None, act: Some(act) }
+}
+
+fn sep() -> MenuEntry {
+    MenuEntry { label: String::new(), hint: "", icon: None, act: None }
+}
+
+fn launch(cmd: &str) -> Do {
+    Do::Act(Action::Launch(cmd.into()))
+}
+
+impl Desktop {
+    /// Bisheriger Aufbau: eine Leiste für alles
+    pub(super) fn classic(&self) -> bool {
+        self.settings.get("bar.design") == "classic"
+    }
+
+    /// Liegt die Leiste (nicht das Dock) unten?
+    pub(super) fn bar_bottom(&self) -> bool {
+        self.classic() && self.settings.get("bar.position") == "bottom"
+    }
+
+    pub(super) fn bar_h(&self) -> i32 {
+        self.px(if self.classic() { self.settings.num("bar.height", 38.0) } else { 30.0 })
+    }
+
+    pub(super) fn dock_hides(&self) -> bool {
+        !self.classic() && self.settings.bool("bar.autohide")
+    }
+
+    // ------------------------------------------------------------------ Dock
+
+    fn dock_kinds(&self) -> Vec<BarKind> {
+        let mut v: Vec<BarKind> = self.bar_apps().into_iter().map(BarKind::App).collect();
+        if !v.is_empty() {
+            v.push(BarKind::Sep);
+        }
+        v.extend([BarKind::Downloads, BarKind::Trash]);
+        v
+    }
+
+    /// Maßstab des Docks; viele Apps machen es kleiner, nie breiter als den Bildschirm
+    fn dock_scale(&self, n: usize) -> f32 {
+        let k = (self.settings.num("bar.height", 38.0) / 38.0).clamp(0.6, 2.0);
+        let room = (self.w - 2 * self.px(16.0)) as f32 / self.s;
+        k.min(room / (n as f32 * 54.0 + 10.0))
+    }
+
+    pub(super) fn dock_items(&self) -> Vec<BarItem> {
+        let kinds = self.dock_kinds();
+        let k = self.dock_scale(kinds.len());
+        let width = |b: &BarKind| self.bpx(if *b == BarKind::Sep { 15.0 } else { 54.0 }, k);
+        let (h, pad) = (self.bpx(62.0, k), self.bpx(5.0, k));
+        let total: i32 = kinds.iter().map(width).sum();
+        let mut y = self.h - self.px(self.settings.num("bar.margin", 8.0)) - h;
+        if self.dock_hides() {
+            let t = self.bar_vis.value(self.frame_now.max(self.last_input)).clamp(0.0, 1.0);
+            y += ((self.h - y + self.px(24.0)) as f32 * (1.0 - t)).round() as i32;
+        }
+        let mut x = (self.w - total) / 2;
+        kinds
+            .into_iter()
+            .map(|kind| {
+                let w = width(&kind);
+                let rect = Rect::new(x, y + pad, w, h - 2 * pad);
+                x += w;
+                BarItem { kind, rect }
+            })
+            .collect()
+    }
+
+    /// Glasfläche des Docks (leer im klassischen Aufbau und im Vollbild)
+    pub(super) fn dock_rect(&self) -> Rect {
+        if self.classic() || self.fullscreen().is_some() {
+            return Rect::default();
+        }
+        let items = self.dock_items();
+        let (a, b) = (items[0].rect, items[items.len() - 1].rect);
+        let pad = self.bpx(5.0, self.dock_scale(items.len()));
+        Rect::new(a.x - pad, a.y - pad, b.right() - a.x + 2 * pad, a.h + 2 * pad)
+    }
+
+    pub(super) fn dock_damage(&mut self) {
+        let d = self.dock_rect();
+        if !d.is_empty() {
+            let m = self.px(40.0);
+            self.add_damage(Rect::new(d.x - m, d.y - m, d.w + 2 * m, self.h - d.y + m));
+        }
+    }
+
+    pub(super) fn draw_dock(&mut self, cv: &mut Canvas) {
+        let dock = self.dock_rect();
+        if !dock.inset(-self.px(30.0)).overlaps(&cv.clip()) {
+            return;
+        }
+        let items = self.dock_items();
+        let k = self.dock_scale(items.len());
+        let s = self.s * k;
+        let radius = 20.0 * s;
+        let c = self.pal.shadow.mul_alpha(0.5);
+        self.shadow(cv, dock, radius, 18.0 * self.s, 6.0 * self.s, c);
+        glass::panel(cv, dock, radius, &self.pal, false);
+        let first = self.menu_items().len();
+        for (n, it) in items.iter().enumerate() {
+            let (i, r) = (first + n, it.rect);
+            if it.kind == BarKind::Sep {
+                let h = self.bpx(34.0, k);
+                cv.fill_rect(Rect::new(r.x + r.w / 2, r.y + (r.h - h) / 2, self.px(1.0).max(1), h), self.pal.fg.with_alpha(0.18));
+                continue;
+            }
+            // Symbol unter dem Zeiger wächst federnd nach oben aus dem Dock heraus
+            let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
+            let sz = self.bpx(44.0 + 9.0 * lift, k);
+            let bottom = r.y + self.bpx(47.0, k);
+            let (x, y) = (r.x + (r.w - sz) / 2, bottom - sz);
+            match it.kind {
+                BarKind::App(a) => {
+                    let app = &self.apps[a];
+                    apps::draw_icon(cv, &self.fonts, &app.icon, &app.name, app.image.as_deref(), x, y, sz);
+                    if self.windows.iter().any(|w| w.popup.is_none() && !w.closing && app.matches(&w.app_id)) {
+                        cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(1.5, k)) as f32, 2.0 * s, self.pal.fg.with_alpha(0.85));
+                    }
+                }
+                BarKind::Downloads | BarKind::Trash => {
+                    // Ordner am Ende: ruhige dunkle Glaskachel mit Liniensymbol
+                    let t = Rect::new(x, y, sz, sz);
+                    cv.fill_rrect(t, sz as f32 * 0.233, &Paint::Solid(Color::rgba(22, 26, 40, 0.62)), true);
+                    cv.stroke_rrect(t, sz as f32 * 0.233, 1.0, &Paint::Solid(Color::WHITE.with_alpha(0.14)), true);
+                    let isz = sz * 6 / 11;
+                    let (icon, col) = if it.kind == BarKind::Trash { (Icon::Trash, Color::WHITE.with_alpha(0.92)) } else { (Icon::Download, Color::rgb(0x5A, 0xC8, 0xFA)) };
+                    self.icons.draw(cv, icon, x + (sz - isz) / 2, y + (sz - isz) / 2, isz, col);
+                    if it.kind == BarKind::Trash && self.trash_full {
+                        cv.fill_circle((x + sz - sz / 5) as f32, (y + sz / 5) as f32, 3.5 * s, self.pal.accent);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Minütlich: Papierkorb gefüllt? Akkustand?
+    pub(super) fn refresh_dock(&mut self) {
+        self.prepare_strip();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let full = std::fs::read_dir(format!("{home}/.local/share/Trash/files")).is_ok_and(|mut d| d.next().is_some());
+        let bat = battery("/sys/class/power_supply");
+        if (full, bat) != (self.trash_full, self.battery) {
+            (self.trash_full, self.battery) = (full, bat);
+            self.bar_changed();
+        }
+    }
+
+    // ------------------------------------------------------------------ Menüleiste
+
+    /// App, deren Menüs oben stehen: (app_id, Name)
+    fn menu_app(&self) -> Option<(String, String)> {
+        let id = self.focused()?;
+        let w = self.windows.iter().find(|w| w.id == id)?;
+        let name = self.apps.iter().find(|a| a.matches(&w.app_id)).map(|a| a.name.clone());
+        let name = name.unwrap_or_else(|| if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() });
+        Some((w.app_id.clone(), name.chars().take(28).collect()))
+    }
+
+    /// Überschriften: 0 ist das Logo, 1 der Name der App
+    fn menu_titles(&self) -> Vec<String> {
+        let mut v = vec![String::new()];
+        match self.menu_app() {
+            Some((id, name)) => {
+                v.push(name);
+                let game = apps::is_game(&id);
+                v.extend(["Datei", "Bearbeiten", "Ansicht", "Fenster", "Hilfe"].iter().filter(|t| !game || matches!(**t, "Fenster" | "Hilfe")).map(|t| t.to_string()));
+            }
+            None => v.extend(["VitreOS", "Fenster", "Hilfe"].map(String::from)),
+        }
+        v
+    }
+
+    pub(super) fn menu_items(&self) -> Vec<BarItem> {
+        let h = self.bar_h();
+        let wide = |t: &str, bold: bool, size: f32| if bold { self.fonts.bold() } else { self.fonts.ui() }.map(|f| f.measure(t, size * self.s)).unwrap_or(t.len() as f32 * 7.0 * self.s).ceil() as i32;
+        let mut out = Vec::new();
+        let mut x = self.px(8.0);
+        for (i, t) in self.menu_titles().iter().enumerate() {
+            let w = if i == 0 { self.px(34.0) } else { wide(t, i == 1, 13.5) + self.px(18.0) };
+            out.push(BarItem { kind: if i == 0 { BarKind::Logo } else { BarKind::Menu(i as u8) }, rect: Rect::new(x, 0, w, h) });
+            x += w;
+        }
+        // Rechts: Hintergrund-Apps, Zwischenablage, Kontrollzentrum, Akku, Uhr
+        let mut right: Vec<(BarKind, i32)> = (0..self.tray.len()).map(|i| (BarKind::TrayApp(i), self.px(28.0))).collect();
+        right.extend([(BarKind::Clipboard, self.px(30.0)), (BarKind::Control, self.px(32.0))]);
+        if let Some((p, _)) = self.battery {
+            right.push((BarKind::Battery, wide(&format!("{p} %"), false, 12.5) + self.px(34.0)));
+        }
+        right.push((BarKind::Clock, wide(&self.clock_text, true, 13.5) + self.px(20.0)));
+        let mut x = self.w - self.px(6.0) - right.iter().map(|r| r.1).sum::<i32>();
+        for (kind, w) in right {
+            out.push(BarItem { kind, rect: Rect::new(x, 0, w, h) });
+            x += w;
+        }
+        out
+    }
+
+    /// Schrift hell oder dunkel, je nachdem was dahinter liegt
+    fn menubar_ink(&self) -> Color {
+        let (w, h) = (self.wallpaper.w, self.bar_h().min(self.wallpaper.h));
+        let (mut sum, mut n) = (0.0, 0.0f32);
+        for y in (0..h).step_by(6) {
+            for x in (0..w).step_by(24) {
+                let p = self.wallpaper.px[(y * w + x) as usize];
+                sum += Color::rgb((p >> 16) as u8, (p >> 8) as u8, p as u8).luminance();
+                n += 1.0;
+            }
+        }
+        if sum / n.max(1.0) > 0.45 { Color::rgb(0x14, 0x14, 0x18) } else { Color::WHITE }
+    }
+
+    /// Ganz durchsichtig: nur Schrift und Symbole auf dem Hintergrundbild
+    pub(super) fn draw_menubar(&mut self, cv: &mut Canvas) {
+        let h = self.bar_h();
+        if !Rect::new(0, 0, self.w, h).overlaps(&cv.clip()) {
+            return;
+        }
+        let ink = self.menubar_ink();
+        let titles = self.menu_titles();
+        let open = match self.overlay {
+            Overlay::Menu { which, .. } if !self.ov_closing => Some(which),
+            _ => None,
+        };
+        let cy = h / 2;
+        for (i, it) in self.menu_items().iter().enumerate() {
+            let r = it.rect;
+            let pressed = matches!(it.kind, BarKind::Menu(m) if open == Some(m)) || it.kind == BarKind::Logo && open == Some(0);
+            if pressed || self.bar_hover == Some(i) {
+                let a = if pressed { 0.22 } else { 0.12 };
+                cv.fill_rrect(Rect::new(r.x, r.y + self.px(3.0), r.w, r.h - self.px(6.0)), 7.0 * self.s, &Paint::Solid(ink.with_alpha(a)), true);
+            }
+            let text = |cv: &mut Canvas, t: &str, x: i32, bold: bool, size: f32| {
+                if let Some(f) = if bold { self.fonts.bold() } else { self.fonts.ui() } {
+                    let size = size * self.s;
+                    f.draw(cv, x as f32, cy as f32 + (f.ascent(size) + f.descent(size)) / 2.0, t, size, ink);
+                }
+            };
+            let mid = |sz: i32| (r.x + (r.w - sz) / 2, cy - sz / 2);
+            match it.kind {
+                BarKind::Logo => {
+                    let sz = self.px(17.0);
+                    self.icons.draw(cv, Icon::Logo, mid(sz).0, mid(sz).1, sz, self.pal.accent);
+                }
+                BarKind::Menu(m) => text(cv, &titles[m as usize], r.x + self.px(9.0), m == 1, 13.5),
+                BarKind::TrayApp(t) => {
+                    let sz = self.px(18.0);
+                    let t = &self.tray[t];
+                    let app = self.tray_app(t);
+                    let (name, icon, img) = match app.map(|a| &self.apps[a]) {
+                        Some(a) if t.image.is_none() => (a.name.as_str(), a.icon.as_str(), a.image.as_deref()),
+                        _ => (t.name.as_str(), "", t.image.as_ref()),
+                    };
+                    apps::draw_icon(cv, &self.fonts, icon, name, img, mid(sz).0, mid(sz).1, sz);
+                }
+                BarKind::Clipboard | BarKind::Control => {
+                    let sz = self.px(if it.kind == BarKind::Control { 17.0 } else { 15.0 });
+                    self.icons.draw(cv, if it.kind == BarKind::Control { Icon::Control } else { Icon::Clipboard }, mid(sz).0, mid(sz).1, sz, ink);
+                }
+                BarKind::Battery => {
+                    let Some((p, charging)) = self.battery else { continue };
+                    text(cv, &format!("{p} %"), r.x + self.px(5.0), false, 12.5);
+                    let b = Rect::new(r.right() - self.px(28.0), cy - self.px(5.5), self.px(21.0), self.px(11.0));
+                    cv.stroke_rrect(b, 3.0 * self.s, 1.2 * self.s, &Paint::Solid(ink.with_alpha(0.7)), false);
+                    cv.fill_rect(Rect::new(b.right() + 1, cy - self.px(2.0), self.px(1.5), self.px(4.0)), ink.with_alpha(0.7));
+                    let inner = b.inset(self.px(2.0));
+                    let col = if charging { Color::rgb(0x30, 0xD1, 0x58) } else if p <= 15 { Color::rgb(0xFF, 0x45, 0x3A) } else { ink };
+                    cv.fill_rrect(Rect::new(inner.x, inner.y, (inner.w * p as i32 / 100).max(1), inner.h), 1.5 * self.s, &Paint::Solid(col), false);
+                }
+                BarKind::Clock => {
+                    text(cv, &self.clock_text, r.x + self.px(10.0), true, 13.5);
+                    if self.notes.unread > 0 {
+                        cv.fill_circle((r.x + self.px(4.0)) as f32, cy as f32, 3.0 * self.s, self.pal.accent);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Menüs
+
+    pub(super) fn menu_entries(&self, which: u8) -> Vec<MenuEntry> {
+        let icon = |label: &str, icon, act| MenuEntry { label: label.into(), hint: "", icon: Some(icon), act: Some(Do::Act(act)) };
+        if which == 0 {
+            return vec![
+                e("Einstellungen …", "", launch("/bin/lucent-settings")),
+                e("Terminal", "Super+Enter", launch("/bin/lucent-term")),
+                e("Alle Fenster zeigen", "Super+Tab", Do::Overview),
+                sep(),
+                icon("Sperren", Icon::Lock, Action::Lock),
+                icon("Ruhemodus", Icon::Moon, Action::Sleep),
+                icon("Neu starten …", Icon::Restart, Action::Reboot),
+                icon("Ausschalten …", Icon::Power, Action::PowerOff),
+            ];
+        }
+        let app = self.menu_app();
+        let title = self.menu_titles().get(which as usize).cloned().unwrap_or_default();
+        let id = app.as_ref().map(|a| a.0.as_str()).unwrap_or("");
+        let exec = self.apps.iter().find(|a| a.matches(id)).map(|a| a.exec.clone());
+        let term = is_term(id);
+        let window = app.is_some();
+        match title.as_str() {
+            _ if which == 1 && !window => vec![
+                e("Über VitreOS", "", launch("/bin/lucent-settings about")),
+                e("Einstellungen …", "Super+,", launch("/bin/lucent-settings")),
+                sep(),
+                e("Dateien", "", launch("/bin/lucent-files")),
+                e("Apps laden …", "", launch("/bin/lucent-settings store")),
+            ],
+            _ if which == 1 => vec![
+                e("In die Leiste verkleinern", "Super+↓", Do::Minimize),
+                e("Alle Fenster zeigen", "Super+Tab", Do::Overview),
+                sep(),
+                e(format!("{title} beenden"), "", Do::Quit),
+            ],
+            "Datei" => {
+                let mut v = Vec::new();
+                if let Some(x) = exec {
+                    v.push(e("Neues Fenster", "", Do::Act(Action::Launch(x))));
+                }
+                if !term && !matches!(id, "settings" | "lucent-settings" | "monitor" | "lucent-monitor" | "files" | "lucent-files") {
+                    v.extend([e("Öffnen …", "Strg+O", Do::Keys('o', false)), e("Speichern", "Strg+S", Do::Keys('s', false)), e("Drucken …", "Strg+P", Do::Keys('p', false))]);
+                }
+                if !v.is_empty() {
+                    v.push(sep());
+                }
+                v.push(e("Fenster schließen", "Super+Q", Do::Close));
+                v
+            }
+            "Bearbeiten" if term => vec![e("Kopieren", "Strg+Umschalt+C", Do::Keys('c', true)), e("Einfügen", "Strg+Umschalt+V", Do::Keys('v', true))],
+            "Bearbeiten" => vec![
+                e("Rückgängig", "Strg+Z", Do::Keys('z', false)),
+                e("Wiederholen", "Strg+Umschalt+Z", Do::Keys('z', true)),
+                sep(),
+                e("Ausschneiden", "Strg+X", Do::Keys('x', false)),
+                e("Kopieren", "Strg+C", Do::Keys('c', false)),
+                e("Einfügen", "Strg+V", Do::Keys('v', false)),
+                e("Alles auswählen", "Strg+A", Do::Keys('a', false)),
+            ],
+            "Ansicht" => vec![
+                e("Größer darstellen", "Strg++", Do::Keys('+', false)),
+                e("Kleiner darstellen", "Strg+-", Do::Keys('-', false)),
+                e("Originalgröße", "Strg+0", Do::Keys('0', false)),
+                sep(),
+                e("Vollbild", "Super+F", Do::Full),
+            ],
+            "Fenster" => {
+                let mut v = Vec::new();
+                if window {
+                    v.extend([
+                        e("Verkleinern", "Super+↓", Do::Minimize),
+                        e("Maximieren", "Super+↑", Do::Tile(Tile::Max)),
+                        e("Linke Hälfte", "Super+←", Do::Tile(Tile::Left)),
+                        e("Rechte Hälfte", "Super+→", Do::Tile(Tile::Right)),
+                        sep(),
+                    ]);
+                }
+                v.push(e("Alle Fenster zeigen", "Super+Tab", Do::Overview));
+                v
+            }
+            "Hilfe" => vec![e("Einstellungen durchsuchen …", "", launch("/bin/lucent-settings")), e("Mitteilungen zeigen", "Super+N", Do::Center)],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn menu_do(&mut self, act: Do, now: u64) {
+        let win = self.focused();
+        match act {
+            Do::Act(a) => self.actions.push(a),
+            Do::Overview => self.open_overview(now),
+            Do::Center => self.open_quick(QuickKind::Center, now),
+            Do::Full => self.toggle_full(),
+            Do::Tile(t) => self.toggle_tile(t),
+            Do::Minimize => {
+                if let Some(id) = win {
+                    self.minimize(id, now);
+                }
+            }
+            Do::Close => self.actions.extend(win.map(Action::Close)),
+            Do::Quit => {
+                if let Some((id, _)) = self.menu_app() {
+                    self.quit_app(&id);
+                }
+            }
+            Do::Keys(c, shift) => {
+                let (Some(id), Some(code)) = (win, (2..60).find(|&k| keymap::layout_entry(self.layout, k).is_some_and(|e| e.0 == c))) else { return };
+                let mut seq = vec![(29, true)];
+                if shift {
+                    seq.push((42, true));
+                }
+                seq.extend([(code, true), (code, false)]);
+                if shift {
+                    seq.push((42, false));
+                }
+                seq.push((29, false));
+                self.actions.extend(seq.into_iter().map(|(k, p)| Action::KeyToClient(id, k, p)));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Hintergrund-Apps
+
+    fn tray_app(&self, t: &TrayApp) -> Option<usize> {
+        self.apps.iter().position(|a| a.matches(&t.id) || a.matches(&t.name) || a.name.eq_ignore_ascii_case(&t.name) || a.name.eq_ignore_ascii_case(&t.id))
+    }
+
+    /// Liste vom Dateidienst (`lucent-files --dienst`), der die Symbole der Apps einsammelt
+    pub fn set_tray(&mut self, tray: Vec<TrayApp>) {
+        self.bar_changed();
+        self.tray = tray;
+        self.bar_hover = None;
+        self.bar_changed();
+    }
+
+    /// Fenster der App zeigen; hat sie keins mehr, die App bitten bzw. erneut starten
+    pub(super) fn tray_click(&mut self, i: usize, now: u64) {
+        let Some(t) = self.tray.get(i) else { return };
+        let app = self.tray_app(t).map(|a| self.apps[a].clone());
+        let key = t.key.clone();
+        if let Some(a) = app {
+            if !self.raise_app(&a, now) {
+                self.actions.push(Action::Launch(a.exec));
+            }
+        } else {
+            self.actions.push(Action::Tray(key));
+        }
+    }
+
+    /// Vorderstes Fenster der App hervorholen. false = sie hat keins
+    pub(super) fn raise_app(&mut self, app: &App, now: u64) -> bool {
+        let found = self.windows.iter().rev().filter(|w| w.popup.is_none() && !w.closing && app.matches(&w.app_id)).max_by_key(|w| w.ws == self.ws).map(|w| (w.id, w.ws));
+        if let Some((id, ws)) = found {
+            self.switch_ws(ws);
+            self.restore(id, now);
+        }
+        found.is_some()
+    }
+}
+
+/// App mit Symbol im Infobereich, oft ohne Fenster (Steam, Discord)
+pub struct TrayApp {
+    pub key: String,
+    pub id: String,
+    pub name: String,
+    pub image: Option<Image>,
+}
+
+pub(super) fn is_term(app_id: &str) -> bool {
+    matches!(app_id, "terminal" | "lucent-term" | "foot" | "Alacritty" | "kitty" | "org.gnome.Console" | "org.kde.konsole")
+}
+
+/// Akku des Rechners: (Prozent, lädt). Akkus von Maus oder Controller zählen nicht.
+fn battery(dir: &str) -> Option<(u8, bool)> {
+    for d in std::fs::read_dir(dir).ok()?.flatten() {
+        let read = |f: &str| std::fs::read_to_string(d.path().join(f)).unwrap_or_default().trim().to_string();
+        if read("type") == "Battery" && read("scope") != "Device" {
+            if let Ok(p) = read("capacity").parse::<u8>() {
+                return Some((p.min(100), read("status") == "Charging"));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desk() -> Desktop {
+        let mut d = Desktop::new(1920, 1080, "");
+        d.settings = Settings::defaults();
+        d
+    }
+
+    fn click(d: &mut Desktop, r: Rect, t: u64) {
+        d.pointer_motion((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        d.button(0x110, true, t);
+        d.button(0x110, false, t);
+    }
+
+    #[test]
+    fn aufbau_und_platz() {
+        let mut d = desk();
+        let (bar, dock) = (d.bar_rect(), d.dock_rect());
+        assert_eq!((bar.x, bar.y, bar.w), (0, 0, 1920));
+        assert!(dock.x > 0 && dock.right() < 1920 && dock.bottom() <= 1080);
+        let wa = d.work_area();
+        assert!(wa.y >= bar.bottom() && wa.bottom() < dock.y);
+        // Rechts außen die Uhr; am Ende des Docks Downloads und Papierkorb
+        let kinds: Vec<_> = d.bar_items().iter().map(|i| i.kind).collect();
+        assert_eq!(kinds[kinds.len() - 2..], [BarKind::Downloads, BarKind::Trash]);
+        assert!(!kinds.contains(&BarKind::Battery), "ohne Akku keine Anzeige");
+        // Ausgeblendet gehört der Platz den Fenstern
+        d.settings.set("bar.autohide", "true");
+        assert!(d.work_area().bottom() > dock.y);
+        // Klassisch: alles wie früher in einer Leiste
+        d.settings.set("bar.design", "classic");
+        d.settings.set("bar.autohide", "false");
+        assert!(d.dock_rect().is_empty() && !d.bar_items().iter().any(|i| i.kind == BarKind::Trash));
+        // Viele Apps: nie breiter als der Bildschirm
+        let mut d = Desktop::new(800, 600, "");
+        d.settings = Settings::defaults();
+        let a = d.apps[0].clone();
+        d.apps = (0..40).map(|i| App { id: format!("a{i}"), pinned: true, ..a.clone() }).collect();
+        let r = d.dock_rect();
+        assert!(r.x >= 0 && r.right() <= 800, "{r:?}");
+    }
+
+    #[test]
+    fn menues_der_app() {
+        let mut d = desk();
+        d.settings.set("anim.enabled", "false");
+        let id = d.add_window("Text", "gedit", 500, 400, true, 0);
+        let titles = d.menu_titles();
+        assert_eq!(titles[2..], ["Datei", "Bearbeiten", "Ansicht", "Fenster", "Hilfe"]);
+        let item = |d: &Desktop, k| d.bar_items().into_iter().find(|i| i.kind == k).unwrap().rect;
+        let r = item(&d, BarKind::Menu(3));
+        click(&mut d, r, 1);
+        assert!(matches!(d.overlay, Overlay::Menu { which: 3, .. }));
+        // Offenes Menü: der Zeiger wechselt zum Nachbarn
+        let r = item(&d, BarKind::Menu(2));
+        d.pointer_motion((r.x + 5) as f32, 10.0);
+        assert!(matches!(d.overlay, Overlay::Menu { which: 2, .. }));
+        // „Rückgängig“ schickt Strg+Z, in deutscher Belegung also Taste 21
+        d.actions.clear();
+        d.menu_do(Do::Keys('z', false), 2);
+        let keys: Vec<_> = d.actions.iter().filter_map(|a| if let Action::KeyToClient(w, k, p) = a { Some((*w, *k, *p)) } else { None }).collect();
+        assert_eq!(keys, [(id, 29, true), (id, 21, true), (id, 21, false), (id, 29, false)]);
+    }
+
+    #[test]
+    fn nur_der_akku_des_rechners() {
+        let dir = std::env::temp_dir().join(format!("lucent-akku-{}", std::process::id()));
+        let put = |n: &str, f: &[(&str, &str)]| {
+            std::fs::create_dir_all(dir.join(n)).unwrap();
+            f.iter().for_each(|(k, v)| std::fs::write(dir.join(n).join(k), v).unwrap());
+        };
+        put("ps-controller", &[("type", "Battery\n"), ("scope", "Device\n"), ("capacity", "40\n")]);
+        assert_eq!(battery(dir.to_str().unwrap()), None);
+        put("BAT0", &[("type", "Battery\n"), ("capacity", "92\n"), ("status", "Charging\n")]);
+        assert_eq!(battery(dir.to_str().unwrap()), Some((92, true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

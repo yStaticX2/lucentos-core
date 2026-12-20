@@ -322,18 +322,8 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 ],
             },
         ],
-        Page::Bar => vec![Group {
-            title: "Leiste",
-            rows: vec![
-                row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
-                row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row2("Größe", "Symbole und Uhr wachsen mit", Range("bar.height", 26.0, 76.0, 0, " px")),
-                row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
-                row("Automatisch ausblenden", Switch("bar.autohide")),
-                row("Datum anzeigen", Switch("bar.clock_date")),
-                row("Sekunden anzeigen", Switch("bar.seconds")),
-            ],
-        }],
+        // Vollständig in bar_groups()
+        Page::Bar => vec![Group { title: "Aufbau", rows: vec![design_row()] }],
         Page::Windows => vec![
             Group {
                 title: "Spiele",
@@ -1660,9 +1650,43 @@ impl App {
     }
 
     /// Seite „Leiste“: Module, angeheftete Apps, Aussehen
+    /// Angeheftete und übrige Apps
+    fn bar_app_group(&mut self) -> Group {
+        use Ctl::*;
+        let apps = bar_apps();
+        let classic = self.settings.get("bar.design") == "classic";
+        let pinned = pinned_apps(&self.settings, &apps);
+        let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
+        for (i, id) in pinned.iter().enumerate() {
+            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
+            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
+            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
+            let del = Some(self.add_action(Action::PinToggle(id.clone())));
+            rows.push(row2(name, if classic { "In der Leiste" } else { "Im Dock" }, Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
+        }
+        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
+            let i = self.add_action(Action::PinToggle(id.clone()));
+            rows.push(row(name.clone(), Act("Anheften".into(), i)));
+        }
+        Group { title: if classic { "Apps in der Leiste" } else { "Apps im Dock" }, rows }
+    }
+
     fn bar_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
-        let mut groups = Vec::new();
+        let mut groups = vec![Group { title: "Aufbau", rows: vec![design_row()] }];
+        if self.settings.get("bar.design") != "classic" {
+            groups.push(Group {
+                title: "Dock",
+                rows: vec![
+                    row2("Größe", "Symbole im Dock", Range("bar.height", 26.0, 76.0, 0, " px")),
+                    row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
+                    row2("Automatisch ausblenden", "Erscheint, wenn der Zeiger den unteren Rand berührt", Switch("bar.autohide")),
+                ],
+            });
+            groups.push(self.bar_app_group());
+            groups.push(clock_group());
+            return groups;
+        }
         let layout = bar_layout(&self.settings);
         let n = layout.len();
         let mut mods = Vec::new();
@@ -1690,26 +1714,8 @@ impl App {
         add.push(row2("Standard", "Alle Module wie anfangs", Tools(vec![("Zurücksetzen", Some(reset))])));
         groups.push(Group { title: "Modul hinzufügen", rows: add });
 
-        // Apps
-        let apps = bar_apps();
-        let pinned = pinned_apps(&self.settings, &apps);
-        let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
-        for (i, id) in pinned.iter().enumerate() {
-            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
-            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
-            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
-            let del = Some(self.add_action(Action::PinToggle(id.clone())));
-            rows.push(row2(name, "In der Leiste", Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
-        }
-        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
-            let i = self.add_action(Action::PinToggle(id.clone()));
-            rows.push(row(name.clone(), Act("Anheften".into(), i)));
-        }
-        groups.push(Group { title: "Apps in der Leiste", rows });
-        groups.push(Group {
-            title: "Uhr",
-            rows: vec![row("Datum anzeigen", Switch("bar.clock_date")), row("Sekunden anzeigen", Switch("bar.seconds"))],
-        });
+        groups.push(self.bar_app_group());
+        groups.push(clock_group());
         groups.push(Group {
             title: "Aussehen",
             rows: vec![
@@ -3376,10 +3382,18 @@ fn module_name(m: &str) -> (&'static str, &'static str) {
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
         "clipboard" => ("Zwischenablage", "Verlauf des Kopierten (auch mit Super + V)"),
         "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit; Mausrad ändert die Lautstärke"),
-        "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Suche"),
+        "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Mitteilungen"),
         "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
         _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),
     }
+}
+
+fn design_row() -> Row {
+    row2("Aufbau", "Klassisch: eine Leiste für alles", Ctl::Seg("bar.design", &[("menu", "Menüleiste + Dock"), ("classic", "Klassisch")]))
+}
+
+fn clock_group() -> Group {
+    Group { title: "Uhr", rows: vec![row("Datum anzeigen", Ctl::Switch("bar.clock_date")), row("Sekunden anzeigen", Ctl::Switch("bar.seconds"))] }
 }
 
 /// Installierte Apps (ID, Name, von sich aus angeheftet) aus den .app-Dateien

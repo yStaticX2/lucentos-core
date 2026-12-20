@@ -25,6 +25,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("glass.intensity", "60"),
     ("glass.blur", "30"),
     ("glass.windows", "true"),
+    // menu = Menüleiste oben und Dock unten, classic = eine Leiste für alles
+    ("bar.design", "menu"),
     ("bar.position", "top"),
     ("bar.height", "38"),
     ("bar.margin", "8"),

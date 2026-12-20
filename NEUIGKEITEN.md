@@ -4,6 +4,14 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Neue Menüleiste oben: ganz durchsichtig, links die Menüs der aktiven App, rechts Uhr, Kontrollzentrum und Hintergrund-Apps
+- Neues Dock unten: angeheftete und geöffnete Apps, Downloads und Papierkorb
+- Die alte Leiste gibt es weiter: Einstellungen → Leiste → Aufbau „Klassisch“
+- Super+Tab zeigt alle Fenster auf einen Blick, ein Klick holt eins nach vorn
+- Zeiger auf ein App-Symbol: Live-Vorschau der Fenster, mit Schließen-Knopf
+- Mitteilungszentrale: Klick auf die Uhr oder Super+N zeigt alles gesammelt, nach App sortiert
+- Mitteilungen von Discord, Browsern und anderen Apps kommen jetzt an
+- Versionen heißen jetzt „Beta v0.5“
 - App-Symbole überall: Suche, Alt+Tab, Leiste und Menüs zeigen jetzt auch SVG-Symbole und die Symbole der Fenster selbst
 - Terminal mit allen Befehlen aus Arch Linux (bash aus dem Arch-Container), umschaltbar unter Darstellung
 - Arch-Pakete: Die Suche findet jetzt auch das AUR und installiert von dort
