@@ -253,6 +253,9 @@ impl<'a> Canvas<'a> {
     /// Rechteck füllen (mit Alpha-Mischung).
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
         let r = r.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
         let v = c.premul();
         if v >> 24 == 255 {
             for y in r.y..r.bottom() {
@@ -282,6 +285,9 @@ impl<'a> Canvas<'a> {
         let shape = RRect::new(x, y, w, h, rad, smooth);
         let bb = Rect::new(x.floor() as i32, y.floor() as i32, (x + w).ceil() as i32 - x.floor() as i32, (y + h).ceil() as i32 - y.floor() as i32)
             .intersect(&self.clip);
+        if bb.is_empty() {
+            return;
+        }
         let zone = if smooth { (rad * 1.2).min(w / 2.0).min(h / 2.0) } else { rad };
         let corner = zone.ceil() as i32 + 1;
         for py in bb.y..bb.bottom() {
@@ -448,6 +454,9 @@ impl<'a> Canvas<'a> {
     /// Bild an (x, y) einmischen.
     pub fn draw_image(&mut self, img: &Image, x: i32, y: i32, opacity: f32) {
         let dst = Rect::new(x, y, img.w, img.h).intersect(&self.clip);
+        if dst.is_empty() {
+            return;
+        }
         let f = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
         for py in dst.y..dst.bottom() {
             let sy = py - y;
@@ -472,6 +481,9 @@ impl<'a> Canvas<'a> {
     /// Bild deckend kopieren (schnell, ohne Mischung).
     pub fn copy_image(&mut self, img: &Image, x: i32, y: i32) {
         let dst = Rect::new(x, y, img.w, img.h).intersect(&self.clip);
+        if dst.is_empty() {
+            return;
+        }
         for py in dst.y..dst.bottom() {
             let s = ((py - y) * img.w + (dst.x - x)) as usize;
             let d = (py * self.stride + dst.x) as usize;
@@ -688,5 +700,55 @@ impl RRect {
     #[inline]
     pub fn coverage(&self, px: f32, py: f32) -> f32 {
         (0.5 - self.distance(px, py)).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod rand_tests {
+    use super::*;
+
+    /// Beliebige Lagen und Ausschnitte, auch ganz außerhalb: nie abstürzen, nie außerhalb zeichnen
+    #[test]
+    fn zufaellige_ausschnitte() {
+        let mut x = 7u32;
+        let mut rnd = |n: i32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % n as u32) as i32
+        };
+        let pal = crate::theme::Palette::from_settings(&crate::settings::Settings::default());
+        let mut img = Image::new(64, 64);
+        img.px.fill(0x8040_2010);
+        let wall = Image::new(120, 90);
+        for i in 0..6000 {
+            let mut frame = Image::new(120, 90);
+            frame.px.fill(0xff11_2233);
+            let clip = Rect::new(rnd(160) - 20, rnd(130) - 20, rnd(90), rnd(90));
+            let r = Rect::new(rnd(260) - 90, rnd(220) - 90, rnd(130), rnd(130));
+            let mut cv = frame.canvas();
+            cv.set_clip(clip);
+            let c = Color::WHITE.with_alpha(if i % 2 == 0 { 0.5 } else { 1.0 });
+            let rad = rnd(30) as f32;
+            match i % 10 {
+                0 | 1 => cv.draw_image(&img, r.x, r.y, 1.0),
+                2 => cv.draw_image(&img, r.x, r.y, 0.4),
+                3 => cv.fill_rect(r, c),
+                4 => cv.fill_rrect(r, rad, &Paint::Solid(c), true),
+                5 => cv.draw_image_scaled(&img, r, 1.0),
+                6 => cv.draw_image_stretch_fast(&img, r, i % 4 == 0),
+                7 => cv.copy_image(&img, r.x, r.y),
+                8 => crate::glass::blur_behind(&mut cv, r, rad, &pal),
+                _ => {
+                    crate::glass::copy_rounded(&mut cv, r, rad, &wall);
+                    crate::glass::panel(&mut cv, r, rad, &pal, true);
+                    crate::glass::rim(&mut cv, r, rad, 1.0);
+                }
+            }
+            let ok = clip.intersect(&Rect::new(0, 0, 120, 90));
+            for (j, &p) in frame.px.iter().enumerate() {
+                assert!(p == 0xff11_2233 || ok.contains(j as i32 % 120, j as i32 / 120), "Schritt {i}: {clip:?} {r:?}");
+            }
+        }
     }
 }

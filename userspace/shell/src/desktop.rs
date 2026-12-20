@@ -3547,6 +3547,9 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
 fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32, top: bool, opaque: bool) {
     let (x, y) = (body.x, body.y);
     let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip()).intersect(&body);
+    if dst.is_empty() {
+        return;
+    }
     let zone = (radius * 1.2).ceil() as i32 + 1;
     let bottom = body.bottom();
     for py in dst.y..dst.bottom() {
@@ -3647,6 +3650,36 @@ mod mac_tests {
             d.key(c, p, 0);
         }
         d.actions.iter().filter_map(|a| if let Action::KeyToClient(_, c, p) = a { Some((*c, *p)) } else { None }).collect()
+    }
+
+    #[test]
+    fn fenster_in_beliebigen_ausschnitten() {
+        let mut d = Desktop::new(640, 480, "");
+        d.settings.set("glass.windows", "true");
+        let mut cur = Image::new(64, 64);
+        cur.px.fill(0x80ff_ffff);
+        d.use_software_cursor_hot(cur.px, 4, 4);
+        for (i, alpha) in [0.0, 1.0].into_iter().enumerate() {
+            let id = d.add_window("A", "a", 260, 200, true, 0);
+            let b = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+            let mut img = Image::new(b.w, b.h);
+            img.canvas().clear(Color::WHITE.with_alpha(alpha));
+            d.set_content(id, img);
+            d.set_frame(id, Rect::new(-90 + 420 * i as i32, 300, 260, 233));
+        }
+        let mut f = Image::new(640, 480);
+        let mut x = 5u32;
+        let mut rnd = |n: i32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % n as u32) as i32
+        };
+        for i in 0..1500 {
+            d.pointer = (rnd(640) as f32, rnd(480) as f32);
+            let dmg = Rect::new(rnd(640), rnd(480), rnd(300), rnd(200)).intersect(&Rect::new(0, 0, 640, 480));
+            d.render(&mut f.canvas(), dmg, 10 + i);
+        }
     }
 
     #[test]
