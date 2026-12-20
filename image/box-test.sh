@@ -128,6 +128,16 @@ sleep 1
 kill $FF 2>/dev/null
 pkill -f firefox 2>/dev/null
 sleep 1
+# ---- Namensauflösung: ein offenes Terminal bekommt mit, wenn das Netz erst später kommt
+sudo mkdir -p /run/lucent; echo "state=connecting" | sudo tee /run/lucent/net > /dev/null
+lucent-box shell -c 'for i in $(seq 100); do getent hosts archlinux.org > /dev/null && exit 0; sleep 0.2; done; exit 1' > "$OUT/netz.log" 2>&1 &
+NP=$!
+sleep 1
+sudo cp -L /etc/resolv.conf /run/lucent/resolv.conf; sudo chmod 644 /run/lucent/resolv.conf
+wait $NP || { fehler "offenes Terminal findet nach dem Verbinden keine Adressen"; cat "$OUT/netz.log"; }
+[ "$(lucent-box run readlink /etc/resolv.conf)" = /run/lucent/resolv.conf ] || fehler "resolv.conf ist kein Verweis"
+lucent-box pacman -Sy > "$OUT/netz-pacman.log" 2>&1 || { fehler "pacman über den Verweis"; cat "$OUT/netz-pacman.log"; }
+
 # ---- Liegengebliebene Sperre von pacman: verschwindet von selbst, eine benutzte bleibt
 LCK=/data/arch/var/lib/pacman/db.lck
 sudo touch -d '1 hour ago' $LCK

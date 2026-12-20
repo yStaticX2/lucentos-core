@@ -148,10 +148,28 @@ fn enter(root: &str, apps: &str) {
     }
     drop(lock);
     let _ = std::env::set_current_dir("/");
-    // Namensauflösung vom Grundsystem übernehmen
-    put_file("/etc/resolv.conf", &resolv, 0o644);
+    link_resolv(&resolv);
     desktop_files();
     free_pacman();
+}
+
+/// Namensauflösung vom Grundsystem: ein Verweis auf die Datei von lucent-net. So stimmt sie auch
+/// in Programmen, die schon liefen, bevor das WLAN verbunden war oder gewechselt hat.
+fn link_resolv(resolv: &[u8]) {
+    const LIVE: &str = "/run/lucent/resolv.conf";
+    const ETC: &str = "/etc/resolv.conf";
+    if !Path::new("/run/lucent/net").exists() && !Path::new(LIVE).exists() {
+        // Ohne lucent-net (Testrechner): Kopie
+        return put_file(ETC, resolv, 0o644);
+    }
+    if std::fs::read_link(ETC).is_ok_and(|t| t == Path::new(LIVE)) {
+        return;
+    }
+    let tmp = "/etc/.resolv.conf.neu";
+    let _ = std::fs::remove_file(tmp);
+    if std::os::unix::fs::symlink(LIVE, tmp).and_then(|_| std::fs::rename(tmp, ETC)).is_err() {
+        put_file(ETC, resolv, 0o644);
+    }
 }
 
 /// Wurde pacman mittendrin beendet (PC ausgeschaltet, Terminal geschlossen), bleibt seine
