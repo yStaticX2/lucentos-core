@@ -631,19 +631,23 @@ fn pick_shell() -> (String, Vec<String>) {
     (std::env::var("SHELL").unwrap_or_else(|_| "/bin/lsh".into()), Vec::new())
 }
 
-/// fish: gleicher schlichter Prompt wie lsh, ohne Begrüßung (nur anlegen, nie überschreiben)
+/// fish: gleicher schlichter Prompt wie lsh, ohne Begrüßung (Geändertes nie überschreiben)
 fn fish_config() {
     let Ok(home) = std::env::var("HOME") else { return };
     let files = [
         (
             "functions/fish_prompt.fish",
-            "function fish_prompt\n    set -l last $status\n    set_color --bold normal\n    echo -n 'LucentOS '\n    if test $last -eq 0\n        set_color 0A84FF\n    else\n        set_color red\n    end\n    echo -n '❯ '\n    set_color normal\nend\n",
+            "function fish_prompt\n    set -l last $status\n    set_color --bold normal\n    echo -n 'VitreOS '\n    if test $last -eq 0\n        set_color 0A84FF\n    else\n        set_color red\n    end\n    echo -n '❯ '\n    set_color normal\nend\n",
         ),
         ("conf.d/lucent.fish", "set -g fish_greeting ''\n"),
     ];
     for (name, text) in files {
         let p = format!("{home}/.config/fish/{name}");
-        if std::path::Path::new(&p).exists() {
+        if let Ok(old) = std::fs::read_to_string(&p) {
+            // Nur unsere eigene, unveränderte Datei bekommt den neuen Namen
+            if old != text && old == text.replace("VitreOS", "LucentOS") {
+                let _ = std::fs::write(&p, text);
+            }
             continue;
         }
         if let Some(dir) = std::path::Path::new(&p).parent() {

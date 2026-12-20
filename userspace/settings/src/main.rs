@@ -59,7 +59,7 @@ const PAGES: [(Page, &str); 13] = [
     (Page::Apps, "Apps"),
     (Page::Account, "Konto"),
     (Page::Power, "Energie"),
-    (Page::About, "Über LucentOS"),
+    (Page::About, "Über VitreOS"),
 ];
 
 enum Ctl {
@@ -299,7 +299,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             },
             Group {
                 title: "Terminal",
-                rows: vec![row2("Shell", "fish vorher unter Apps installieren", Seg("term.shell", &[("lsh", "LucentOS"), ("fish", "fish")]))],
+                rows: vec![row2("Shell", "fish vorher unter Apps installieren", Seg("term.shell", &[("lsh", "VitreOS"), ("fish", "fish")]))],
             },
             Group {
                 title: "Farben",
@@ -419,7 +419,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group {
                     title: "System",
                     rows: vec![
-                        row("Name", Text("LucentOS Core".into())),
+                        row("Name", Text("VitreOS".into())),
                         row("Version", Text(os_version())),
                         row("Kernel", Text(format!("Linux {}", read_trim("/proc/sys/kernel/osrelease")))),
                         row("Rechnername", Text(read_trim("/etc/hostname"))),
@@ -1510,7 +1510,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// „Über LucentOS“: auf eine Festplatte installieren
+    /// „Über VitreOS“: auf eine Festplatte installieren
     fn install_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
         let mut rows = Vec::new();
@@ -1564,7 +1564,7 @@ impl App {
                         u.push(row2("Update installieren", sub, Act("Herunterladen".into(), all)));
                     }
                     "aktuell" => {
-                        u.push(row2("LucentOS ist aktuell", format!("Installiert: {}", os_version()), Badge("Aktuell", Tone::Ok)));
+                        u.push(row2("VitreOS ist aktuell", format!("Installiert: {}", os_version()), Badge("Aktuell", Tone::Ok)));
                         u.push(row2("Nach Updates suchen", checked_ago(&get("geprueft")), Act("Jetzt prüfen".into(), check)));
                     }
                     "fehler" => {
@@ -2084,7 +2084,7 @@ impl App {
                 self.sys_ready = true;
                 ("Update geprüft und bereit – Neustart zum Übernehmen. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true)
             }
-            (Action::UpdateAll, false) if err.contains("ist aktuell") => ("LucentOS ist aktuell".into(), true),
+            (Action::UpdateAll, false) if err.contains("ist aktuell") => ("VitreOS ist aktuell".into(), true),
             (Action::AppsUpdate, true) if self.sys_ready => ("System und Apps aktualisiert – Neustart zum Übernehmen".into(), true),
             (Action::AppsUpdate, true) => ("Apps sind auf dem neuesten Stand".into(), true),
             (Action::TokenSave | Action::TokenStick, true) => {
@@ -2676,7 +2676,7 @@ mod gal_net {
     use std::io::Read;
     use std::sync::mpsc::Sender;
 
-    const AGENT: (&str, &str) = ("user-agent", "LucentOS/0.1 (Hintergrund-Galerie)");
+    const AGENT: (&str, &str) = ("user-agent", "VitreOS (Hintergrund-Galerie)");
 
     fn fetch(url: &str) -> Result<Vec<u8>, String> {
         let roots = lucent_crypto::x509::Roots::load(&std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| lucent_fetch::ROOTS.into()));
@@ -3491,7 +3491,7 @@ mod store_net {
     use std::io::Read;
 
     const BASE: &str = "https://flathub.org/api/v2";
-    const AGENT: (&str, &str) = ("user-agent", "LucentOS/0.1 (Store)");
+    const AGENT: (&str, &str) = ("user-agent", "VitreOS (Store)");
 
     fn roots() -> lucent_crypto::x509::Roots {
         lucent_crypto::x509::Roots::load(&std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| lucent_fetch::ROOTS.into()))

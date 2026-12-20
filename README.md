@@ -1,4 +1,4 @@
-# LucentOS Core
+# VitreOS
 
 Ein eigenes Betriebssystem auf Basis des Linux-Kernels. Alles oberhalb des Kernels ist selbst
 geschrieben (Rust, ohne libc-Crate): Startsystem, Compositor mit Pill-Leiste, Glas-Effekten und

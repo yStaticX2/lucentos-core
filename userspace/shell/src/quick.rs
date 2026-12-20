@@ -588,7 +588,7 @@ impl Desktop {
 
 // ---------------------------------------------------------------------- Neuigkeiten nach Updates
 
-/// Inhalt des Fensters „Neu in LucentOS“
+/// Inhalt des Fensters „Neu in VitreOS“
 #[derive(Clone)]
 pub struct News {
     pub build: String,
@@ -759,7 +759,7 @@ impl Desktop {
         let isz = self.px(22.0);
         self.icons.draw(cv, Icon::Up, r.x + self.px(28.0) + (ic - isz) / 2, r.y + self.px(26.0) + (ic - isz) / 2, isz, Color::WHITE);
         let tx = x + self.px(54.0) as f32;
-        b.draw(cv, tx, (r.y + self.px(44.0)) as f32, "LucentOS wurde aktualisiert", 18.0 * s, self.pal.text);
+        b.draw(cv, tx, (r.y + self.px(44.0)) as f32, "VitreOS wurde aktualisiert", 18.0 * s, self.pal.text);
         // „0.1 (2026-12-17, abc1234)“ → „Version 0.1 · Stand 17.12.2026“
         let ver = n.version.split(" (").next().unwrap_or(&n.version);
         let sub = if n.title.is_empty() { format!("Version {ver} · Build {}", n.build) } else { format!("Version {ver} · Stand {}", n.title) };

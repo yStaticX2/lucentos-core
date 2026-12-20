@@ -1,10 +1,10 @@
 # Updates einrichten
 
-Ab jetzt kommen neue Fassungen von LucentOS als Update – wie bei Arch mit `pacman -Syu`,
-nur mit Knopf: **Einstellungen → Über LucentOS → Updates → Aktualisieren**. Das aktualisiert
+Ab jetzt kommen neue Fassungen von VitreOS als Update – wie bei Arch mit `pacman -Syu`,
+nur mit Knopf: **Einstellungen → Über VitreOS → Updates → Aktualisieren**. Das aktualisiert
 das System und (falls eingerichtet) die Apps aus dem Arch-Container. Danach einmal neu starten.
 
-- LucentOS sieht 3 Minuten nach dem Start und dann alle 6 Stunden nach, ob es etwas Neues
+- VitreOS sieht 3 Minuten nach dem Start und dann alle 6 Stunden nach, ob es etwas Neues
   gibt, und meldet sich dann mit „Update verfügbar“.
 - Jedes Update ist signiert; ohne passende Signatur wird nichts installiert.
 - Startet ein Update nicht sauber, kommt beim nächsten Einschalten automatisch die alte
@@ -42,11 +42,11 @@ anlegen und wie unten eintragen.
 Deine jetzige Installation kennt die Online-Updates noch nicht. Deshalb kommt das erste
 Update vom Stick:
 
-1. Stick in den PC → **Einstellungen → Über LucentOS → Updates → Von USB-Stick → Suchen**
+1. Stick in den PC → **Einstellungen → Über VitreOS → Updates → Von USB-Stick → Suchen**
 2. **Jetzt neu starten**. Nach etwa 40 Sekunden ist das Update übernommen.
-3. Wieder **Einstellungen → Über LucentOS → Updates → Lesezugang → Vom USB-Stick lesen**
+3. Wieder **Einstellungen → Über VitreOS → Updates → Lesezugang → Vom USB-Stick lesen**
    (oder den Token von Hand ins Feld tippen und **Speichern**)
-4. LucentOS prüft sofort und zeigt „LucentOS ist aktuell“ bzw. „Update verfügbar“.
+4. VitreOS prüft sofort und zeigt „VitreOS ist aktuell“ bzw. „Update verfügbar“.
 
 Danach braucht es den Stick nicht mehr – künftige Updates kommen übers Internet.
 Die Datei `lucentos-zugang.txt` am besten vom Stick löschen.

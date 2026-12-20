@@ -31,7 +31,7 @@
   andocken (Ziehen an den Rand, Super+Pfeile, Doppelklick auf Titelzeile maximiert),
   4 Arbeitsflächen (Super+1–4, mit Umschalt Fenster verschieben, Punkte in der Leiste)
 - Fremde Wayland-Apps: xkb-Belegung, Popup-Menüs, Unterflächen, Zwischenablage,
-  xdg-decoration (GTK zeichnet selbst, foot/eigene Apps bekommen die LucentOS-Titelzeile);
+  xdg-decoration (GTK zeichnet selbst, foot/eigene Apps bekommen die VitreOS-Titelzeile);
   in CI geprüft mit foot, gtk4-demo und gtk4-widget-factory (`lucent-shell --headless`)
 - Apps aus Arch: `lucent-box` (Arch-Container auf /data, pacman + yay/AUR, sudo mit dem
   Systempasswort, D-Bus-Sitzungsbus und PipeWire je Sitzung, Startmenü-Einträge mit echten
@@ -52,7 +52,7 @@
   Realtek RTL8852BE/CE/8922AE. In CI gegen hostapd geprüft (mac80211_hwsim, eigener
   Netzwerk-Namensraum): Suche, falsches Passwort, Verbinden, DHCP, Ping, Neustart, offenes Netz,
   WPA3 (falsches/richtiges Passwort, DHCP, Ping)
-- Updates (Einstellungen → Über LucentOS → Updates, oder `lucent-install aktualisieren [QUELLE]`):
+- Updates (Einstellungen → Über VitreOS → Updates, oder `lucent-install aktualisieren [QUELLE]`):
   Quelle USB-Stick (FAT32 mit `lucentos-update.efi` + `.sig`) oder http(s)-Adresse. Der Kernel
   muss mit dem Update-Schlüssel signiert sein (ECDSA P-256, öffentlicher Teil in
   /etc/lucent/update-key). Er wird als `lucent-neu.efi` abgelegt und nur einmal gestartet
@@ -62,7 +62,7 @@
   CI signiert jedes Image; echte Updates brauchen das Geheimnis UPDATE_SIGNING_KEY
   (sonst Wegwerf-Schlüssel nur für den Test). In CI per QEMU geprüft (falsche Signatur
   abgelehnt, Update gestartet und übernommen)
-- Installer `lucent-install` (Einstellungen → Über LucentOS): legt GPT, EFI-Partition (FAT32,
+- Installer `lucent-install` (Einstellungen → Über VitreOS): legt GPT, EFI-Partition (FAT32,
   eigener Formatierer) und Datenpartition (ext4-Vorlage, wächst online) an, kopiert den Kernel,
   übernimmt Einstellungen, Passwort, WLAN, Dateien und Apps und setzt einen eigenen
   UEFI-Starteintrag (efivarfs) mit `lucent.data=<GUID>`; lucent-init nimmt dann genau diese

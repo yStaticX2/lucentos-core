@@ -1174,14 +1174,14 @@ impl Server {
                 Obj::Seat
             }
             5 => {
-                c.conn.send(id, 0, Args::new().i(0).i(0).i(0).i(0).i(0).s("LucentOS").s("Bildschirm").i(0));
+                c.conn.send(id, 0, Args::new().i(0).i(0).i(0).i(0).i(0).s("VitreOS").s("Bildschirm").i(0));
                 c.conn.send(id, 1, Args::new().u(3).i(w).i(h).i(mhz));
                 if v >= 2 {
                     c.conn.send(id, 3, Args::new().i(scale_int));
                 }
                 if v >= 4 {
                     c.conn.send(id, 4, Args::new().s("LUCENT-1"));
-                    c.conn.send(id, 5, Args::new().s("LucentOS Bildschirm"));
+                    c.conn.send(id, 5, Args::new().s("VitreOS Bildschirm"));
                 }
                 if v >= 2 {
                     c.conn.send(id, 2, Args::new());

@@ -1,11 +1,15 @@
-# LucentOS Core – Architektur
+# VitreOS – Architektur
 
-LucentOS Core ist ein eigenes Betriebssystem auf Basis des **Linux-Kernels**. Alles oberhalb
+VitreOS ist ein eigenes Betriebssystem auf Basis des **Linux-Kernels**. Alles oberhalb
 des Kernels ist selbst geschrieben: kein Arch, keine Distribution, kein systemd, kein Hyprland,
 kein wlroots, kein GTK/Qt.
 
 Leitlinie: **so wenig Ressourcen wie möglich.** Im Leerlauf soll das System 0 % CPU brauchen
 und mit deutlich unter 100 MB RAM auskommen.
+
+> **Name:** Bis Version 0.2 hieß das System „LucentOS Core“. Intern heißt weiter vieles `lucent…`
+> (Programme, `/home/lucent`, `lucentos-update.efi`). UEFI-Eintrag, EFI-Ordner und Partition heißen
+> weiter `LucentOS`: Daran finden Updates eine vorhandene Installation. Nicht umbenennen.
 
 ## Schichten
 

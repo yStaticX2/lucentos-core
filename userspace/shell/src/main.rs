@@ -102,7 +102,7 @@ fn preview(args: &[String]) {
             let mut img = Image::new(1100, 560);
             if let Some(f) = lucent_ui::font::Fonts::load(fonts).mono {
                 for i in 0..24 {
-                    f.draw(&mut img.canvas(), 12.0, 24.0 + i as f32 * 22.0, &"LucentOS ❯ lucent-files --laufwerk sda sdb ".repeat(3), 15.0, lucent_ui::Color::WHITE);
+                    f.draw(&mut img.canvas(), 12.0, 24.0 + i as f32 * 22.0, &"VitreOS ❯ lucent-files --laufwerk sda sdb ".repeat(3), 15.0, lucent_ui::Color::WHITE);
                 }
             }
             d.set_content(id, img);

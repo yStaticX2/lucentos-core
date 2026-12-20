@@ -547,7 +547,7 @@ impl Xwm {
         self.change_prop(root, check, ATOM_WINDOW, &[wid]);
         let name = self.atom("_NET_WM_NAME");
         let utf8 = self.atom("UTF8_STRING");
-        self.change_prop_bytes(wid, name, utf8, b"LucentOS");
+        self.change_prop_bytes(wid, name, utf8, b"VitreOS");
         let supported: Vec<u32> = [
             "_NET_SUPPORTED",
             "_NET_SUPPORTING_WM_CHECK",
