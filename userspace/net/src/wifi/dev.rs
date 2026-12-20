@@ -54,6 +54,24 @@ fn better_band(cur: &Bss, scan: &[Bss], weak: &[[u8; 6]]) -> Option<Bss> {
     scan.iter().filter(|b| b.ssid == cur.ssid && b.freq > 4000 && b.signal >= -68 && kind(&b.sec) == kind(&cur.sec) && !weak.contains(&b.bssid)).max_by_key(|b| b.signal).cloned()
 }
 
+/// Eine Verbindung, die eben noch stand: das Passwort stimmt also
+struct Held {
+    ssid: Vec<u8>,
+    bssid: [u8; 6],
+    until: Instant,
+}
+
+/// Was ein Fehlversuch nach sich zieht: ob das ganze Netz kurz gesperrt wird, und wie viele
+/// Sekunden der Zugangspunkt gemieden wird. Stand das Netz eben noch, ist nur dieser eine
+/// Zugangspunkt weg (Router startet neu, Kanalwechsel): gleich den anderen nehmen, und den
+/// bisherigen so kurz meiden, dass ihn die zweite Suche nach dem schnellen Band wieder findet.
+fn setback(held: Option<&Held>, ssid: &[u8], bssid: [u8; 6], now: Instant) -> (bool, u64) {
+    match held.filter(|h| h.until > now && h.ssid == ssid) {
+        Some(h) => (false, if h.bssid == bssid { 90 } else { 600 }),
+        None => (true, 600),
+    }
+}
+
 #[derive(Clone)]
 pub struct Saved {
     pub ssid: Vec<u8>,
@@ -94,6 +112,8 @@ pub struct Wifi {
     /// Abbrüche einer stehenden Verbindung: Zeitpunkte und Anzahl seit dem Start
     drops: Vec<Instant>,
     dropped: u32,
+    /// Gilt für genau einen Fehlversuch, sonst ginge es ohne Pause immer weiter
+    held: Option<Held>,
     /// Auf 2,4 GHz gelandet: wann (und wie oft noch) nach dem schnellen Band gesehen wird
     better: Vec<Instant>,
     looked: bool,
@@ -146,6 +166,7 @@ impl Wifi {
             last: [0; 6],
             weak: Vec::new(),
             drops: Vec::new(),
+            held: None,
             dropped: 0,
             better: Vec::new(),
             looked: false,
@@ -678,13 +699,26 @@ impl Wifi {
     }
 
     /// Den letzten Zugangspunkt eine Weile nur nehmen, wenn es keinen anderen gibt
-    fn avoid_last(&mut self) {
-        self.weak.push((self.last, Instant::now() + Duration::from_secs(600)));
+    fn avoid_last(&mut self, ssid: &[u8]) -> bool {
+        let now = Instant::now();
+        let (block, secs) = setback(self.held.take().as_ref(), ssid, self.last, now);
+        self.weak.push((self.last, now + Duration::from_secs(secs)));
+        block
+    }
+
+    fn hold(&mut self) {
+        if let State::Connected { bss, .. } = &self.state {
+            self.held = Some(Held { ssid: bss.ssid.clone(), bssid: bss.bssid, until: Instant::now() + Duration::from_secs(60) });
+        }
     }
 
     fn fail(&mut self, ssid: &[u8]) {
-        self.avoid_last();
+        let block = self.avoid_last(ssid);
         self.to_idle();
+        if !block {
+            self.next_scan = Some(Instant::now() + Duration::from_millis(300));
+            return;
+        }
         self.blocked.push((ssid.to_vec(), Instant::now() + Duration::from_secs(30)));
         if self.pending.as_ref().is_some_and(|p| p.ssid == ssid) {
             self.pending = None;
@@ -704,6 +738,7 @@ impl Wifi {
         };
         log(&format!("{}: verbunden mit „{}“", self.ifc.name, ssid_text(&bss.ssid)));
         self.error = None;
+        self.held = None;
         if let Some(p) = self.pending.take().filter(|p| p.ssid == bss.ssid) {
             self.saved.retain(|s| s.ssid != p.ssid);
             self.saved.insert(0, p);
@@ -736,6 +771,8 @@ impl Wifi {
         let Some(want) = self.saved.iter().find(|s| s.ssid == new.ssid).cloned() else { return };
         log(&format!("{}: wechsle von {} auf {} MHz", self.ifc.name, bss.freq, new.freq));
         self.better.clear();
+        // Klappt es dort nicht, gleich zurück auf das bisherige Band
+        self.hold();
         self.disconnect();
         self.connect(new, want);
     }
@@ -745,6 +782,7 @@ impl Wifi {
     fn lost(&mut self) {
         let now = Instant::now();
         self.dropped += 1;
+        self.hold();
         self.drops.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
         self.drops.push(now);
         if self.drops.len() >= 3 {
@@ -918,7 +956,7 @@ impl Wifi {
                             if self.ready() {
                                 self.lost();
                             } else {
-                                self.avoid_last();
+                                self.avoid_last(&ssid);
                             }
                             self.to_idle();
                             self.next_scan = Some(Instant::now() + Duration::from_millis(300));
@@ -976,6 +1014,21 @@ mod tests {
         assert!(better_band(&cur, &all, &[[2; 6]]).is_none());
         // Schon auf dem schnellen Band: bleiben
         assert!(better_band(&all[1], &all, &[]).is_none());
+    }
+
+    #[test]
+    fn ausfall_ist_kein_falsches_passwort() {
+        let now = Instant::now();
+        let h = Held { ssid: b"Heim".to_vec(), bssid: [2; 6], until: now + Duration::from_secs(60) };
+        // Der Zugangspunkt fiel aus: Netz nicht sperren, und vor der zweiten Suche wieder frei
+        let (block, secs) = setback(Some(&h), b"Heim", [2; 6], now);
+        assert!(!block && secs > BETTER[0] && secs < BETTER[1]);
+        // Umzug auf 5 GHz misslungen: gleich zurück, aber nicht alle zwei Minuten neu versuchen
+        assert_eq!(setback(Some(&h), b"Heim", [3; 6], now), (false, 600));
+        // Anderes Netz, zu lange her oder nie verbunden: wie bisher
+        assert_eq!(setback(Some(&h), b"Nachbar", [2; 6], now), (true, 600));
+        assert_eq!(setback(Some(&h), b"Heim", [2; 6], now + Duration::from_secs(61)), (true, 600));
+        assert_eq!(setback(None, b"Heim", [2; 6], now), (true, 600));
     }
 
     #[test]
