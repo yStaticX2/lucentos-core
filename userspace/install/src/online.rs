@@ -198,7 +198,7 @@ pub fn download() -> (Vec<u8>, Vec<u8>) {
     step("Nach Updates suchen");
     let o = offer().unwrap_or_else(|e| die(&e));
     if !o.is_newer() {
-        die(&format!("LucentOS ist aktuell ({})", local_build()));
+        die(&format!("VitreOS ist aktuell ({})", local_build()));
     }
     step(&format!("Update herunterladen ({})", o.version));
     let dir = format!("{}/laden", crate::WORK);

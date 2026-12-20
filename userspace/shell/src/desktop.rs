@@ -291,7 +291,7 @@ pub struct Desktop {
     shot_done: Option<Image>,
     /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
     mode_confirm: Option<(String, u64)>,
-    /// Fenster „LucentOS wurde aktualisiert“
+    /// Fenster „VitreOS wurde aktualisiert“
     news: Option<quick::News>,
     net: NetInfo,
     next_id: u32,
@@ -536,7 +536,7 @@ impl Desktop {
             if get("stand") == "neu" && build != self.update_seen {
                 self.update_seen = build;
                 if !self.settings.bool("notifications.dnd") {
-                    self.notes.push("update", "Update verfügbar", "Einstellungen → Über LucentOS → Aktualisieren");
+                    self.notes.push("update", "Update verfügbar", "Einstellungen → Über VitreOS → Aktualisieren");
                 }
             }
         }

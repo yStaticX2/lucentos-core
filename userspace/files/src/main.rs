@@ -967,7 +967,7 @@ impl App {
         } else if pack::archive::kind(&e.name).is_some() {
             self.start(Job::extract(p));
         } else if pack::archive::unsupported(&e.name) {
-            self.status = Some((format!("„{}“: dieses Archivformat kann LucentOS noch nicht entpacken", e.name), false));
+            self.status = Some((format!("„{}“: dieses Archivformat kann VitreOS noch nicht entpacken", e.name), false));
         } else {
             match fsops::open_with_app(&p) {
                 Ok(app) => self.status = Some((format!("Geöffnet mit {app}"), true)),

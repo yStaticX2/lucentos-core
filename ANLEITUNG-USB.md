@@ -1,9 +1,9 @@
 > **Neu: ISO.** In der Vorabversion „test“ liegt auch `lucentos-core.iso` (UEFI). Sie lässt sich
 > mit Rufus, Ventoy, balenaEtcher oder `dd` auf einen USB-Stick schreiben, in VirtualBox/VMware
 > starten (EFI einschalten!) oder auf DVD brennen. Von der ISO läuft das System im Arbeitsspeicher;
-> dauerhaft wird es erst nach „Einstellungen → Über LucentOS → Installieren“.
+> dauerhaft wird es erst nach „Einstellungen → Über VitreOS → Installieren“.
 
-# LucentOS Core auf dem eigenen PC testen
+# VitreOS auf dem eigenen PC testen
 
 Das Image ist klein (unter 150 MB). Beim ersten Start wächst die Datenpartition auf den
 ganzen Stick. **Alles auf dem Stick wird gelöscht.** Die Festplatten im PC bleiben
@@ -47,7 +47,7 @@ Alternativ ohne Terminal: balenaEtcher, Image wählen, Stick wählen, „Flash�
 3. Maus, Tastatur, deutsche Tasten (ä ö ü ß, @ mit AltGr+Q)
 4. Netzwerk: Kabel, dann WLAN (Klick aufs Symbol oben rechts)
 5. Terminal öffnen (Super-Taste, „te“, Enter), `fetch` eingeben
-6. Einstellungen → Über LucentOS: Prozessor und Speicher richtig erkannt?
+6. Einstellungen → Über VitreOS: Prozessor und Speicher richtig erkannt?
 7. Ton (noch ungetestet auf echter Hardware)
 8. Ausschalten und Neustart über das Menü
 
@@ -62,5 +62,5 @@ wechseln (anderer DisplayPort/HDMI), Foto von allem, was zu sehen ist.
 
 ## Installieren (erst wenn der Test gut aussieht)
 
-Einstellungen → Über LucentOS → „Auf Festplatte installieren“. Die gewählte Platte wird
+Einstellungen → Über VitreOS → „Auf Festplatte installieren“. Die gewählte Platte wird
 **komplett gelöscht** – am besten eine freie SSD nehmen, nicht die mit Windows/Arch.

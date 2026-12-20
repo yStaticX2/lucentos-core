@@ -193,7 +193,7 @@ pub extern "C" fn init(w: i32, h: i32, zone_minutes: i32) {
     let start = unsafe { lucent_now_ms() };
     let mut web = Web { desk, frame: Image::new(w, h), start, settings: None, changed: true, next_status: 0 };
     let now = web.now();
-    web.desk.notify("system", "Willkommen bei LucentOS Core", "Browser-Vorschau – derselbe Code wie im System", now);
+    web.desk.notify("system", "Willkommen bei VitreOS", "Browser-Vorschau – derselbe Code wie im System", now);
     WEB.with(|x| *x.borrow_mut() = Some(web));
 }
 

@@ -112,7 +112,7 @@ impl Settings {
         if let Some(dir) = std::path::Path::new(&path).parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut out = String::from("# LucentOS Einstellungen – wird von „Einstellungen“ geschrieben, darf aber von Hand bearbeitet werden.\n");
+        let mut out = String::from("# VitreOS Einstellungen – wird von „Einstellungen“ geschrieben, darf aber von Hand bearbeitet werden.\n");
         for (k, v) in &self.values {
             out.push_str(&format!("{k} = {v}\n"));
         }

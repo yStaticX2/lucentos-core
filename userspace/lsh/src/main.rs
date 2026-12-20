@@ -28,7 +28,7 @@ fn main() {
     }
     let interactive = args.len() < 2;
     if interactive {
-        println!("{C_ACCENT}◆{C_RESET} {C_BOLD}LucentOS Core{C_RESET}  –  {C_DIM}„help“ zeigt alle Befehle{C_RESET}");
+        println!("{C_ACCENT}◆{C_RESET} {C_BOLD}VitreOS{C_RESET}  –  {C_DIM}„help“ zeigt alle Befehle{C_RESET}");
     }
     let stdin = io::stdin();
     let mut status = 0;
@@ -47,10 +47,10 @@ fn main() {
     }
 }
 
-/// Schlicht: nur „LucentOS ❯“ (Pfeil rot, wenn der letzte Befehl fehlschlug)
+/// Schlicht: nur „VitreOS ❯“ (Pfeil rot, wenn der letzte Befehl fehlschlug)
 fn prompt(status: i32) -> String {
     let mark = if status == 0 { format!("{C_ACCENT}❯{C_RESET}") } else { format!("{C_RED}❯{C_RESET}") };
-    format!("\x1b[1mLucentOS{C_RESET} {mark} ")
+    format!("\x1b[1mVitreOS{C_RESET} {mark} ")
 }
 
 /// Zeile ausführen: Befehle mit `;` oder `&&` getrennt.
@@ -177,7 +177,7 @@ fn run(mut words: Vec<String>) -> i32 {
             }
             Ok(())
         }
-        "uname" => writeln!(out, "LucentOS Core {} {}", read_trim("/proc/sys/kernel/osrelease"), std::env::consts::ARCH).map_err(|e| e.to_string()),
+        "uname" => writeln!(out, "VitreOS {} {}", read_trim("/proc/sys/kernel/osrelease"), std::env::consts::ARCH).map_err(|e| e.to_string()),
         "uptime" => writeln!(out, "läuft seit {}", uptime()).map_err(|e| e.to_string()),
         "free" => free(&mut out),
         "ps" => ps(&mut out),
@@ -444,7 +444,7 @@ fn fetch(out: &mut dyn Write) -> Result<(), String> {
     let user = std::env::var("USER").unwrap_or_else(|_| "lucent".into());
     let info = [
         format!("{C_BOLD}{user}{C_RESET}@{C_BOLD}lucentos{C_RESET}"),
-        format!("{C_ACCENT}System{C_RESET}    LucentOS Core {}", std::env::consts::ARCH),
+        format!("{C_ACCENT}System{C_RESET}    VitreOS {}", std::env::consts::ARCH),
         format!("{C_ACCENT}Kernel{C_RESET}    Linux {}", read_trim("/proc/sys/kernel/osrelease")),
         format!("{C_ACCENT}Laufzeit{C_RESET}  {}", uptime()),
         format!("{C_ACCENT}Shell{C_RESET}     lsh · Terminal lucent-term"),

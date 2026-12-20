@@ -1,9 +1,10 @@
-# Neuigkeiten in LucentOS
+# Neuigkeiten in VitreOS
 
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Neuer Name: Aus LucentOS wird VitreOS. Deine Apps, Dateien und Einstellungen bleiben, wie sie sind
 - Animationen sind jetzt echte Federn wie bei Apple: unterbrochene Bewegungen behalten ihren Schwung
 - Fenster gleiten beim Loslassen mit Schwung weiter und federn am Bildschirmrand zurück
 - Regler und Listen geben am Ende nach wie ein Gummiband, Scrollen gleitet weich
