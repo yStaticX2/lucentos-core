@@ -128,6 +128,22 @@ sleep 1
 kill $FF 2>/dev/null
 pkill -f firefox 2>/dev/null
 sleep 1
+# ---- Liegengebliebene Sperre von pacman: verschwindet von selbst, eine benutzte bleibt
+LCK=/data/arch/var/lib/pacman/db.lck
+sudo touch -d '1 hour ago' $LCK
+lucent-box pacman -Sy > "$OUT/sperre.log" 2>&1 || { fehler "alte pacman-Sperre blockiert"; cat "$OUT/sperre.log"; }
+sudo test -e $LCK && fehler "pacman-Sperre liegt noch da"
+mkfifo "$OUT/sperre.fifo"
+lucent-box pacman -S cowsay < "$OUT/sperre.fifo" > "$OUT/sperre2.log" 2>&1 &
+SP=$!
+exec 7> "$OUT/sperre.fifo"
+for i in $(seq 100); do sudo test -e $LCK && break; sleep 0.2; done
+sudo touch -c -d '1 hour ago' $LCK
+lucent-box run true
+sudo test -e $LCK || { fehler "Sperre einer laufenden Installation entfernt"; cat "$OUT/sperre2.log"; }
+echo n >&7; exec 7>&-; wait $SP
+rm -f "$OUT/sperre.fifo"
+
 # ---- App-Verwaltung: lucent-box suche/installieren/entfernen und die Einstellungen
 echo "== App-Verwaltung"
 lucent-box suche gnome-calculator | head -3

@@ -151,6 +151,27 @@ fn enter(root: &str, apps: &str) {
     // Namensauflösung vom Grundsystem übernehmen
     put_file("/etc/resolv.conf", &resolv, 0o644);
     desktop_files();
+    free_pacman();
+}
+
+/// Wurde pacman mittendrin beendet (PC ausgeschaltet, Terminal geschlossen), bleibt seine
+/// Sperrdatei liegen und jede weitere Installation scheitert. Weg damit, aber nur, wenn
+/// wirklich kein Programm mehr mit der Paketdatenbank arbeitet.
+fn free_pacman() {
+    const LOCK: &str = "/var/lib/pacman/db.lck";
+    let Ok(meta) = std::fs::symlink_metadata(LOCK) else { return };
+    // Ganz frisch: da fängt gerade jemand an (Zeit in der Zukunft: Uhr wurde gestellt, also alt)
+    if meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < 10) {
+        return;
+    }
+    let Ok(procs) = std::fs::read_dir("/proc") else { return };
+    let busy = procs.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).any(|e| {
+        let is = |f: &str, t: &str| std::fs::read(e.path().join(f)).is_ok_and(|d| String::from_utf8_lossy(&d).contains(t));
+        is("comm", "pacman") || is("maps", "libalpm.so")
+    });
+    if !busy && std::fs::remove_file(LOCK).is_ok() {
+        eprintln!("lucent-box: alte Sperre von pacman entfernt");
+    }
 }
 
 /// Datei im Container anlegen, falls ihr Inhalt abweicht

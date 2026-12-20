@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- pacman: Nach einer abgebrochenen Installation bleibt die Paketdatenbank nicht mehr gesperrt
 - Store neu gestaltet: App des Tages, Kategorien, und jede App hat eine eigene Seite mit Bildern, Größe und Beschreibung
 - Neue App Mail: lesen, schreiben, antworten, Anhänge. Geht mit Gmail, GMX, Web.de, iCloud, Yahoo, Posteo und vielen anderen, nicht mit Outlook und T-Online
 - Neue App Notizen: sichert von selbst, durchsuchbar, alles liegt als Textdatei in Dokumente → Notizen
