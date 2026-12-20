@@ -47,6 +47,13 @@ fn lerp(a: u32, b: u32, t: u32) -> u32 {
     rb | ag
 }
 
+#[inline(always)]
+pub fn solid(d: u32, c: u32, k: u32) -> u32 {
+    let rb = (d & LO) * k >> 8 & LO;
+    let g = (d >> 8 & 0xff) * k & 0xff00;
+    0xff00_0000 | ((rb | g) + (c & 0x00ff_ffff))
+}
+
 wide! {
     /// `src` (vormultipliziert) über `dst` mischen
     pub fn blend(dst: &mut [u32], src: &[u32]) {
@@ -91,6 +98,39 @@ wide! {
             o[3] = lerp(w[0], w[1], 224);
         }
         out[n * 4..n * 4 + 4].fill(line[n - 1]);
+    }
+
+    /// Zwei Farbschichten (vormultipliziert, `k` = 256 − Deckkraft) über eine deckende Zeile
+    pub fn tint(dst: &mut [u32], src: &[u32], c1: u32, k1: u32, c2: u32, k2: u32) {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = solid(solid(s, c1, k1), c2, k2);
+        }
+    }
+
+    /// Waagerechte Unschärfe über je drei Pixel; die beiden Randpixel macht der Aufrufer
+    pub fn blur3(out: &mut [u32], src: &[u32]) {
+        let n = out.len();
+        if n < 3 {
+            return;
+        }
+        let recip = (1u32 << 23).div_ceil(3);
+        let (a, b, c) = (&src[..n - 2], &src[1..n - 1], &src[2..n]);
+        let out = &mut out[1..n - 1];
+        for i in 0..out.len() {
+            let rb = (a[i] & LO) + (b[i] & LO) + (c[i] & LO);
+            let ag = (a[i] >> 8 & LO) + (b[i] >> 8 & LO) + (c[i] >> 8 & LO);
+            out[i] = mean(rb, ag, recip);
+        }
+    }
+
+    /// Eine Farbe durch eine Maske (0..=255) einmischen
+    pub fn mask(dst: &mut [u32], m: &[u8], c: u32) {
+        for (d, &m) in dst.iter_mut().zip(m) {
+            let f = m as u32 + (m as u32 >> 7);
+            let rb = (c & LO) * f >> 8 & LO;
+            let ag = (c >> 8 & LO) * f & HI;
+            *d = over(*d, rb | ag);
+        }
     }
 
     /// Je zwei Pixel aufaddieren (zwei Farbkanäle pro Summe)
@@ -138,6 +178,13 @@ fn mean(rb: u32, ag: u32, recip: u32) -> u32 {
 /// Waagerechte Kastenunschärfe einer Zeile
 pub fn box_row(out: &mut [u32], src: &[u32], r: usize, recip: u32) {
     let n = src.len();
+    if r == 1 && n >= 3 {
+        blur3(out, src);
+        for (i, p) in [(0, [src[0], src[0], src[1]]), (n - 1, [src[n - 2], src[n - 1], src[n - 1]])] {
+            out[i] = mean(p.iter().map(|p| p & LO).sum(), p.iter().map(|p| p >> 8 & LO).sum(), recip);
+        }
+        return;
+    }
     let (mut rb, mut ag) = (0u32, 0u32);
     for i in 0..=2 * r {
         let p = src[i.saturating_sub(r).min(n - 1)];

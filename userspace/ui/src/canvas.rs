@@ -622,20 +622,22 @@ impl<'a> Canvas<'a> {
         let src = c.premul();
         let dst = Rect::new(x, y, mw, mh).intersect(&self.clip);
         let skip = skip.translate(x, y);
+        if dst.is_empty() {
+            return;
+        }
         for py in dst.y..dst.bottom() {
             let row = ((py - y) * mw) as usize;
-            let mut px = dst.x;
-            while px < dst.right() {
-                if py >= skip.y && py < skip.bottom() && px >= skip.x && px < skip.right() {
-                    px = skip.right();
-                    continue;
+            let (mut a, mut b) = (dst.right(), dst.right());
+            if py >= skip.y && py < skip.bottom() && !skip.is_empty() {
+                a = skip.x.clamp(dst.x, dst.right());
+                b = skip.right().clamp(a, dst.right());
+            }
+            for (a, b) in [(dst.x, a), (b, dst.right())] {
+                let (i, j) = ((py * self.stride + a) as usize, row + (a - x) as usize);
+                let n = (b - a) as usize;
+                if n > 0 {
+                    rows::mask(&mut self.px[i..i + n], &mask[j..j + n], src);
                 }
-                let m = mask[row + (px - x) as usize] as u32;
-                if m != 0 {
-                    let s = if m == 255 { src } else { scale_px(src, m + (m >> 7)) };
-                    self.put_blend(px, py, s);
-                }
-                px += 1;
             }
         }
     }
