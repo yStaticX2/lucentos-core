@@ -1,122 +1,249 @@
-//! Animationskurven nach Apples „Fluid Interfaces“ – dieselben wie im LucentOS-Vorbild.
+//! Animationen als echte Federn, wie bei Apples „Fluid Interfaces“.
+//!
+//! Jeder Wert hängt an einer gedämpften Feder und kennt seine Geschwindigkeit. Wird eine
+//! Bewegung unterbrochen, bleibt der Schwung erhalten: kein Ruck, kein Neustart. Gerechnet wird
+//! mit der exakten Lösung, nicht schrittweise – das Ergebnis hängt also nie von der Bildrate ab.
 
+/// Art einer Feder
 #[derive(Clone, Copy, Debug)]
-pub struct Bezier {
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
+pub struct Spring {
+    /// 1 = kommt ohne Überschwingen an, darunter federt sie nach
+    damping: f32,
+    /// Ab dieser Abweichung gilt sie als angekommen
+    eps: f32,
 }
 
 /// Federnd beim Erscheinen (leichtes Überschwingen).
-pub const SPRING: Bezier = Bezier::new(0.3, 1.3, 0.45, 1.0);
-/// Weichere Feder (Fenster verschieben, Größe ändern).
-pub const SOFT: Bezier = Bezier::new(0.2, 1.12, 0.4, 1.0);
-/// Schneller Start, weiches Auslaufen.
-pub const FLUID: Bezier = Bezier::new(0.25, 1.0, 0.5, 1.0);
-/// Verschwinden.
-pub const EXIT: Bezier = Bezier::new(0.4, 0.0, 0.75, 0.25);
+pub const SPRING: Spring = Spring { damping: 0.74, eps: 5e-4 };
+/// Weichere Feder (Leiste, Seitenwechsel).
+pub const SOFT: Spring = Spring { damping: 0.86, eps: 5e-4 };
+/// Schneller Start, weiches Auslaufen, kein Überschwingen.
+pub const FLUID: Spring = Spring { damping: 1.0, eps: 5e-4 };
+/// Verschwinden: endet, sobald nichts mehr zu sehen ist.
+pub const EXIT: Spring = Spring { damping: 1.0, eps: 4e-3 };
+/// Strecken in Pixeln (Fenster verschieben, Größe ändern, Scrollen)
+pub const PIXEL: Spring = Spring { damping: 0.9, eps: 0.4 };
+/// Pixel ohne Überschwingen
+pub const GLIDE: Spring = Spring { damping: 1.0, eps: 0.4 };
+/// Kopfschütteln bei falscher Eingabe
+pub const SHAKE: Spring = Spring { damping: 0.16, eps: 0.4 };
 
-impl Bezier {
-    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Bezier {
-        Bezier { x1, y1, x2, y2 }
-    }
-
-    fn sample(a1: f32, a2: f32, t: f32) -> f32 {
-        // B(t) mit P0 = 0 und P3 = 1
-        let u = 1.0 - t;
-        3.0 * u * u * t * a1 + 3.0 * u * t * t * a2 + t * t * t
-    }
-
-    fn slope(a1: f32, a2: f32, t: f32) -> f32 {
-        let u = 1.0 - t;
-        3.0 * u * u * a1 + 6.0 * u * t * (a2 - a1) + 3.0 * t * t * (1.0 - a2)
-    }
-
-    /// Fortschritt x (0..1) → Wert y.
-    pub fn eval(&self, x: f32) -> f32 {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.0 || x >= 1.0 {
-            return x;
-        }
-        // Newton-Verfahren, Rückfall auf Bisektion.
-        let mut t = x;
-        for _ in 0..6 {
-            let e = Bezier::sample(self.x1, self.x2, t) - x;
-            if e.abs() < 1e-4 {
-                return Bezier::sample(self.y1, self.y2, t);
-            }
-            let d = Bezier::slope(self.x1, self.x2, t);
-            if d.abs() < 1e-6 {
-                break;
-            }
-            t -= e / d;
-        }
-        let (mut lo, mut hi) = (0.0f32, 1.0f32);
-        t = x;
-        for _ in 0..24 {
-            let v = Bezier::sample(self.x1, self.x2, t);
-            if (v - x).abs() < 1e-4 {
-                break;
-            }
-            if v < x {
-                lo = t;
-            } else {
-                hi = t;
-            }
-            t = (lo + hi) / 2.0;
-        }
-        Bezier::sample(self.y1, self.y2, t)
-    }
-}
-
-/// Eine laufende Animation eines Zahlenwerts.
-#[derive(Clone, Copy, Debug)]
+/// Bewegung eines Zahlenwerts an einer Feder. Geschwindigkeiten in Einheiten pro Millisekunde.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Anim {
     pub from: f32,
     pub to: f32,
     pub start_ms: u64,
+    /// Danach steht der Wert still
     pub dur_ms: u64,
-    pub curve: Bezier,
+    vel: f32,
+    /// Kreisfrequenz der ungedämpften Feder (pro ms)
+    omega: f32,
+    damping: f32,
+}
+
+/// Kreisfrequenz, mit der eine Bewegung nach etwa `ms` fertig aussieht
+fn omega(ms: u64) -> f32 {
+    std::f32::consts::TAU / (ms.max(1) as f32 * 0.8)
 }
 
 impl Anim {
     pub fn fixed(v: f32) -> Anim {
-        Anim { from: v, to: v, start_ms: 0, dur_ms: 0, curve: FLUID }
+        Anim { from: v, to: v, ..Anim::default() }
+    }
+
+    /// Von `from` nach `to` mit Anfangsgeschwindigkeit `vel`; `ms` = 0 springt sofort ans Ziel
+    pub fn new(from: f32, to: f32, vel: f32, now_ms: u64, ms: u64, spring: Spring) -> Anim {
+        let mut a = Anim { from, to, start_ms: now_ms, dur_ms: 0, vel, omega: omega(ms), damping: spring.damping };
+        if ms == 0 || (from == to && vel == 0.0) {
+            return a;
+        }
+        // Wann bleibt die Abweichung für immer unter `eps`?
+        let (d, b) = (a.from - a.to, a.swing());
+        let w = a.omega;
+        let t = if a.damping < 1.0 {
+            (d.hypot(b) / spring.eps).max(1.0).ln() / (a.damping * w)
+        } else {
+            let mut t = 1.0 / w;
+            while (d.abs() + b.abs() * t) * (-w * t).exp() > spring.eps && t < 60.0 / w {
+                t += 0.2 / w;
+            }
+            t
+        };
+        a.dur_ms = t.ceil().max(1.0) as u64;
+        a
+    }
+
+    /// Zweite Konstante der Schwingungsgleichung
+    fn swing(&self) -> f32 {
+        let b = self.vel + self.damping * self.omega * (self.from - self.to);
+        if self.damping < 1.0 { b / self.ringing() } else { b }
+    }
+
+    /// Frequenz, mit der die gedämpfte Feder schwingt
+    fn ringing(&self) -> f32 {
+        self.omega * (1.0 - self.damping * self.damping).sqrt()
     }
 
     pub fn value(&self, now_ms: u64) -> f32 {
-        if self.dur_ms == 0 || now_ms >= self.start_ms + self.dur_ms {
+        if now_ms >= self.start_ms + self.dur_ms {
             return self.to;
         }
-        let t = now_ms.saturating_sub(self.start_ms) as f32 / self.dur_ms as f32;
-        self.from + (self.to - self.from) * self.curve.eval(t)
+        let t = now_ms.saturating_sub(self.start_ms) as f32;
+        let (a, b) = (self.from - self.to, self.swing());
+        let fall = (-self.damping * self.omega * t).exp();
+        self.to + if self.damping < 1.0 {
+            let (sin, cos) = (self.ringing() * t).sin_cos();
+            fall * (a * cos + b * sin)
+        } else {
+            fall * (a + b * t)
+        }
+    }
+
+    /// Geschwindigkeit in diesem Moment (pro ms)
+    pub fn velocity(&self, now_ms: u64) -> f32 {
+        if now_ms >= self.start_ms + self.dur_ms || now_ms < self.start_ms {
+            return 0.0;
+        }
+        let t = (now_ms - self.start_ms) as f32;
+        let (a, b, k) = (self.from - self.to, self.swing(), self.damping * self.omega);
+        let fall = (-k * t).exp();
+        if self.damping < 1.0 {
+            let r = self.ringing();
+            let (sin, cos) = (r * t).sin_cos();
+            fall * ((b * r - k * a) * cos - (a * r + k * b) * sin)
+        } else {
+            fall * (b - k * (a + b * t))
+        }
     }
 
     pub fn running(&self, now_ms: u64) -> bool {
-        self.dur_ms > 0 && now_ms < self.start_ms + self.dur_ms
+        now_ms < self.start_ms + self.dur_ms
     }
 
-    /// Neues Ziel setzen; startet vom aktuellen Wert aus.
-    pub fn retarget(&mut self, to: f32, now_ms: u64, dur_ms: u64, curve: Bezier) {
+    /// Neues Ziel: weiter von der jetzigen Stelle, mit dem jetzigen Schwung
+    pub fn go(&mut self, to: f32, now_ms: u64, ms: u64, spring: Spring) {
+        *self = Anim::new(self.value(now_ms), to, self.velocity(now_ms), now_ms, ms, spring);
+    }
+
+    /// Wie `go`, lässt eine Bewegung zum selben Ziel aber in Ruhe
+    pub fn retarget(&mut self, to: f32, now_ms: u64, ms: u64, spring: Spring) {
         if (to - self.to).abs() < f32::EPSILON && self.running(now_ms) {
             return;
         }
-        self.from = self.value(now_ms);
-        self.to = to;
-        self.start_ms = now_ms;
-        self.dur_ms = dur_ms;
-        self.curve = curve;
+        self.go(to, now_ms, ms, spring);
+    }
+}
+
+/// Gummiband: gibt immer weniger nach, höchstens um `max`
+pub fn rubber(over: f32, max: f32) -> f32 {
+    max * (1.0 - 1.0 / (over.abs() * 0.55 / max + 1.0)).copysign(over)
+}
+
+/// Gleitende Scrollposition, die an den Enden nachgibt und zurückfedert
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scroller {
+    a: Anim,
+}
+
+impl Scroller {
+    pub fn pos(&self, now: u64) -> f32 {
+        self.a.value(now)
+    }
+
+    pub fn running(&self, now: u64) -> bool {
+        self.a.running(now)
+    }
+
+    /// Sofort an diese Stelle
+    pub fn set(&mut self, v: f32) {
+        self.a = Anim::fixed(v);
+    }
+
+    /// Um `d` Pixel weiter; erlaubt ist 0 bis `max`. `smooth` aus = ohne Bewegung
+    pub fn scroll(&mut self, d: f32, max: f32, now: u64, smooth: bool) {
+        if max <= 0.0 && self.a.to == 0.0 {
+            return;
+        }
+        let want = self.a.to + d;
+        let to = want.clamp(0.0, max.max(0.0));
+        // Touchpads melden viele kleine Schritte: dicht am Finger bleiben
+        let ms = match (smooth, d.abs() < 24.0) {
+            (false, _) => 0,
+            (true, true) => 90,
+            (true, false) => 240,
+        };
+        let mut vel = self.a.velocity(now);
+        let rest = want - to;
+        if rest != 0.0 {
+            // Am Ende: ein Stoß, der die Feder höchstens 36 Pixel auslenkt
+            let ms = 320;
+            let per_px = std::f32::consts::E * omega(ms);
+            let x = self.a.value(now);
+            // Je weiter sie schon gedehnt ist, desto weniger gibt sie noch nach
+            let room = (36.0 - ((x - to) * rest.signum()).max(0.0)).max(0.0);
+            let most = room * per_px;
+            vel = if vel * rest > 0.0 { vel } else { 0.0 } + rubber(rest, 36.0) * per_px;
+            self.a = Anim::new(x, to, vel.clamp(-most, most), now, if smooth { ms } else { 0 }, GLIDE);
+            return;
+        }
+        self.a = Anim::new(self.a.value(now), to, vel, now, ms, GLIDE);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn kurven() {
-        assert!(FLUID.eval(0.0).abs() < 1e-3 && (FLUID.eval(1.0) - 1.0).abs() < 1e-3);
-        // Die Feder schwingt über 1 hinaus
-        assert!((0..100).map(|i| SPRING.eval(i as f32 / 100.0)).fold(0.0, f32::max) > 1.0);
+    fn kommt_an_und_bleibt_stehen() {
+        for s in [SPRING, SOFT, FLUID, EXIT] {
+            let a = Anim::new(0.0, 1.0, 0.0, 100, 300, s);
+            assert_eq!((a.value(0), a.value(100)), (0.0, 0.0));
+            assert!(a.running(100) && !a.running(100 + a.dur_ms));
+            // Kein sichtbarer Sprung im letzten Bild, und nicht viel länger als verlangt
+            assert!((a.value(99 + a.dur_ms) - 1.0).abs() < 0.006, "{s:?}");
+            assert!((200..650).contains(&a.dur_ms), "{s:?}: {}", a.dur_ms);
+            assert_eq!(a.value(100 + a.dur_ms), 1.0);
+        }
+        let most = |s| (0..600).map(|t| Anim::new(0.0, 1.0, 0.0, 0, 300, s).value(t)).fold(0.0, f32::max);
+        assert!((1.02..1.06).contains(&most(SPRING)) && most(FLUID) <= 1.0);
+        let off = Anim::new(0.0, 1.0, 0.0, 0, 0, SPRING);
+        assert!(!off.running(0) && off.value(0) == 1.0);
+    }
+
+    #[test]
+    fn schwung_bleibt_erhalten() {
+        for s in [SPRING, FLUID] {
+            let mut a = Anim::new(0.0, 100.0, 0.0, 0, 400, s);
+            let (v, speed) = (a.value(90), a.velocity(90));
+            // Geschwindigkeit stimmt mit der wirklichen Bewegung überein
+            assert!((speed - (a.value(91) - a.value(89)) / 2.0).abs() < 0.01);
+            a.go(0.0, 90, 400, s);
+            assert!((a.value(90) - v).abs() < 1e-3 && (a.velocity(90) - speed).abs() < 1e-4);
+            // läuft erst noch ein Stück weiter und kehrt dann um
+            assert!(a.value(100) > v && a.value(90 + a.dur_ms) == 0.0);
+        }
+    }
+
+    #[test]
+    fn scrollen_mit_gummiband() {
+        let mut s = Scroller::default();
+        s.scroll(40.0, 100.0, 0, true);
+        assert!(s.pos(30) > 0.0 && s.pos(30) < 40.0 && s.pos(2000) == 40.0);
+        // Über das Ende hinaus: gibt nach, bleibt aber begrenzt und kommt zurück
+        for i in 0..20 {
+            s.scroll(40.0, 100.0, 2000 + i * 10, true);
+        }
+        let most = (2000..4000).map(|t| s.pos(t)).fold(0.0, f32::max);
+        assert!(most > 105.0 && most < 145.0, "{most}");
+        assert_eq!(s.pos(6000), 100.0);
+        // Ohne Animationen sofort und nie darüber hinaus; kurze Seiten bewegen sich nicht
+        s.scroll(500.0, 100.0, 7000, false);
+        assert_eq!(s.pos(7000), 100.0);
+        let mut k = Scroller::default();
+        k.scroll(40.0, 0.0, 0, true);
+        assert!(!k.running(0));
+        assert!(rubber(1e6, 10.0) <= 10.0 && rubber(-5.0, 10.0) < 0.0);
     }
 }

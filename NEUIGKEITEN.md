@@ -4,6 +4,12 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Animationen sind jetzt echte Federn wie bei Apple: unterbrochene Bewegungen behalten ihren Schwung
+- Fenster gleiten beim Loslassen mit Schwung weiter und federn am Bildschirmrand zurück
+- Regler und Listen geben am Ende nach wie ein Gummiband, Scrollen gleitet weich
+- Verkleinerte Fenster fliegen aus der Leiste zurück an ihren Platz
+- Dateimanager scrollt mit dem Mausrad schneller
+- Feine Linien neben durchsichtigen Fenstern behoben
 
 - Durchsichtige Fenster ruckeln nicht mehr: Verschieben, Größe ändern und Maximieren sind drei- bis viermal so schnell
 - Kontrollzentrum: Die Kacheln federn nacheinander aus dem Symbol, eine angeklickte Kachel wächst weich zur Liste und wieder zurück

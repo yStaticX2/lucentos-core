@@ -3,6 +3,21 @@
 /// Versatz, wenn /etc/localtime fehlt (Browser-Vorschau: vom Browser gemeldet)
 pub static FALLBACK_OFFSET: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// Uhr für Animationen in Apps (ms seit dem Start). Im Browser stellt sie die Vorschau.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ticks() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+#[cfg(target_arch = "wasm32")]
+pub static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_arch = "wasm32")]
+pub fn ticks() -> u64 {
+    TICKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Zone {
     /// (ab Unix-Zeit, Versatz in Sekunden)
     transitions: Vec<(i64, i32)>,

@@ -8,7 +8,7 @@
 //!  * [`glass`]   – Glas-Effekt: Unschärfe, Tönung, Glanzkante
 //!  * [`theme`]   – Farbpaletten (Liquid, Frosted, Tinted, Solid) wie im LucentOS-Vorbild
 //!  * [`settings`]– Einstellungsdatei lesen und schreiben
-//!  * [`anim`]    – Feder- und Bézier-Kurven für Animationen
+//!  * [`anim`]    – Federn für Animationen
 //!  * [`icons`]   – Symbole der Leiste und App-Icons
 //!  * [`png`]     – PNG schreiben (Screenshots, Vorschau)
 

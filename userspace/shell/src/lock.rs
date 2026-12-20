@@ -40,7 +40,7 @@ impl Lock {
             fade.retarget(1.0, now, 380, anim::FLUID);
         }
         let user = std::env::var("USER").unwrap_or_else(|_| "lucent".into());
-        Lock { pw: String::new(), has_pw, msg: None, fade, shake: Anim::fixed(1.0), leaving: false, user, bg }
+        Lock { pw: String::new(), has_pw, msg: None, fade, shake: Anim::fixed(0.0), leaving: false, user, bg }
     }
 
     pub fn opacity(&self, now: u64) -> f32 {
@@ -54,8 +54,8 @@ impl Lock {
     pub fn fail(&mut self, msg: &'static str, now: u64) {
         self.msg = Some(msg);
         clear(&mut self.pw);
-        self.shake = Anim::fixed(0.0);
-        self.shake.retarget(1.0, now, 480, anim::FLUID);
+        // Ein Stoß zur Seite, die Feder schwingt aus
+        self.shake = Anim::new(self.shake.value(now), 0.0, 1.3, now, 110, anim::SHAKE);
     }
 
     pub fn leave(&mut self, now: u64) {
@@ -110,8 +110,7 @@ impl Lock {
         }
 
         // Passwortfeld (wackelt bei falscher Eingabe)
-        let st = self.shake.value(now);
-        let dx = if st < 1.0 { (st * std::f32::consts::PI * 6.0).sin() * (1.0 - st) * 14.0 * s } else { 0.0 };
+        let dx = self.shake.value(now) * s;
         let (fw, fh) = (260.0 * s, 38.0 * s);
         let fx = cx - fw / 2.0 + dx;
         let fy = ay + ar + 50.0 * s;
