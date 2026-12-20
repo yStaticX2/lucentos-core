@@ -215,6 +215,10 @@ enum Action {
     FlatSearch,
     /// Tongerät (PipeWire-ID) als Standard
     SoundDefault(u32),
+    /// App beim Anmelden starten: an/aus
+    AutoToggle(String),
+    /// Fenster „Was ist neu?“ der Shell zeigen
+    News,
 }
 
 struct Job {
@@ -249,6 +253,15 @@ fn display_info() -> (String, Vec<String>) {
     let t = std::fs::read_to_string(format!("{dir}/lucent-display")).unwrap_or_default();
     let cur = t.lines().find_map(|l| l.strip_prefix("current=")).unwrap_or("").to_string();
     (cur, t.lines().filter_map(|l| l.strip_prefix("mode=")).map(String::from).collect())
+}
+
+/// Nachricht an die Oberfläche (dieselbe Leitung wie Mitteilungen)
+fn shell_message(msg: &str) {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    if let Ok(fd) = lsys::socket(lsys::AF_UNIX, lsys::SOCK_DGRAM | lsys::SOCK_CLOEXEC, 0) {
+        let _ = lsys::sendto_unix(fd, msg.as_bytes(), &format!("{dir}/lucent-notify"));
+        lsys::close(fd);
+    }
 }
 
 /// Befehl an lucent-init (z. B. „reboot“)
@@ -299,7 +312,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             },
             Group {
                 title: "Terminal",
-                rows: vec![row2("Shell", "fish vorher unter Apps installieren", Seg("term.shell", &[("lsh", "VitreOS"), ("fish", "fish")]))],
+                rows: vec![row2("Kommandozeile", "Arch: bash mit allen Befehlen aus Arch Linux (fish vorher unter Apps installieren)", Seg("term.program", &[("arch", "Arch"), ("fish", "fish"), ("eigene", "Einfach")]))],
             },
             Group {
                 title: "Farben",
@@ -309,19 +322,13 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 ],
             },
         ],
-        Page::Bar => vec![Group {
-            title: "Leiste",
-            rows: vec![
-                row2("Stil", "Durchgehend: über die ganze Breite, durchscheinend wie bei macOS", Seg("bar.style", &[("island", "Insel"), ("full", "Durchgehend")])),
-                row("Position", Seg("bar.position", &[("top", "Oben"), ("bottom", "Unten")])),
-                row2("Größe", "Symbole und Uhr wachsen mit", Range("bar.height", 26.0, 76.0, 0, " px")),
-                row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
-                row("Automatisch ausblenden", Switch("bar.autohide")),
-                row("Datum anzeigen", Switch("bar.clock_date")),
-                row("Sekunden anzeigen", Switch("bar.seconds")),
-            ],
-        }],
+        // Vollständig in bar_groups()
+        Page::Bar => vec![Group { title: "Aufbau", rows: vec![design_row()] }],
         Page::Windows => vec![
+            Group {
+                title: "Spiele",
+                rows: vec![row2("Spiele im Vollbild öffnen", "Wieder als Fenster: Super+F", Switch("games.fullscreen"))],
+            },
             Group {
                 title: "Anordnung",
                 rows: vec![row2("Tiling (wie Hyprland)", "Fenster teilen sich den Platz automatisch – schnell umschalten mit Super+T (Mac: ⌃⌘T)", Switch("windows.tiling"))],
@@ -1082,7 +1089,7 @@ impl App {
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
-            Hit::Act(i) if matches!(self.actions.get(i), Some(Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..))) => {
+            Hit::Act(i) if matches!(self.actions.get(i), Some(Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News)) => {
                 let a = self.actions[i].clone();
                 self.bar_action(a);
             }
@@ -1594,7 +1601,9 @@ impl App {
             let usb = self.add_action(Action::Update(None));
             u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
             let back = self.add_action(Action::Rollback);
-            u.push(row2("Vorherige Fassung", "Falls nach einem Update etwas nicht stimmt", Act("Zurück".into(), back)));
+            u.push(row2("Zurück zur vorherigen Version", "Falls ein Update Probleme macht – deine Dateien, Apps und Einstellungen bleiben", Act("Zurückgehen".into(), back)));
+            let news = self.add_action(Action::News);
+            u.push(row2("Was ist neu?", "Die Neuigkeiten dieser Version noch einmal ansehen", Act("Anzeigen".into(), news)));
             if !ready && self.status.as_ref().is_some_and(|(m, ok)| *ok && m.contains("Neustart")) {
                 let r = self.add_action(Action::Reboot);
                 u.push(row("", Act("Jetzt neu starten".into(), r)));
@@ -1641,9 +1650,43 @@ impl App {
     }
 
     /// Seite „Leiste“: Module, angeheftete Apps, Aussehen
+    /// Angeheftete und übrige Apps
+    fn bar_app_group(&mut self) -> Group {
+        use Ctl::*;
+        let apps = bar_apps();
+        let classic = self.settings.get("bar.design") == "classic";
+        let pinned = pinned_apps(&self.settings, &apps);
+        let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
+        for (i, id) in pinned.iter().enumerate() {
+            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
+            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
+            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
+            let del = Some(self.add_action(Action::PinToggle(id.clone())));
+            rows.push(row2(name, if classic { "In der Leiste" } else { "Im Dock" }, Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
+        }
+        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
+            let i = self.add_action(Action::PinToggle(id.clone()));
+            rows.push(row(name.clone(), Act("Anheften".into(), i)));
+        }
+        Group { title: if classic { "Apps in der Leiste" } else { "Apps im Dock" }, rows }
+    }
+
     fn bar_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
-        let mut groups = Vec::new();
+        let mut groups = vec![Group { title: "Aufbau", rows: vec![design_row()] }];
+        if self.settings.get("bar.design") != "classic" {
+            groups.push(Group {
+                title: "Dock",
+                rows: vec![
+                    row2("Größe", "Symbole im Dock", Range("bar.height", 26.0, 76.0, 0, " px")),
+                    row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
+                    row2("Automatisch ausblenden", "Erscheint, wenn der Zeiger den unteren Rand berührt", Switch("bar.autohide")),
+                ],
+            });
+            groups.push(self.bar_app_group());
+            groups.push(clock_group());
+            return groups;
+        }
         let layout = bar_layout(&self.settings);
         let n = layout.len();
         let mut mods = Vec::new();
@@ -1671,26 +1714,8 @@ impl App {
         add.push(row2("Standard", "Alle Module wie anfangs", Tools(vec![("Zurücksetzen", Some(reset))])));
         groups.push(Group { title: "Modul hinzufügen", rows: add });
 
-        // Apps
-        let apps = bar_apps();
-        let pinned = pinned_apps(&self.settings, &apps);
-        let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
-        for (i, id) in pinned.iter().enumerate() {
-            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
-            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
-            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
-            let del = Some(self.add_action(Action::PinToggle(id.clone())));
-            rows.push(row2(name, "In der Leiste", Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
-        }
-        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
-            let i = self.add_action(Action::PinToggle(id.clone()));
-            rows.push(row(name.clone(), Act("Anheften".into(), i)));
-        }
-        groups.push(Group { title: "Apps in der Leiste", rows });
-        groups.push(Group {
-            title: "Uhr",
-            rows: vec![row("Datum anzeigen", Switch("bar.clock_date")), row("Sekunden anzeigen", Switch("bar.seconds"))],
-        });
+        groups.push(self.bar_app_group());
+        groups.push(clock_group());
         groups.push(Group {
             title: "Aussehen",
             rows: vec![
@@ -1726,6 +1751,17 @@ impl App {
                 let mut l = bar_layout(&self.settings);
                 l.push(m.to_string());
                 self.set("bar.layout", &l.join(","));
+            }
+            Action::News => shell_message("!neuigkeiten"),
+            Action::AutoToggle(id) => {
+                let mut v: Vec<String> = self.settings.get("session.autostart").split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+                match v.iter().position(|x| *x == id) {
+                    Some(i) => {
+                        v.remove(i);
+                    }
+                    None => v.push(id),
+                }
+                self.set("session.autostart", &v.join(","));
             }
             Action::PinToggle(id) => {
                 let apps = bar_apps();
@@ -1766,7 +1802,7 @@ impl App {
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
                 Action::Remove(p) => format!("Entferne {p}"),
-                Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) => String::new(),
+                Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News => String::new(),
                 Action::FlatSetup => "Flathub wird eingerichtet".to_string(),
                 Action::FlatInstall(id) => format!("Installiere {}", self.store.name_of(id)),
                 Action::FlatRemove(id) => format!("Entferne {}", self.store.name_of(id)),
@@ -1780,9 +1816,29 @@ impl App {
         v
     }
 
+    /// Apps, die nach dem Anmelden von selbst starten
+    fn autostart_group(&mut self) -> Group {
+        let on: Vec<String> = self.settings.get("session.autostart").split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+        let mut all = bar_apps();
+        // Gewählte zuerst
+        all.sort_by_key(|(id, ..)| !on.contains(id));
+        let rows = all
+            .into_iter()
+            .map(|(id, name, _)| {
+                let chosen = on.contains(&id);
+                let i = self.add_action(Action::AutoToggle(id));
+                row2(name, if chosen { "Startet nach dem Anmelden" } else { "" }, Ctl::Act(if chosen { "Nicht mehr starten" } else { "Hinzufügen" }.into(), i))
+            })
+            .collect();
+        Group { title: "Autostart", rows }
+    }
+
     fn apps_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
         let mut groups = Vec::new();
+        if !self.store_mode {
+            groups.push(self.autostart_group());
+        }
         let mut state = Vec::new();
         if !std::path::Path::new(BOX_ROOT_DONE).exists() {
             let i = self.add_action(Action::Setup);
@@ -1808,12 +1864,13 @@ impl App {
         if self.has_pw == Some(true) {
             find.push(row("Passwort für Änderungen", Field(4)));
         }
-        groups.push(Group { title: "Neue Apps (offizielle Arch-Pakete)", rows: find });
+        groups.push(Group { title: "Neue Apps (Arch-Pakete und AUR)", rows: find });
         if !self.results.is_empty() {
             let mut res = Vec::new();
-            for p in self.results.clone().into_iter().take(15) {
+            for p in self.results.clone().into_iter().take(40) {
                 let ctl = if p.inst { Text("installiert".into()) } else { Act("Installieren".into(), self.add_action(Action::Install(p.name.clone()))) };
-                res.push(row2(format!("{}  {}", p.name, p.ver), p.desc, ctl));
+                let (src, ver) = p.ver.strip_prefix("aur/").map(|v| ("AUR · ", v)).unwrap_or(("", &p.ver));
+                res.push(row2(format!("{}  {ver}", p.name), format!("{src}{}", p.desc), ctl));
             }
             groups.push(Group { title: "Treffer", rows: res });
         }
@@ -1833,7 +1890,7 @@ impl App {
         let mut pw_override: Option<String> = None;
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
-            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) => return,
+            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -2078,7 +2135,7 @@ impl App {
             }
             (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit | Action::SetMode(_), _) => (String::new(), ok),
             (Action::Update(_), true) => ("Update geprüft und bereit – beim nächsten Neustart wird es gestartet. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true),
-            (Action::Rollback, true) => ("Nach dem Neustart läuft die vorherige Fassung".into(), true),
+            (Action::Rollback, true) => ("Vorherige Version ist bereit – Neustart zum Übernehmen. Zurück zur neuen kommst du genauso.".into(), true),
             (Action::UpdateCheck, true) => (String::new(), true),
             (Action::UpdateAll, true) => {
                 self.sys_ready = true;
@@ -2091,7 +2148,7 @@ impl App {
                 self.token_edit = false;
                 ("Lesezugang gespeichert".into(), true)
             }
-            (Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..), true) => (String::new(), true),
+            (Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News, true) => (String::new(), true),
             (Action::FlatSetup, true) => {
                 self.store_open();
                 ("Flathub ist eingerichtet – jetzt kannst du Apps installieren".into(), true)
@@ -2641,23 +2698,31 @@ fn thumb_at(url: &str, width: u32) -> Option<String> {
     url[slash + 1..px].bytes().all(|b| b.is_ascii_digit()).then(|| format!("{}{width}{}", &url[..=slash], &url[px..]))
 }
 
-/// Antwort der Commons-API in Bilder übersetzen (nur JPEGs, größer als `target` Pixel breit)
-fn parse_gallery(text: &str, target: u32) -> Result<Vec<GalItem>, String> {
+/// Welche Fassung laden, damit das Bild einen Bildschirm von `need` Punkten ohne Vergrößern
+/// füllt? Feste Breiten liefert Wikimedia schnell aus, sonst das Original (None = zu klein).
+fn gallery_source(thumb: &str, original: Option<&str>, size: (u32, u32), need: (u32, u32)) -> Option<String> {
+    let fills = |w: u32| w >= need.0 && w as u64 * size.1 as u64 >= need.1 as u64 * size.0 as u64;
+    if let Some(w) = [1920, 3840].into_iter().find(|&w| w < size.0 && fills(w)) {
+        return thumb_at(thumb, w);
+    }
+    (fills(size.0) && size.0 as u64 * size.1 as u64 <= 40_000_000).then(|| original.map(String::from)).flatten()
+}
+
+/// Antwort der Commons-API in Bilder übersetzen (nur JPEGs, die den Bildschirm scharf füllen)
+fn parse_gallery(text: &str, need: (u32, u32)) -> Result<Vec<GalItem>, String> {
     use lucent_ui::json::Json;
     let j = Json::parse(text)?;
     let Some(Json::Obj(pages)) = j.get("query").and_then(|q| q.get("pages")) else { return Err("Keine Bilder gefunden".into()) };
     let mut items = Vec::new();
     for (_, p) in pages {
         let Some(ii) = p.get("imageinfo").and_then(|i| i.arr().first()) else { continue };
-        let w = match ii.get("width") {
+        let num = |k: &str| match ii.get(k) {
             Some(Json::Num(n)) => *n as u32,
             _ => 0,
         };
+        let size = (num("width"), num("height"));
         let (Some(thumb), Some("image/jpeg")) = (ii.str("thumburl"), ii.str("mime")) else { continue };
-        if w <= target {
-            continue;
-        }
-        let Some(full) = thumb_at(thumb, target) else { continue };
+        let Some(full) = gallery_source(thumb, ii.str("url"), size, need) else { continue };
         let meta = |k: &str| ii.get("extmetadata").and_then(|m| m.get(k)).and_then(|m| m.str("value")).map(strip_tags).unwrap_or_default();
         let title = p.str("title").unwrap_or("").trim_start_matches("File:").to_string();
         items.push(GalItem { full, thumb: thumb.to_string(), artist: meta("Artist"), license: meta("LicenseShortName"), title });
@@ -2690,22 +2755,20 @@ mod gal_net {
         lucent_ui::wallpaper::cover(img, THUMB.0, THUMB.1)
     }
 
-    /// Bildschirmbreite → Breite des Downloads (Standardgrößen von Wikimedia)
-    pub fn target_width() -> u32 {
-        let mut w = 1920;
+    /// Größe des Bildschirms (mindestens Full HD): so viele Punkte muss ein Bild haben
+    pub fn screen() -> (u32, u32) {
+        let (mut w, mut h) = (1920, 1080);
         if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
             for e in rd.flatten() {
-                if let Some(mw) = std::fs::read_to_string(e.path().join("modes")).ok().and_then(|m| m.lines().next().and_then(|l| l.split('x').next()).and_then(|v| v.parse::<u32>().ok())) {
-                    w = w.max(mw);
+                let modes = std::fs::read_to_string(e.path().join("modes")).unwrap_or_default();
+                let size = modes.lines().next().and_then(|l| l.split_once('x')).map(|(a, b)| (a.parse().unwrap_or(0), b.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)));
+                if let Some((a, b)) = size {
+                    w = w.max(a);
+                    h = h.max(b);
                 }
             }
         }
-        // Wikimedia liefert nur feste Breiten schnell aus
-        if w > 1920 {
-            3840
-        } else {
-            1920
-        }
+        (w, h)
     }
 
     pub fn list(cat: usize, tx: Sender<GalMsg>) {
@@ -2714,7 +2777,7 @@ mod gal_net {
                 "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=categorymembers&gcmtitle=Category:{}&gcmtype=file&gcmlimit=120&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=320&iiextmetadatafilter=Artist%7CLicenseShortName",
                 GAL_CATS[cat].1
             );
-            let r = fetch(&url).and_then(|d| parse_gallery(&String::from_utf8_lossy(&d), target_width()));
+            let r = fetch(&url).and_then(|d| parse_gallery(&String::from_utf8_lossy(&d), screen()));
             let items = r.as_ref().map(|v| v.clone()).unwrap_or_default();
             let _ = tx.send(GalMsg::List(cat, r));
             for it in items {
@@ -3319,10 +3382,18 @@ fn module_name(m: &str) -> (&'static str, &'static str) {
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
         "clipboard" => ("Zwischenablage", "Verlauf des Kopierten (auch mit Super + V)"),
         "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit; Mausrad ändert die Lautstärke"),
-        "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Suche"),
+        "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Mitteilungen"),
         "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
         _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),
     }
+}
+
+fn design_row() -> Row {
+    row2("Aufbau", "Klassisch: eine Leiste für alles", Ctl::Seg("bar.design", &[("menu", "Menüleiste + Dock"), ("classic", "Klassisch")]))
+}
+
+fn clock_group() -> Group {
+    Group { title: "Uhr", rows: vec![row("Datum anzeigen", Ctl::Switch("bar.clock_date")), row("Sekunden anzeigen", Ctl::Switch("bar.seconds"))] }
 }
 
 /// Installierte Apps (ID, Name, von sich aus angeheftet) aus den .app-Dateien

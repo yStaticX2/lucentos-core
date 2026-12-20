@@ -611,7 +611,7 @@ impl Desktop {
 
     /// Andere Höhe, die Seite an der Leiste bleibt fest
     fn with_height(&self, r: Rect, h: i32) -> Rect {
-        let y = if self.settings.get("bar.position") == "bottom" { r.bottom() - h } else { r.y };
+        let y = if self.bar_bottom() { r.bottom() - h } else { r.y };
         Rect::new(r.x, y, r.w, h)
     }
 
@@ -620,7 +620,7 @@ impl Desktop {
         let Some(kind) = self.quick_kind() else { return t };
         let full = self.quick_rect();
         let ax = self.quick_anchor(kind) as f32;
-        let ay = if self.settings.get("bar.position") == "bottom" { full.bottom() } else { full.y } as f32;
+        let ay = if self.bar_bottom() { full.bottom() } else { full.y } as f32;
         let f = |v: i32, a: f32| (a + (v as f32 - a) * k).round() as i32;
         let (x, y) = (f(t.x, ax), f(t.y, ay));
         Rect::new(x, y, f(t.right(), ax) - x, f(t.bottom(), ay) - y)

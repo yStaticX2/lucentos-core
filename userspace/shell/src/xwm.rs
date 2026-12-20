@@ -19,6 +19,8 @@ pub enum XEvent {
     Gone(u32),
     /// Titel geändert
     Title(u32),
+    /// Das Fenster hat ein eigenes Symbol (steht in `XWin::icon`)
+    Icon(u32),
     /// Lage eines freien Fensters (Menü, Tooltip) geändert
     Moved(u32),
     /// Fenster will verschoben (8) oder in der Größe geändert werden (0–7, X11-Richtungen)
@@ -40,7 +42,7 @@ pub enum Kind {
     Popup,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct XWin {
     pub override_redirect: bool,
     pub mapped: bool,
@@ -57,6 +59,7 @@ pub struct XWin {
     pub want_full: bool,
     pub kind: Kind,
     delete_window: bool,
+    pub icon: Option<std::rc::Rc<lucent_ui::Image>>,
 }
 
 impl XWin {
@@ -108,6 +111,7 @@ const ATOMS: &[&str] = &[
     "_NET_WM_WINDOW_TYPE_UTILITY",
     "_MOTIF_WM_HINTS",
     "WM_CHANGE_STATE",
+    "_NET_WM_ICON",
     "WM_S0",
     "_NET_WM_CM_S0",
 ];
@@ -234,8 +238,10 @@ impl Xwm {
     }
 
     fn get_prop(&mut self, win: u32, prop: u32) {
+        // Symbole liegen in mehreren Größen hintereinander: bis 2 MB, alles andere ist kurz
+        let words = if prop == self.atom("_NET_WM_ICON") { 1 << 19 } else { 2048 };
         let mut b = Vec::new();
-        for v in [win, prop, 0, 0, 2048] {
+        for v in [win, prop, 0, 0, words] {
             b.extend_from_slice(&v.to_le_bytes());
         }
         self.req(20, 0, &b, Some(Pending::Prop(win, prop)));
@@ -591,7 +597,7 @@ impl Xwm {
 
     /// Alle Eigenschaften eines Fensters anfordern, die uns interessieren
     fn read_props(&mut self, win: u32) {
-        for n in ["WM_NAME", "_NET_WM_NAME", "WM_CLASS", "WM_TRANSIENT_FOR", "WM_PROTOCOLS", "_NET_WM_WINDOW_TYPE", "_MOTIF_WM_HINTS", "_NET_WM_STATE"] {
+        for n in ["WM_NAME", "_NET_WM_NAME", "WM_CLASS", "WM_TRANSIENT_FOR", "WM_PROTOCOLS", "_NET_WM_WINDOW_TYPE", "_MOTIF_WM_HINTS", "_NET_WM_STATE", "_NET_WM_ICON"] {
             let p = self.atom(n);
             self.get_prop(win, p);
         }
@@ -637,6 +643,12 @@ impl Xwm {
                 let parts: Vec<&[u8]> = data.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
                 if let Some(c) = parts.get(1).or(parts.first()) {
                     xw.class = String::from_utf8_lossy(c).to_lowercase();
+                }
+            }
+            "_NET_WM_ICON" => {
+                if let Some(img) = pick_icon(&words) {
+                    xw.icon = Some(std::rc::Rc::new(img));
+                    self.events.push(XEvent::Icon(win));
                 }
             }
             "WM_TRANSIENT_FOR" => xw.transient_for = words.first().copied().unwrap_or(0),
@@ -686,6 +698,7 @@ impl Xwm {
                     want_full: false,
                     kind: Kind::Normal,
                     delete_window: false,
+                    icon: None,
                 };
                 if win == self.check_win {
                     return;
@@ -840,9 +853,59 @@ fn u32le(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
+/// Aus _NET_WM_ICON (Breite, Höhe, Punkte; mehrere Größen) die passendste: möglichst 128 Pixel
+/// oder etwas mehr, sonst die größte
+fn pick_icon(words: &[u32]) -> Option<lucent_ui::Image> {
+    let mut best: Option<(u32, u32, &[u32])> = None;
+    let mut rest = words;
+    while let [w, h, data @ ..] = rest {
+        let n = (*w as usize).checked_mul(*h as usize)?;
+        if *w == 0 || *h == 0 || *w > 1024 || *h > 1024 || data.len() < n {
+            break;
+        }
+        let better = match best {
+            None => true,
+            Some((b, ..)) => if b >= 128 { *w >= 128 && *w < b } else { *w > b },
+        };
+        if better {
+            best = Some((*w, *h, &data[..n]));
+        }
+        rest = &data[n..];
+    }
+    let (w, h, px) = best?;
+    // Durchsichtig vom ersten bis zum letzten Punkt: kein Symbol
+    if px.iter().all(|p| p >> 24 == 0) {
+        return None;
+    }
+    let px = px
+        .iter()
+        .map(|&p| {
+            let a = p >> 24;
+            let m = |s: u32| (((p >> s) & 255) * a + 127) / 255;
+            a << 24 | m(16) << 16 | m(8) << 8 | m(0)
+        })
+        .collect();
+    Some(lucent_ui::Image { w: w as i32, h: h as i32, px })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fenstersymbol_waehlen() {
+        let mut words = Vec::new();
+        for n in [16u32, 256, 128, 32] {
+            words.extend([n, n]);
+            words.extend(std::iter::repeat_n(0x80ff_0000, (n * n) as usize));
+        }
+        let i = pick_icon(&words).unwrap();
+        assert_eq!((i.w, i.h, i.px[0]), (128, 128, 0x8080_0000));
+        // Abgeschnittene oder unsinnige Angaben stürzen nicht ab
+        assert_eq!(pick_icon(&words[..300]).unwrap().w, 16);
+        assert!(pick_icon(&[4000, 4000, 1]).is_none() && pick_icon(&[5]).is_none() && pick_icon(&[1, 1, 0]).is_none());
+    }
+
 
     /// Antwort auf den Verbindungsaufbau mit einem Bildschirm (Wurzelfenster 0x100)
     fn setup_reply() -> Vec<u8> {

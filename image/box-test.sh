@@ -17,6 +17,8 @@ sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
 [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
 sudo cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs.pem
 sudo install -m 0755 "$BIN/lucent-fetch" /usr/local/bin/lucent-fetch
+# Dort liegen sie im System; gebraucht für den Weg aus dem Container zurück
+sudo install -m 0755 "$BIN/lucent-fetch" "$BIN/lsh" /usr/bin/
 
 echo "== HTTPS mit eigenem TLS"
 for u in https://archlinux.org/ https://aur.archlinux.org/ https://github.com/ https://www.kernel.org/; do
@@ -35,6 +37,33 @@ lucent-box yay -S --noconfirm --answerdiff=None --answerclean=None --answeredit=
 lucent-box run pfetch || fehler "pfetch läuft nicht"
 echo "== User-Namespaces im Container (Steam/bwrap, Browser-Sandboxes)"
 lucent-box run unshare --user --map-root-user --mount sh -c 'id -u' | grep -qx 0 || fehler "User-Namespace im Container geht nicht"
+
+echo "== Kommandozeile wie in Arch"
+lucent-box shell -c 'set -e; for b in pacman yay vim nano htop man less rsync ssh wget unzip sed awk grep find tar git fastfetch; do command -v $b > /dev/null || { echo "fehlt: $b"; exit 1; }; done; echo "Befehle: $(compgen -c | sort -u | wc -l)"' || fehler "Befehle fehlen"
+# Aus der bash im Container: lucent-box und die eigenen Befehle, mit den Rechten des Benutzers
+[ "$(lucent-box shell -c 'lucent-box run bash -c "echo drin-\$(id -u)"')" = "drin-$(id -u)" ] || fehler "lucent-box im Terminal"
+lucent-box shell -c 'lucent-fetch https://archlinux.org/' | grep -qi '<html' || fehler "lucent-fetch im Terminal"
+lucent-box shell -c 'lsh -c "cat /proc/self/status"' | grep -qP "^Uid:\t$(id -u)\t$(id -u)\t$(id -u)\t$(id -u)$" || fehler "Befehle im Terminal laufen mit falschen Rechten"
+lucent-box shell -c 'for b in reboot poweroff passwd notify lucent-install lucent-settings; do [ "$(command -v $b)" = "/usr/local/bin/$b" ] || exit 1; done' || fehler "eigene Befehle fehlen im Terminal"
+lucent-box shell -c 'lucent-box aussen id' 2>/dev/null && fehler "aussen startet fremde Programme"
+# Leeres HOME: die ~/.bashrc des CI-Rechners (Ubuntu) würde den Prompt überschreiben
+lucent-box run env HOME=/nirgends bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll; echo "PS1=$PS1"' > "$OUT/bash.log" 2>&1
+grep -q "ls -lh" "$OUT/bash.log" && grep -q "PS1=.*VitreOS" "$OUT/bash.log" || { fehler "bash-Vorgaben"; cat "$OUT/bash.log"; }
+
+echo "== Suche und Installation samt AUR"
+lucent-box suche pfetch | tee "$OUT/suche.log" | head -5
+grep -qP '^pfetch\taur/' "$OUT/suche.log" || fehler "Suche findet nichts im AUR"
+lucent-box suche firefox | grep -qP '^firefox\t[^a]' || fehler "Suche findet Firefox nicht"
+echo | lucent-box installieren cmatrix-git > "$OUT/aur.log" 2>&1 || { fehler "AUR-Paket über den Store"; tail -30 "$OUT/aur.log"; }
+lucent-box run sh -c 'command -v cmatrix' || fehler "cmatrix fehlt"
+sudo test -e /data/arch/etc/sudoers.d/lucent-box-aur && fehler "sudo-Ausnahme ist noch da"
+
+echo "== Prism Launcher mit Java 25, Symbol aus SVG"
+echo | lucent-box installieren prismlauncher > "$OUT/prism.log" 2>&1 || { fehler "prismlauncher"; tail -30 "$OUT/prism.log"; }
+lucent-box run /usr/lib/jvm/java-25-openjdk/bin/java -version || fehler "Java 25 fehlt"
+cat /data/box/apps/box-org.prismlauncher.PrismLauncher.app || fehler "Prism nicht im Startmenü"
+for f in /data/box/apps/*.app; do i="$(sed -n 's/^icon = //p' "$f")"; case "$i" in /*) [ -f "$i" ] || fehler "Symbol fehlt: $f → $i" ;; *) echo "ohne Symboldatei: $f ($i)" ;; esac; done
+I="$(sed -n 's/^icon = //p' /data/box/apps/box-org.prismlauncher.PrismLauncher.app)"; file "$I" | grep -q PNG || fehler "Prism ohne Symbol"
 
 echo "== Sitzungsdienste (D-Bus, PipeWire)"
 export XDG_RUNTIME_DIR="$(mktemp -d)"
@@ -164,6 +193,50 @@ lucent-box run xdg-open "$XDG_RUNTIME_DIR/Mein Spiel 50%" > "$OUT/xdg-open.log" 
 sleep 2
 pgrep -f "Mein Spiel 50%" > /dev/null || { fehler "Ordner nicht im Dateimanager geöffnet"; cat "$OUT/dienst.log"; }
 cmd shot box-ordner
+# Mitteilungen und Infobereich: ein fremdes Programm meldet sich an, wir klicken sein Symbol an
+cat > "$XDG_RUNTIME_DIR/infobereich.py" <<'PY'
+import os, socket, sys
+from gi.repository import Gio, GLib
+lauf = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.setblocking(False)
+ziel = lauf + "/lucent-notify"
+if os.path.exists(ziel): os.remove(ziel)
+s.bind(ziel)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop = GLib.MainLoop()
+def ruf(name, pfad, iface, was, args):
+    return bus.call_sync(name, pfad, iface, was, args, None, 0, 10000, None).unpack()
+N = "org.freedesktop.Notifications"
+print("NUMMER", ruf(N, "/org/freedesktop/Notifications", N, "Notify", GLib.Variant("(susssasa{sv}i)", ("Testapp", 0, "", "Titel", "<b>Text</b> &amp; mehr", [], {}, -1))), flush=True)
+xml = """<node><interface name="org.kde.StatusNotifierItem"><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/>
+<property name="IconPixmap" type="a(iiay)" access="read"/><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method></interface></node>"""
+werte = {"Id": GLib.Variant("s", "testapp"), "Title": GLib.Variant("s", "Testapp"), "IconPixmap": GLib.Variant("a(iiay)", [(2, 2, bytes([255, 0, 128, 255] * 4))])}
+def methode(c, sender, pfad, iface, was, args, antwort):
+    print("GEKLICKT", was, flush=True); antwort.return_value(None); loop.quit()
+bus.register_object("/StatusNotifierItem", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], methode, lambda c, se, p, i, name: werte[name], None)
+W = "org.kde.StatusNotifierWatcher"
+ruf(W, "/StatusNotifierWatcher", W, "RegisterStatusNotifierItem", GLib.Variant("(s)", ("/StatusNotifierItem",)))
+def lesen():
+    try: d = s.recv(4096)
+    except BlockingIOError: return True
+    print("DATAGRAMM", d.decode().replace("\n", "|"), flush=True)
+    if d == b"!tray":
+        liste = open(lauf + "/lucent-tray/liste").read()
+        print("LISTE", liste.strip().replace("\t", "|"), flush=True)
+        if "Testapp" in liste:
+            key = liste.split("\t")[0]
+            assert open(f"{lauf}/lucent-tray/{key}.png", "rb").read(4) == b"\x89PNG"
+            socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(key.encode(), lauf + "/lucent-tray/klick")
+    return True
+GLib.timeout_add(50, lesen); GLib.timeout_add_seconds(20, loop.quit); loop.run()
+PY
+lucent-box run python "$XDG_RUNTIME_DIR/infobereich.py" "$XDG_RUNTIME_DIR" > "$OUT/infobereich.log" 2>&1
+for t in "NUMMER (1,)" "DATAGRAMM Testapp|Titel|Text & mehr" "|testapp|Testapp" "GEKLICKT Activate"; do
+  grep -qF "$t" "$OUT/infobereich.log" || { fehler "Mitteilungen/Infobereich: „$t“ fehlt"; cat "$OUT/infobereich.log" "$OUT/dienst.log"; }
+done
+# Programm beendet: sein Symbol verschwindet
+for _ in $(seq 20); do [ -s "$XDG_RUNTIME_DIR/lucent-tray/liste" ] || break; sleep 0.2; done
+[ ! -s "$XDG_RUNTIME_DIR/lucent-tray/liste" ] || fehler "Symbol bleibt nach dem Beenden im Infobereich"
 kill $DIENST 2>/dev/null
 pkill -x lucent-files 2>/dev/null
 

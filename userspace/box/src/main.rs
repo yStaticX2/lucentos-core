@@ -69,6 +69,47 @@ fn ready(root: &str) -> bool {
 /// Umgebung der Apps, solange das System läuft (nur root kommt an den Ordner)
 const SHARED: &str = "/run/lucent-box";
 
+/// Aus dem Container gerufen (Terminal mit der bash von Arch)? Dann zuerst zurück ins Grundsystem,
+/// sonst gäbe es /data/arch und die übrigen Programme von VitreOS nicht.
+fn back_to_host() {
+    use std::os::fd::AsRawFd;
+    let ns = |p: &str| std::fs::read_link(format!("/proc/{p}/ns/mnt")).ok();
+    let (Some(own), Some(host)) = (ns("self"), ns("1")) else { return };
+    if own == host {
+        return;
+    }
+    match std::fs::File::open("/proc/1/ns/mnt").map(|f| lsys::setns(f.as_raw_fd(), lsys::CLONE_NEWNS).is_ok()) {
+        Ok(true) => {}
+        _ => die("der Wechsel ins Grundsystem geht von hier aus nicht"),
+    }
+}
+
+/// Programme des Grundsystems und Befehle der eigenen Kommandozeile (lsh), die auch im Terminal
+/// mit der bash von Arch gehen sollen. Dort liegt je ein kleines Skript, das `aussen` ruft.
+const HOST_PROGRAMS: [&str; 8] = ["lucent-install", "lucent-settings", "lucent-files", "lucent-apps", "lucent-term", "lucent-net", "lucent-fetch", "lsh"];
+const HOST_COMMANDS: [&str; 5] = ["reboot", "poweroff", "passwd", "notify", "fetch"];
+
+/// Programm im Grundsystem mit den Rechten des Aufrufers starten
+fn outside(u: &User, here: Option<std::path::PathBuf>, rest: &[String]) -> ! {
+    let Some(name) = rest.first().map(String::as_str) else { die("welcher Befehl?") };
+    let mut c = if HOST_PROGRAMS.contains(&name) {
+        Command::new(format!("/bin/{name}"))
+    } else if HOST_COMMANDS.contains(&name) {
+        let mut c = Command::new("/bin/lsh");
+        c.args(["--befehl", name]);
+        c
+    } else {
+        die(&format!("„{name}“ ist kein Befehl von VitreOS"))
+    };
+    if lsys::setgid(u.gid).is_err() || lsys::setuid(u.uid).is_err() {
+        die("Rechte lassen sich nicht abgeben");
+    }
+    c.args(&rest[1..]).env("PATH", "/bin").env("SHELL", "/bin/lsh").env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+    c.current_dir(here.filter(|d| d.is_dir()).unwrap_or_else(|| u.home.clone().into()));
+    let e = c.exec();
+    die(&format!("{name}: {e}"))
+}
+
 /// Danach ist `/` der Arch-Ordner. Alle Apps teilen sich einen Mount-Namespace: Was eine
 /// einhängt (das Dokumenten-Portal von Flatpak, iCloud), sehen auch die anderen. Der erste
 /// Aufruf legt ihn an und hält ihn unter /run/lucent-box/mnt fest, alle weiteren treten bei.
@@ -134,6 +175,10 @@ fn desktop_files() {
     put_file("/usr/share/xdg-desktop-portal/portals/lucent.portal", b"[portal]\nDBusName=org.freedesktop.impl.portal.desktop.lucent\nInterfaces=org.freedesktop.impl.portal.FileChooser;\nUseIn=LucentOS\n", 0o644);
     put_file("/etc/xdg/xdg-desktop-portal/lucentos-portals.conf", b"[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=lucent\n", 0o644);
     put_file("/usr/local/bin/xdg-open", XDG_OPEN.as_bytes(), 0o755);
+    put_file("/etc/vitreos.bashrc", BASHRC.as_bytes(), 0o644);
+    for n in HOST_PROGRAMS.iter().chain(&HOST_COMMANDS) {
+        put_file(&format!("/usr/local/bin/{n}"), format!("#!/bin/sh\n# Von lucent-box: Befehl von VitreOS\nexec /usr/local/bin/lucent-box aussen {n} \"$@\"\n").as_bytes(), 0o755);
+    }
     // Firefox fragt beim Herunterladen, wohin (eigene Vorgaben bleiben unangetastet)
     if !Path::new("/etc/firefox/policies/policies.json").exists() {
         put_file("/etc/firefox/policies/policies.json", FIREFOX_ASK.as_bytes(), 0o644);
@@ -179,6 +224,15 @@ fn build(root: &str, apps: &str) {
     let ia = format!("{root}{INSIDE_APPS}");
     let _ = std::fs::create_dir_all(&ia);
     m(apps, &ia, "", lsys::MS_BIND, "");
+    // lucent-box selbst auch im Container (siehe back_to_host)
+    if let Ok(exe) = std::env::current_exe() {
+        let dst = format!("{root}/usr/local/bin/lucent-box");
+        let _ = std::fs::create_dir_all(format!("{root}/usr/local/bin"));
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(&dst);
+        if let Err(e) = lsys::mount(&exe.to_string_lossy(), &dst, "", lsys::MS_BIND, "") {
+            eprintln!("lucent-box: im Terminal nicht verfügbar ({e})");
+        }
+    }
     m("proc", &format!("{root}/proc"), "proc", lsys::MS_NOSUID | lsys::MS_NODEV | lsys::MS_NOEXEC, "");
     // pivot_root statt chroot: aus einem chroot heraus verbietet Linux neue User-Namespaces,
     // die Steam (bwrap, Chromium-Sandbox) und Browser-Sandboxes brauchen.
@@ -267,6 +321,85 @@ fn search(u: &User, terms: &[String]) {
     }
 }
 
+/// Treffer aus dem AUR im selben Format (Version mit vorangestelltem „aur/“), beliebte zuerst
+fn search_aur(terms: &[String]) {
+    use lucent_ui::json::Json;
+    let term = terms.join(" ");
+    if term.chars().count() < 2 {
+        return;
+    }
+    let esc: String = term.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let mut c = Command::new("curl");
+    c.args(["-sfL", "--max-time", "12", &format!("https://aur.archlinux.org/rpc/v5/search/{esc}?by=name-desc")]).env_clear().env("PATH", "/usr/bin").uid(65534).gid(65534);
+    let Ok(o) = c.output() else { return };
+    let Ok(j) = Json::parse(&String::from_utf8_lossy(&o.stdout)) else { return };
+    let have: std::collections::HashSet<String> = Command::new("pacman").arg("-Qq").output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect()).unwrap_or_default();
+    let mut hits: Vec<(bool, i64, &Json)> = j
+        .get("results")
+        .map(|r| r.arr())
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| {
+            let votes = match p.get("NumVotes") {
+                Some(Json::Num(n)) => *n as i64,
+                _ => 0,
+            };
+            (p.str("Name") == Some(term.as_str()), votes, p)
+        })
+        .collect();
+    hits.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    for (_, _, p) in hits.into_iter().take(30) {
+        let Some(name) = p.str("Name") else { continue };
+        let desc = p.str("Description").unwrap_or("").replace(['\t', '\n'], " ");
+        println!("{name}\taur/{}\t{}\t{desc}", p.str("Version").unwrap_or(""), have.contains(name) as u8);
+    }
+}
+
+/// Programme, die zum Betrieb des Desktops gehören: SVG-Symbole, Befehle vervollständigen,
+/// die üblichen Werkzeuge einer Arch-Installation
+const TOOLS: [&str; 14] = ["librsvg", "bash-completion", "man-db", "man-pages", "nano", "vim", "less", "which", "wget", "openssh", "unzip", "rsync", "htop", "fastfetch"];
+
+/// Die Kommandozeile im Terminal: bash wie in Arch, mit dem Prompt von VitreOS
+const BASHRC: &str = r#"# Von lucent-box (eigene Einstellungen gehören in ~/.bashrc, die zuletzt gelesen wird)
+. /etc/profile
+PS1='\[\e[1m\]VitreOS\[\e[0m\] \[\e[36m\]\w\[\e[0m\] \[\e[$(($?==0?34:31))m\]❯\[\e[0m\] '
+HISTSIZE=10000; HISTFILESIZE=20000; HISTCONTROL=ignoreboth
+shopt -s histappend checkwinsize
+alias ls='ls --color=auto' ll='ls -lh --color=auto' grep='grep --color=auto' ip='ip -color=auto'
+[ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
+[ -r ~/.bashrc ] && . ~/.bashrc
+true
+"#;
+
+/// Java 25 für Minecraft: Prism findet es von selbst unter /usr/lib/jvm
+fn java_for_prism() {
+    if Path::new("/usr/bin/prismlauncher").exists() && !Path::new("/usr/lib/jvm/java-25-openjdk").exists() {
+        say("Java 25 für Prism Launcher");
+        root_cmd(&["pacman", "-S", "--noconfirm", "--needed", "--noprogressbar", "jre25-openjdk"]);
+    }
+}
+
+const PRISM: &str = "org.prismlauncher.PrismLauncher";
+/// Flathub-Fassung: Sie sieht nur ihren eigenen Ordner. Dorthin kommt ein eigenständiges Java 25
+/// (Eclipse Temurin, Prüfsumme vom Anbieter) und Prism erfährt den Ort über eine Variable.
+const PRISM_JAVA: &str = r#"
+set -e; d="$HOME/.var/app/org.prismlauncher.PrismLauncher/data/java-25"
+[ -x "$d/bin/java" ] && exit 0
+t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+curl -sfL --retry 3 "https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=linux&vendor=eclipse" -o "$t/j"
+u="$(grep -o '"link": *"[^"]*\.tar\.gz"' "$t/j" | head -1 | cut -d'"' -f4)"; s="$(grep -o '"checksum": *"[0-9a-f]\{64\}"' "$t/j" | head -1 | cut -d'"' -f4)"
+[ -n "$u" ] && [ -n "$s" ]
+curl -sfL --retry 3 "$u" -o "$t/java.tar.gz"; echo "$s  $t/java.tar.gz" | sha256sum -c --quiet
+mkdir -p "$d.neu"; tar -xzf "$t/java.tar.gz" -C "$d.neu" --strip-components=1; mv -T "$d.neu" "$d"
+"#;
+
+fn java_for_flatpak_prism(u: &User) -> bool {
+    let mut c = Command::new("bash");
+    c.args(["-c", PRISM_JAVA]);
+    as_user(&mut c, u);
+    run(&mut c).success()
+}
+
 /// Zuordnung .desktop-Datei → Paket aus der lokalen pacman-Datenbank
 fn desktop_owners(root: &str) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
@@ -288,7 +421,36 @@ fn desktop_owners(root: &str) -> std::collections::HashMap<String, String> {
     m
 }
 
+/// yay ohne Rückfragen. Der Benutzer hat sich schon ausgewiesen (authorize): Für die Dauer des
+/// Baus darf er im Container pacman ohne Passwort aufrufen, denn hier gibt es kein Terminal.
+fn yay_quiet(u: &User, args: &[String]) -> ExitStatus {
+    let rule = "/etc/sudoers.d/lucent-box-aur";
+    put_file(rule, format!("{} ALL=(root) NOPASSWD: /usr/bin/pacman\n", u.name).as_bytes(), 0o440);
+    let mut c = Command::new("yay");
+    c.args(["--noconfirm", "--answerdiff=None", "--answerclean=None", "--answeredit=None", "--removemake", "--color", "never"]).args(args);
+    c.stdin(std::process::Stdio::null());
+    as_user(&mut c, u);
+    let st = run(&mut c);
+    let _ = std::fs::remove_file(rule);
+    st
+}
+
+fn install_aur(u: &User, pkgs: &[String]) -> i32 {
+    say(&format!("Aus dem AUR: {}", pkgs.join(" ")));
+    let mut args = vec!["-S".to_string(), "--needed".into(), "--".into()];
+    args.extend(pkgs.iter().cloned());
+    yay_quiet(u, &args).code().unwrap_or(1)
+}
+
+fn aur_update(u: &User) -> ExitStatus {
+    yay_quiet(u, &["-Sua".to_string()])
+}
+
 fn sync_password(u: &User) {
+    // Übrig geblieben, weil ein Bau abgebrochen wurde? Dann gilt die Ausnahme nicht weiter
+    if !proc_running("yay") {
+        let _ = std::fs::remove_file("/etc/sudoers.d/lucent-box-aur");
+    }
     let hash = host_hash();
     if let Ok(t) = std::fs::read_to_string("/etc/shadow") {
         let line = format!("{}:{}:20000:0:99999:7:::", u.name, hash.as_deref().unwrap_or("!"));
@@ -425,6 +587,20 @@ fn session_services(u: &User) {
     }
 }
 
+/// 32-Bit-Pakete (multilib: Steam, Wine) gehören zu einer üblichen Arch-Installation
+fn enable_multilib() {
+    let conf = "/etc/pacman.conf";
+    let Ok(c) = std::fs::read_to_string(conf) else { return };
+    if c.lines().any(|l| l.trim() == "[multilib]") {
+        return;
+    }
+    let c = c.replace("#[multilib]\n#Include = /etc/pacman.d/mirrorlist", "[multilib]\nInclude = /etc/pacman.d/mirrorlist");
+    let c = if c.lines().any(|l| l.trim() == "[multilib]") { c } else { format!("{c}\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n") };
+    if std::fs::write(conf, c).is_err() {
+        die("pacman.conf lässt sich nicht ändern");
+    }
+}
+
 fn run(cmd: &mut Command) -> ExitStatus {
     cmd.status().unwrap_or_else(|e| die(&format!("{:?} lässt sich nicht starten: {e}", cmd.get_program())))
 }
@@ -513,10 +689,12 @@ fn setup(root: &str, apps: &str, u: &User) {
     if !root_cmd(&["pacman-key", "--init"]) || !root_cmd(&["pacman-key", "--populate", "archlinux"]) {
         die("pacman-key fehlgeschlagen");
     }
+    enable_multilib();
     say("Werkzeuge installieren (base-devel, git, sudo, PipeWire)");
     if !root_cmd(&["pacman", "-Syu", "--noconfirm", "--needed", "base-devel", "git", "sudo", "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa"]) {
         die("pacman fehlgeschlagen");
     }
+    root_cmd(&[&["pacman", "-S", "--noconfirm", "--needed"], &TOOLS[..]].concat());
     root_cmd(&["locale-gen"]);
     // Benutzer wie im Grundsystem
     let has_user = std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines().any(|l| l.starts_with(&format!("{}:", u.name)));
@@ -589,7 +767,7 @@ fn export_apps(root: &str, out: &str) {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let icon = find_icon(root, &app.2).unwrap_or(app.2.clone());
+        let icon = icon_file(root, &app.2).unwrap_or(app.2.clone());
         let exec = if flat {
             format!("/bin/lucent-box flathub starten {id}")
         } else if id == "steam" {
@@ -598,6 +776,9 @@ fn export_apps(root: &str, out: &str) {
             format!("/bin/lucent-box run {}", app.1)
         };
         let mut body = format!("name = {}\nexec = {exec}\nicon = {}\nkeywords = {}\n", app.0, icon, app.3);
+        if !app.4.is_empty() {
+            body.push_str(&format!("wmclass = {}\n", app.4));
+        }
         if flat {
             body.push_str(&format!("flatpak = {id}\n"));
         } else if let Some(pkg) = owners.get(&id) {
@@ -858,7 +1039,12 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
                 let _ = c.status();
             }
             // Den Bedienungshilfen-Bus gibt es hier nicht
-            let mut args = vec!["run", "--no-a11y-bus", id.as_str()];
+            let java = format!("--env=PRISMLAUNCHER_JAVA_PATHS={}/.var/app/{PRISM}/data/java-25/bin/java", u.home);
+            let mut args = vec!["run", "--no-a11y-bus"];
+            if id == PRISM && java_for_flatpak_prism(u) {
+                args.push(&java);
+            }
+            args.push(id.as_str());
             // Electron zeichnet sein Fenster über gemeinsamen Speicher, ohne die Grafikkarte zu
             // probieren. Nicht „--disable-gpu“: Heroic fragt vor jedem Spielstart die Grafikkarte
             // ab (app.getGPUInfo); damit schlägt das fehl und der Start bleibt für immer hängen.
@@ -883,10 +1069,57 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             };
             args.extend(ids.iter().map(String::as_str));
             let st = run(&mut flat(&args));
+            if sub == "installieren" && st.success() && ids.iter().any(|i| i == PRISM) {
+                say("Java 25 für Prism Launcher");
+                java_for_flatpak_prism(u);
+            }
             export_apps("/", INSIDE_APPS);
             st.code().unwrap_or(1)
         }
     }
+}
+
+/// Symbol als PNG-Datei: fertiges PNG oder aus dem SVG der App gerechnet (rsvg-convert)
+fn icon_file(root: &str, name: &str) -> Option<String> {
+    let name = name.strip_suffix(".png").or_else(|| name.strip_suffix(".svg")).filter(|n| !n.contains('/')).unwrap_or(name);
+    if let Some(p) = find_icon(root, name) {
+        return Some(p);
+    }
+    let svg = find_svg(root, name)?;
+    let stem: String = Path::new(&svg).file_stem()?.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let file = format!("{ICONS}/{stem}.png");
+    let newer = |a: &str, b: &str| Some(std::fs::metadata(a).ok()?.modified().ok()? >= std::fs::metadata(b).ok()?.modified().ok()?);
+    if newer(&file, &svg) != Some(true) {
+        // Das SVG kommt von einer fremden App: ohne Rechte rechnen, nur das Ergebnis speichern
+        let mut c = Command::new("/usr/bin/rsvg-convert");
+        c.args(["-w", "128", "-h", "128", "-a", &svg]).env_clear().uid(65534).gid(65534).stdin(std::process::Stdio::null());
+        let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
+        std::fs::create_dir_all(ICONS).ok()?;
+        std::fs::write(&file, o.stdout).ok()?;
+    }
+    Some(format!("{ROOT}{file}"))
+}
+
+/// Gerechnete Symbole (im Container; die Shell liest sie unter /data/arch/…)
+const ICONS: &str = "/var/cache/lucent-icons";
+
+/// SVG-Symbol im Container; nur dort, wo `/` schon der Container ist
+fn find_svg(root: &str, name: &str) -> Option<String> {
+    if name.is_empty() || root != "/" {
+        return None;
+    }
+    if name.starts_with('/') {
+        return (name.ends_with(".svg") && Path::new(name).is_file()).then(|| name.to_string());
+    }
+    let mut cands: Vec<String> = flatpak_export_dirs(root).iter().map(|d| d.join(format!("share/icons/hicolor/scalable/apps/{name}.svg")).to_string_lossy().into_owned()).collect();
+    cands.push(format!("/usr/share/icons/hicolor/scalable/apps/{name}.svg"));
+    cands.push(format!("/usr/share/pixmaps/{name}.svg"));
+    for theme in ["Adwaita", "AdwaitaLegacy", "breeze", "Papirus"] {
+        for dir in ["scalable/apps", "apps/64", "apps/48", "64x64/apps", "48x48/apps"] {
+            cands.push(format!("/usr/share/icons/{theme}/{dir}/{name}.svg"));
+        }
+    }
+    cands.into_iter().find(|c| Path::new(c).is_file())
 }
 
 /// PNG-Symbol im Container suchen; Ergebnis als Pfad im Grundsystem (für die Shell)
@@ -898,12 +1131,12 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
     if name.starts_with('/') {
         cands.push(name.to_string());
     } else {
-        for size in ["64x64", "96x96", "128x128", "48x48", "256x256", "512x512", "32x32"] {
+        for size in ["128x128", "96x96", "64x64", "256x256", "512x512", "48x48", "1024x1024", "32x32"] {
             cands.push(format!("/usr/share/icons/hicolor/{size}/apps/{name}.png"));
         }
         // Flathub-Apps: Symbole aus den Export-Ordnern (Pfad im Grundsystem)
         for d in flatpak_export_dirs(root) {
-            for size in ["64x64", "128x128", "96x96", "48x48", "256x256", "512x512"] {
+            for size in ["128x128", "96x96", "64x64", "256x256", "512x512", "48x48"] {
                 let p = d.join(format!("share/icons/hicolor/{size}/apps/{name}.png"));
                 if p.is_file() {
                     let p = p.to_string_lossy().into_owned();
@@ -917,8 +1150,8 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
     cands.into_iter().filter(|c| c.ends_with(".png")).find(|c| Path::new(root).join(c.trim_start_matches('/')).is_file()).map(|c| format!("{ROOT}{c}"))
 }
 
-/// (Name, Befehl, Symbol, Stichwörter) aus einer .desktop-Datei
-fn desktop_entry(text: &str) -> Option<(String, String, String, String)> {
+/// (Name, Befehl, Symbol, Stichwörter, Fensterklasse) aus einer .desktop-Datei
+fn desktop_entry(text: &str) -> Option<(String, String, String, String, String)> {
     let mut sect = false;
     let mut kv = std::collections::HashMap::new();
     for l in text.lines() {
@@ -956,7 +1189,7 @@ fn desktop_entry(text: &str) -> Option<(String, String, String, String)> {
     if let Some(g) = get("GenericName") {
         kw = format!("{kw} {g}");
     }
-    Some((name, exec.join(" "), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase()))
+    Some((name, exec.join(" "), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase(), kv.get("StartupWMClass").cloned().unwrap_or_default()))
 }
 
 // ---------------------------------------------------------------------- Steam
@@ -1009,16 +1242,7 @@ fn screen_size() -> (u32, u32) {
 /// Einrichten (braucht ein Terminal: sudo fragt nach dem Passwort)
 fn steam_setup(u: &User) {
     say("Steam einrichten: 32-Bit-Paketquelle (multilib) einschalten");
-    let conf = "/etc/pacman.conf";
-    if let Ok(c) = std::fs::read_to_string(conf) {
-        if !c.lines().any(|l| l.trim() == "[multilib]") {
-            let c = c.replace("#[multilib]\n#Include = /etc/pacman.d/mirrorlist", "[multilib]\nInclude = /etc/pacman.d/mirrorlist");
-            let c = if c.lines().any(|l| l.trim() == "[multilib]") { c } else { format!("{c}\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n") };
-            if std::fs::write(conf, c).is_err() {
-                die("pacman.conf lässt sich nicht ändern");
-            }
-        }
-    }
+    enable_multilib();
     let mut pkgs = vec!["steam", "xorg-xwayland", "ttf-liberation", "lib32-pipewire", "lib32-libpulse"];
     pkgs.extend(gpu_packages());
     say(&format!("Pakete installieren: {}", pkgs.join(" ")));
@@ -1598,7 +1822,12 @@ fn main() {
     }
     let root = ROOT;
     let apps = APPS;
+    let here = std::env::current_dir().ok();
+    back_to_host();
     let u = caller();
+    if cmd == "aussen" {
+        outside(&u, here, &args[1..]);
+    }
     // Ganz root werden (auch die reale ID): Shells wie bash geben sonst die Rechte ab.
     // Programme für den Benutzer wechseln vor dem Start ausdrücklich zu ihm (as_user).
     if lsys::setgid(0).is_err() || lsys::setuid(0).is_err() {
@@ -1689,7 +1918,15 @@ fn main() {
             if !ready(root) {
                 die("noch nicht eingerichtet (lucent-box einrichten)");
             }
-            export_apps(root, apps);
+            // Nach einem Systemupdate einmal neu erzeugen („--neu“, von der Shell beim Start)
+            let build = std::fs::read_to_string("/etc/os-release").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("BUILD_ID=").map(String::from))).unwrap_or_default();
+            let mark = format!("{apps}/.stand");
+            if rest.first().is_some_and(|a| a == "--neu") && std::fs::read_to_string(&mark).is_ok_and(|s| s == build) {
+                return;
+            }
+            let _ = std::fs::write(&mark, build);
+            enter(root, apps);
+            export_apps("/", INSIDE_APPS);
         }
         "suche" | "installieren" | "entfernen" | "aktualisieren" => {
             if !ready(root) {
@@ -1704,20 +1941,44 @@ fn main() {
             enter(root, apps);
             if cmd == "suche" {
                 search(&u, &rest);
+                search_aur(&rest);
                 return;
             }
             sync_password(&u);
+            enable_multilib();
             let mut c = Command::new("pacman");
             if cmd == "aktualisieren" {
                 // Wie „pacman -Syu“: alle Apps im Container auf den neuesten Stand
                 c.args(["-Syu", "--noconfirm", "--noprogressbar", "--color", "never"]);
             } else if cmd == "installieren" {
+                // Was nicht in den offiziellen Quellen liegt, kommt aus dem AUR (yay baut es)
                 c.args(["-Syu", "--noconfirm", "--needed", "--noprogressbar", "--color", "never"]);
+                let st = run(Command::new("pacman").args(["-Sy", "--noprogressbar"]).env_clear().env("PATH", "/usr/bin"));
+                if !st.success() {
+                    die("Paketlisten lassen sich nicht laden – Internet da?");
+                }
+                let (repo, aur): (Vec<String>, Vec<String>) = rest.iter().cloned().partition(|p| {
+                    Command::new("pacman").args(["-Sp", "--print-format", "%n", p]).env_clear().env("PATH", "/usr/bin").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+                });
+                if !aur.is_empty() {
+                    let st = run(c.args(TOOLS).args(&repo).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin").env("LANG", "de_DE.UTF-8"));
+                    let code = if st.success() { install_aur(&u, &aur) } else { st.code().unwrap_or(1) };
+                    java_for_prism();
+                    export_apps("/", INSIDE_APPS);
+                    std::process::exit(code);
+                }
             } else {
                 c.args(["-Rns", "--noconfirm", "--noprogressbar", "--color", "never"]);
             }
+            if cmd != "entfernen" {
+                c.args(TOOLS);
+            }
             c.args(&rest).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin").env("LANG", "de_DE.UTF-8");
             let st = run(&mut c);
+            if cmd == "aktualisieren" && st.success() && !aur_update(&u).success() {
+                say("Pakete aus dem AUR ließen sich nicht alle aktualisieren");
+            }
+            java_for_prism();
             export_apps("/", INSIDE_APPS);
             std::process::exit(st.code().unwrap_or(1));
         }
@@ -1761,7 +2022,11 @@ fn main() {
                 }
                 "shell" => {
                     let mut c = Command::new("bash");
-                    c.arg("-l");
+                    if rest.is_empty() {
+                        c.args(["--rcfile", "/etc/vitreos.bashrc", "-i"]);
+                    } else {
+                        c.args(&rest);
+                    }
                     c
                 }
                 _ => {
@@ -1774,13 +2039,18 @@ fn main() {
             if cmd == "run" || cmd == "shell" {
                 session_services(&u);
             }
-            if cmd == "run" {
+            if cmd == "run" || cmd == "shell" {
+                // Im Ordner bleiben, aus dem aufgerufen wurde (soweit ihn der Container auch hat)
+                if let Some(d) = here.filter(|d| d.starts_with("/home") && d.is_dir()) {
+                    c.current_dir(d);
+                }
                 // Programm ersetzt lucent-box (keine Rechte mehr übrig)
                 let e = c.exec();
-                die(&format!("{}: {e}", rest[0]));
+                die(&format!("{}: {e}", rest.first().map(String::as_str).unwrap_or("bash")));
             }
             let st = run(&mut c);
             if cmd == "pacman" || cmd == "yay" {
+                java_for_prism();
                 export_apps("/", INSIDE_APPS);
             }
             std::process::exit(st.code().unwrap_or(1));

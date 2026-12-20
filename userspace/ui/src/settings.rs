@@ -25,6 +25,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("glass.intensity", "60"),
     ("glass.blur", "30"),
     ("glass.windows", "true"),
+    // menu = Menüleiste oben und Dock unten, classic = eine Leiste für alles
+    ("bar.design", "menu"),
     ("bar.position", "top"),
     ("bar.height", "38"),
     ("bar.margin", "8"),
@@ -62,7 +64,11 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // 0 = nie von selbst
     ("power.sleep_after", "0"),
     ("notifications.dnd", "false"),
-    ("term.shell", "lsh"),
+    // arch = bash aus dem Arch-Container (alle Arch-Befehle), fish = fish von dort, eigene = lsh
+    ("term.program", "arch"),
+    // Apps, die nach dem Anmelden starten (IDs, mit Komma getrennt)
+    ("session.autostart", ""),
+    ("games.fullscreen", "true"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]

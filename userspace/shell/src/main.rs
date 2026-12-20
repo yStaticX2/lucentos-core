@@ -131,6 +131,33 @@ fn preview(args: &[String]) {
                 d.show_news(n);
             }
         }
+        // „start-900“ = 900 ms nach Beginn der Start-Animation
+        s if s.starts_with("start-") => d.start_splash(10_000u64.saturating_sub(s[6..].parse().unwrap_or(0))),
+        // Aufbau mit Menüleiste und Dock
+        "desk" | "mission" | "vorschau" | "zentrale" | "menue" | "mission-200" | "klassisch" => {
+            if scene == "klassisch" {
+                d.settings.set("bar.design", "classic");
+            }
+            for (t, a, bg, ww, hh) in [("Dateien – Downloads", "files", "lagune", 900, 560), ("System-Monitor", "monitor", "nebel", 560, 620), ("Einstellungen", "settings", "graphit", 1000, 640), ("Terminal", "terminal", "ozean", 760, 480)] {
+                let id = d.add_window(t, a, ww, hh, true, 0);
+                d.set_content(id, lucent_ui::wallpaper::builtin(bg, ww, hh));
+            }
+            d.finish_animations();
+            match scene {
+                "mission" => d.preview_overview(0),
+                "mission-200" => d.preview_overview(9_850),
+                "vorschau" => d.preview_peek("terminal"),
+                "menue" => d.preview_menu_of(3),
+                "zentrale" => {
+                    for (a, t, b) in [("firefox", "Download fertig", "vitreos-hintergrund.png"), ("terminal", "Build fertig", "lucentos-core.img wurde erstellt"), ("Discord", "Kim", "Spielen wir heute Abend?"), ("Discord", "Alex", "Bin um 20 Uhr da")] {
+                        d.notify(a, t, b, 0);
+                    }
+                    d.notes.list.clear();
+                    d.preview_quick(desktop::QuickKind::Center);
+                }
+                _ => {}
+            }
+        }
         "lock" => d.preview_lock(),
         "login" => d.preview_login(),
         "notify" => d.preview_notes(),
@@ -189,7 +216,7 @@ fn preview(args: &[String]) {
         }
         _ => {}
     }
-    if !["auf-", "wlan-", "zurueck-"].iter().any(|p| scene.starts_with(p)) {
+    if !["auf-", "wlan-", "zurueck-", "mission-"].iter().any(|p| scene.starts_with(p)) {
         d.finish_animations();
     }
     let mut img = Image::new(w, h);
@@ -268,6 +295,10 @@ fn run() -> Result<(), String> {
     let mut system = system::System::start();
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
+    // Einträge der Apps nach einem Systemupdate erneuern (Symbole, Fensterklassen)
+    if std::path::Path::new("/data/arch/.lucent-box").exists() {
+        apps::launch("/bin/lucent-box apps --neu");
+    }
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
     // Ausnahme: Neustart nur für einen neuen Bildschirmmodus in dieser Sitzung (Marke in /run,
     // nach einem echten Neustart also nie) – sonst ließe sich „Behalten“ nicht rechtzeitig klicken.
@@ -278,7 +309,9 @@ fn run() -> Result<(), String> {
         if has || desk.settings.bool("session.login") {
             desk.lock(has, now_ms(), false);
         }
+        desk.start_splash(now_ms());
     }
+    let mut autostart = true;
     // Zeigerform: (Form, Stil, Größe) des gerade gezeigten Bildes
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
@@ -291,6 +324,11 @@ fn run() -> Result<(), String> {
     loop {
         let now = now_ms();
         let animating = desk.animating(now);
+        // Angemeldet und der Schriftzug ist weg: gewählte Apps starten, einmal je Einschalten
+        if autostart && desk.lock.is_none() && !desk.splash_open() {
+            autostart = false;
+            run_autostart(&desk);
+        }
         // Zeigerform nachführen (Rand → Größenpfeile, Textfeld → Textcursor …)
         {
             let shape = desk.cursor_shape(server.pointer_shape);
@@ -403,6 +441,17 @@ fn run() -> Result<(), String> {
                 for f in m.fds {
                     lsys::close(f);
                 }
+                if buf[..m.len].starts_with(b"!tray") {
+                    desk.set_tray(read_tray());
+                    continue;
+                }
+                if buf[..m.len].starts_with(b"!neuigkeiten") {
+                    // Einstellungen → Über VitreOS → „Was ist neu?“
+                    if let Some(n) = latest_news() {
+                        desk.show_news(n);
+                    }
+                    continue;
+                }
                 if let Some((app, title, body)) = notify::parse(&buf[..m.len]) {
                     desk.notify(&app, &title, &body, now);
                 }
@@ -480,6 +529,7 @@ fn run() -> Result<(), String> {
                     s.refresh(desk);
                 }
             }
+            Action::Tray(key) => tray_click(&key),
             Action::Bt(cmd) => {
                 if let Some(s) = &system {
                     s.bt(&cmd);
@@ -573,6 +623,8 @@ fn run() -> Result<(), String> {
             drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
             if let Some(who) = answer.as_ref().ok().and_then(|a| a.strip_prefix("geweckt ")) {
                 desk.notify("system", "PC wurde sofort wieder geweckt", &format!("Von: {who}"), now_ms());
+            } else if let Some(why) = answer.as_ref().ok().and_then(|a| a.strip_prefix("ok nur-netzschalter ")) {
+                desk.notify("system", "Nur der Netzschalter konnte wecken", &format!("Tastatur als Wecker abgeschaltet: {why}"), now_ms());
             } else if answer.as_deref() != Ok("ok") {
                 desk.notify("system", "Ruhemodus nicht möglich", "Ein Gerät oder Programm hat das Einschlafen verhindert", now_ms());
             }
@@ -848,6 +900,62 @@ fn news_seen_path() -> String {
     format!("{base}/lucent/neuigkeiten-gesehen")
 }
 
+fn tray_dir() -> String {
+    format!("{}/lucent-tray", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into()))
+}
+
+/// Apps im Infobereich, wie sie der Dateidienst gesammelt hat
+fn read_tray() -> Vec<desktop::TrayApp> {
+    let dir = tray_dir();
+    let text = std::fs::read_to_string(format!("{dir}/liste")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let key = p.next().filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))?.to_string();
+            let image = std::fs::read(format!("{dir}/{key}.png")).ok().and_then(|d| lucent_ui::png::decode(&d));
+            Some(desktop::TrayApp { key, id: p.next()?.into(), name: p.next()?.into(), image })
+        })
+        .take(12)
+        .collect()
+}
+
+fn tray_click(key: &str) {
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
+        let _ = s.send_to(key.as_bytes(), format!("{}/klick", tray_dir()));
+    }
+}
+
+/// Apps aus „session.autostart“ nacheinander starten. Die Marke liegt in /run: Startet nur der
+/// Desktop neu (anderer Bildschirmmodus), laufen sie ja noch.
+fn run_autostart(desk: &Desktop) {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let mark = format!("{dir}/lucent-autostart");
+    if std::path::Path::new(&mark).exists() {
+        return;
+    }
+    let _ = std::fs::write(&mark, "1\n");
+    let list: Vec<String> = desk.settings.get("session.autostart").split(',').filter_map(|id| desk.apps.iter().find(|a| a.id == id.trim()).map(|a| a.exec.clone())).collect();
+    if list.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for exec in list {
+            eprintln!("lucent-shell: Autostart {exec}");
+            apps::launch(&exec);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
+    });
+}
+
+/// Die Neuigkeiten der laufenden Fassung noch einmal (aus den Einstellungen)
+fn latest_news() -> Option<desktop::News> {
+    let os = std::fs::read_to_string("/etc/os-release").ok()?;
+    let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+    let text = std::fs::read_to_string("/usr/share/lucent/neuigkeiten.txt").ok()?;
+    let n = desktop::News::parse(&field("BUILD_ID="), &field("VERSION="), &text)?;
+    Some(desktop::News { again: true, ..n })
+}
+
 /// Neuigkeiten, wenn dieser Build noch nicht bestätigt wurde
 fn pending_news() -> Option<desktop::News> {
     let os = std::fs::read_to_string("/etc/os-release").ok()?;
@@ -1031,6 +1139,13 @@ fn bench(args: &[String]) {
     run(&mut d, &mut now, "App öffnen");
     d.remove_window(nid, now);
     run(&mut d, &mut now, "App schließen");
+    d.bench_input(now);
+    d.refresh_status();
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Mission Control öffnen");
+    d.bench_input(now);
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Mission Control schließen");
     // Spiel im Vollbild: ganzer Desktop gezeichnet gegen den direkten Weg
     d.set_full(id, true);
     d.finish_animations();

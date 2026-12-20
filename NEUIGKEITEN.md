@@ -4,6 +4,27 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Sicherheit: Verschlüsselte Verbindungen prüfen jetzt lückenlos, ob der Server wirklich der richtige ist
+- Neue Menüleiste oben: ganz durchsichtig, links die Menüs der aktiven App, rechts Uhr, Kontrollzentrum und Hintergrund-Apps
+- Neues Dock unten: angeheftete und geöffnete Apps, Downloads und Papierkorb
+- Die alte Leiste gibt es weiter: Einstellungen → Leiste → Aufbau „Klassisch“
+- Super+Tab zeigt alle Fenster auf einen Blick, ein Klick holt eins nach vorn
+- Zeiger auf ein App-Symbol: Live-Vorschau der Fenster, mit Schließen-Knopf
+- Mitteilungszentrale: Klick auf die Uhr oder Super+N zeigt alles gesammelt, nach App sortiert
+- Mitteilungen von Discord, Browsern und anderen Apps kommen jetzt an
+- Versionen heißen jetzt „Beta v0.5“
+- App-Symbole überall: Suche, Alt+Tab, Leiste und Menüs zeigen jetzt auch SVG-Symbole und die Symbole der Fenster selbst
+- Terminal mit allen Befehlen aus Arch Linux (bash aus dem Arch-Container), umschaltbar unter Darstellung
+- Arch-Pakete: Die Suche findet jetzt auch das AUR und installiert von dort
+- Hintergrundbilder sind scharf: passend zum Bildschirm geladen und sauberer verkleinert
+- Ruhemodus: Tastaturen wecken den PC zuverlässiger, auch Gaming-Tastaturen mit Mausfunktion
+- Prism Launcher bekommt Java 25 automatisch dazu
+- Autostart: Unter Apps festlegen, was nach dem Anmelden startet
+- Spiele öffnen gleich im Vollbild (abschaltbar unter Fenster)
+- Neue Kürzel: Alt+R öffnet die Suche, Alt+1 bis Alt+5 wechselt die Arbeitsfläche (jetzt fünf)
+- Neue Start-Animation beim Laden des Desktops
+- Dieses Fenster schließt nur noch mit „Alles klar“ und lässt sich unter Über VitreOS wieder öffnen
+- „Zurück zur vorherigen Version“ ist unter Updates leichter zu finden
 - Neuer Name: Aus LucentOS wird VitreOS. Deine Apps, Dateien und Einstellungen bleiben, wie sie sind
 - Animationen sind jetzt echte Federn wie bei Apple: unterbrochene Bewegungen behalten ihren Schwung
 - Fenster gleiten beim Loslassen mit Schwung weiter und federn am Bildschirmrand zurück

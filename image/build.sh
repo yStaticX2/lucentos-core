@@ -86,7 +86,8 @@ BUILD_ID="${LUCENT_BUILD_ID:-$(date -u +%Y%m%d%H%M)}"
 # Nummer aus der Datei VERSION: vor jedem Update erhöhen (Neues 0.2 → 0.3, nur Fehler 0.2 → 0.2.1)
 NUM="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 [[ "$NUM" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "FEHLER: VERSION ist ungültig: „$NUM“"; exit 1; }
-VER="$NUM ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
+# Solange das System in Erprobung ist, steht „Beta“ vor der Nummer: „Beta v0.5“
+VER="Beta v$NUM ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
 grep -v '^VERSION=\|^BUILD_ID=' "$RFS/etc/os-release" > "$WORK/os-release" || true
 echo "VERSION=\"$VER\"" >> "$WORK/os-release"
 echo "BUILD_ID=$BUILD_ID" >> "$WORK/os-release"

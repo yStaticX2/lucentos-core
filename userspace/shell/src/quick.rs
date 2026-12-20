@@ -14,11 +14,13 @@ pub enum QuickKind {
     Clipboard,
     /// Laufende Apps (Pfeil in der Leiste)
     Apps,
+    /// Mitteilungszentrale (Klick auf die Uhr)
+    Center,
 }
 
 impl QuickKind {
     pub(super) fn in_control(self) -> bool {
-        !matches!(self, QuickKind::Clipboard | QuickKind::Apps)
+        !matches!(self, QuickKind::Clipboard | QuickKind::Apps | QuickKind::Center)
     }
 }
 
@@ -193,7 +195,7 @@ impl Desktop {
                 v.push(row("Toneinstellungen …", "", None, QAct::Launch("/bin/lucent-settings ton")));
             }
             // Eigene Darstellung
-            QuickKind::Control | QuickKind::Clipboard => {}
+            QuickKind::Control | QuickKind::Clipboard | QuickKind::Center => {}
         }
         v
     }
@@ -213,12 +215,13 @@ impl Desktop {
         let (w, h) = match kind {
             QuickKind::Control => self.control_size(),
             QuickKind::Clipboard => self.clip_size(),
+            QuickKind::Center => self.center_size(),
             _ => (self.px(320.0), self.quick_rows(kind).iter().map(|r| self.row_h(&r.act)).sum::<i32>() + self.px(8.0) * 2),
         };
         let bar = self.bar_rect();
         let anchor = self.quick_anchor(kind);
         let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
-        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
+        let y = if self.bar_bottom() { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
         Rect::new(x, y, w, h)
     }
 
@@ -231,6 +234,7 @@ impl Desktop {
                 BarKind::Control => kind.in_control(),
                 BarKind::Clipboard => kind == QuickKind::Clipboard,
                 BarKind::Tray => kind == QuickKind::Apps,
+                BarKind::Clock => kind == QuickKind::Center,
                 _ => false,
             })
             .map(|it| it.rect.x + it.rect.w / 2)
@@ -249,6 +253,7 @@ impl Desktop {
                 self.actions.push(Action::ControlOpened);
             }
             QuickKind::Clipboard => self.clip_opened(),
+            QuickKind::Center => self.center_opened(),
             QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Apps => {}
         }
         // Das bisherige Menü kann größer sein als das neue
@@ -326,6 +331,7 @@ impl Desktop {
         match kind {
             QuickKind::Control => return self.control_hit(x, y),
             QuickKind::Clipboard => return self.clip_hit(x, y),
+            QuickKind::Center => return self.center_hit(x, y),
             _ => {}
         }
         let mut yy = r.y + self.px(8.0);
@@ -363,6 +369,7 @@ impl Desktop {
         match kind {
             QuickKind::Control => return self.control_click(x, y, now),
             QuickKind::Clipboard => return self.clip_click(x, y, now),
+            QuickKind::Center => return self.center_click(x, y, now),
             _ => {}
         }
         let Some(i) = self.quick_hit(x, y) else { return };
@@ -424,6 +431,9 @@ impl Desktop {
         if kind == QuickKind::Clipboard {
             return self.draw_clips(cv, r, hover);
         }
+        if kind == QuickKind::Center {
+            return self.draw_center(cv, r, hover);
+        }
         let s = self.s;
         let mut y = r.y + self.px(8.0);
         for (i, q) in self.quick_rows(kind).iter().enumerate() {
@@ -454,10 +464,9 @@ impl Desktop {
             } else if let QAct::App(id) = &q.act {
                 // App-Symbol
                 let isz = self.px(26.0);
-                match self.apps.iter().find(|a| a.matches(id)) {
-                    Some(a) => apps::draw_icon(cv, &a.icon.clone(), a.image.clone().as_deref(), tx, row.y + (h - isz) / 2, isz),
-                    None => apps::draw_icon(cv, id, None, tx, row.y + (h - isz) / 2, isz),
-                }
+                let app = self.apps.iter().position(|a| a.matches(id));
+                let win = self.windows.iter().find(|w| w.app_id == *id && w.popup.is_none()).map(|w| w.id);
+                self.draw_window_icon(cv, win.unwrap_or(0), app, tx, row.y + (h - isz) / 2, isz);
                 tx += isz + self.px(10.0);
                 // „Beenden“ rechts
                 let b = self.quit_button(row);
@@ -595,6 +604,8 @@ pub struct News {
     pub version: String,
     pub title: String,
     pub items: Vec<String>,
+    /// Aus den Einstellungen noch einmal geöffnet
+    pub again: bool,
 }
 
 impl News {
@@ -619,7 +630,7 @@ impl News {
                 }
             }
         }
-        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items })
+        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items, again: false })
     }
 
     /// Alle Abschnitte: (Überschrift, Punkte)
@@ -658,13 +669,14 @@ impl News {
                 }
             }
         }
-        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items })
+        (!items.is_empty()).then(|| News { build: build.into(), version: version.into(), title, items, again: false })
     }
 }
 
 impl Desktop {
     pub fn show_news(&mut self, n: News) {
         self.news = Some(n);
+        self.news_scroll.set(0.0);
         self.damage_all();
     }
 
@@ -694,18 +706,13 @@ impl Desktop {
         let s = self.s;
         let w = self.news_w();
         let mut lines = Vec::new();
-        let max = 9;
-        for (i, it) in n.items.iter().enumerate() {
-            if i == max {
-                lines.push((format!("… und {} weitere Verbesserungen", n.items.len() - max), true));
-                break;
-            }
+        for it in &n.items {
             for (j, l) in self.wrap(it, 13.5 * s, (w - self.px(72.0)) as f32).into_iter().enumerate() {
                 lines.push((l, j == 0));
             }
         }
         let h = self.px(128.0) + lines.len() as i32 * self.px(21.0) + self.px(70.0);
-        (lines, h.min(self.h - self.px(40.0)))
+        (lines, h.min(self.h - self.px(120.0)).min(self.px(640.0)))
     }
 
     fn news_w(&self) -> i32 {
@@ -721,15 +728,40 @@ impl Desktop {
         (r, ok)
     }
 
-    /// Klick/Taste bei offenem Fenster. true = verbraucht.
+    /// Sichtbarer Teil der Liste und wie weit sie sich schieben lässt
+    fn news_view(&self) -> (Rect, f32) {
+        let (r, ok) = self.news_geo();
+        let top = r.y + self.px(118.0);
+        let view = Rect::new(r.x, top, r.w, ok.y - self.px(12.0) - top);
+        let all = self.news_layout().0.len() as i32 * self.px(21.0) + self.px(6.0);
+        (view, (all - view.h).max(0) as f32)
+    }
+
+    pub(super) fn news_wheel(&mut self, dy: f32) {
+        let (_, max) = self.news_view();
+        let (now, smooth) = (self.now(), self.settings.bool("anim.enabled"));
+        self.news_scroll.scroll(dy.signum() * self.px(50.0) as f32, max, now, smooth);
+        self.damage_all();
+    }
+
+    /// Klick/Taste bei offenem Fenster. true = verbraucht. Zu geht es nur mit „Alles klar“
+    /// (auch per Eingabetaste) – nicht aus Versehen durch einen Klick daneben.
     pub(super) fn news_input(&mut self, click: Option<(f32, f32)>, key: Option<Key>) -> bool {
         if self.news.is_none() {
             return false;
         }
-        let (r, ok) = self.news_geo();
+        let (_, ok) = self.news_geo();
         let close = match (click, key) {
-            (Some((x, y)), _) => ok.contains(x as i32, y as i32) || !r.contains(x as i32, y as i32),
-            (_, Some(Key::Enter | Key::Escape | Key::Char(' '))) => true,
+            (Some((x, y)), _) => ok.contains(x as i32, y as i32),
+            (_, Some(Key::Enter)) => true,
+            (_, Some(Key::Down | Key::PageDown)) => {
+                self.news_wheel(1.0);
+                false
+            }
+            (_, Some(Key::Up | Key::PageUp)) => {
+                self.news_wheel(-1.0);
+                false
+            }
             _ => false,
         };
         if close {
@@ -759,18 +791,22 @@ impl Desktop {
         let isz = self.px(22.0);
         self.icons.draw(cv, Icon::Up, r.x + self.px(28.0) + (ic - isz) / 2, r.y + self.px(26.0) + (ic - isz) / 2, isz, Color::WHITE);
         let tx = x + self.px(54.0) as f32;
-        b.draw(cv, tx, (r.y + self.px(44.0)) as f32, "VitreOS wurde aktualisiert", 18.0 * s, self.pal.text);
-        // „0.1 (2026-12-17, abc1234)“ → „Version 0.1 · Stand 17.12.2026“
+        b.draw(cv, tx, (r.y + self.px(44.0)) as f32, if n.again { "Was ist neu in VitreOS?" } else { "VitreOS wurde aktualisiert" }, 18.0 * s, self.pal.text);
+        // „Beta v0.5 (2026-12-17, abc1234)“ → „Beta v0.5 · Stand …“
         let ver = n.version.split(" (").next().unwrap_or(&n.version);
-        let sub = if n.title.is_empty() { format!("Version {ver} · Build {}", n.build) } else { format!("Version {ver} · Stand {}", n.title) };
+        let sub = if n.title.is_empty() { format!("{ver} · Build {}", n.build) } else { format!("{ver} · Stand {}", n.title) };
         let sub = f.ellipsize(&sub, 13.0 * s, (r.right() - self.px(28.0)) as f32 - tx);
         f.draw(cv, tx, (r.y + self.px(64.0)) as f32, &sub, 13.0 * s, self.pal.text_dim);
         b.draw(cv, x, (r.y + self.px(108.0)) as f32, "Was ist neu?", 14.0 * s, self.pal.text);
-        let mut y = r.y + self.px(134.0);
-        let limit = ok.y - self.px(14.0);
+        let (view, max) = self.news_view();
+        let pos = self.news_scroll.pos(self.frame_now);
+        let mut y = r.y + self.px(134.0) - pos.round() as i32;
+        let clip = cv.clip();
+        cv.set_clip(clip.intersect(&view));
         for (l, first) in lines {
-            if y > limit {
-                break;
+            if y < view.y - self.px(21.0) || y > view.bottom() + self.px(21.0) {
+                y += self.px(21.0);
+                continue;
             }
             if first {
                 cv.fill_circle(x + self.px(6.0) as f32, y as f32 - 4.5 * s, 3.0 * s, self.pal.accent);
@@ -778,6 +814,13 @@ impl Desktop {
             f.draw(cv, x + self.px(20.0) as f32, y as f32, &l, 13.5 * s, self.pal.text);
             y += self.px(21.0);
         }
+        if max > 0.0 {
+            // Balken rechts: Hier geht es noch weiter
+            let h = (view.h as f32 * view.h as f32 / (view.h as f32 + max)).max(24.0 * s);
+            let at = view.y as f32 + (view.h as f32 - h) * (pos / max).clamp(0.0, 1.0);
+            cv.fill_rrect_f((r.right() - self.px(12.0)) as f32, at, 4.0 * s, h, 2.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.28)), false);
+        }
+        cv.set_clip(clip);
         let hover = ok.contains(self.pointer.0 as i32, self.pointer.1 as i32);
         let bg = if hover { self.pal.accent.mix(Color::WHITE, 0.12) } else { self.pal.accent };
         cv.fill_rrect(ok, 10.0 * s, &Paint::Solid(bg), true);

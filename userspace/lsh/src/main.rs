@@ -26,6 +26,10 @@ fn main() {
     if args.len() > 2 && args[1] == "-c" {
         std::process::exit(run_line(&args[2..].join(" ")));
     }
+    // Ein eingebauter Befehl mit fertig getrennten Wörtern (aus der bash, siehe lucent-box)
+    if args.len() > 2 && args[1] == "--befehl" {
+        std::process::exit(run(args[2..].to_vec()));
+    }
     let interactive = args.len() < 2;
     if interactive {
         println!("{C_ACCENT}◆{C_RESET} {C_BOLD}VitreOS{C_RESET}  –  {C_DIM}„help“ zeigt alle Befehle{C_RESET}");
@@ -550,6 +554,12 @@ fn external(cmd: &str, args: &[String], _redirected: bool) -> i32 {
     } else {
         std::env::var("PATH").unwrap_or_else(|_| "/bin".into()).split(':').map(|d| Path::new(d).join(cmd)).find(|p| p.is_file())
     };
+    // Alles andere kommt aus dem Arch-Container, wenn er eingerichtet ist
+    let arch = Path::new("/data/arch/.lucent-box").exists() && !cmd.contains('/') && ["usr/bin", "usr/local/bin"].iter().any(|d| std::fs::symlink_metadata(Path::new("/data/arch").join(d).join(cmd)).is_ok());
+    if path.is_none() && arch {
+        let full: Vec<String> = if cmd == "pacman" || cmd == "yay" { vec![cmd.to_string()] } else { vec!["run".into(), cmd.to_string()] };
+        return external("/bin/lucent-box", &[full, args.to_vec()].concat(), _redirected);
+    }
     let Some(path) = path else {
         eprintln!("{C_RED}lsh:{C_RESET} „{cmd}“ gibt es nicht – {C_CYAN}help{C_RESET} zeigt die eingebauten Befehle");
         return 127;
