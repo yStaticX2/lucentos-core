@@ -35,7 +35,8 @@ sleep 2
 export DISPLAY="$(grep -o 'X11 bereit auf :[0-9]*' "$OUT/shell.log" | grep -o ':[0-9]*' | head -1)"
 echo "DISPLAY=$DISPLAY"
 
-cmd "key 125 1"; cmd "key 57 1"; cmd "key 57 0"; cmd "key 125 0"; sleep 2; cmd shot symbole; sleep 2; ls -l "$OUT"; exit $FEHLER
+mkdir -p "$OUT/conf/lucent"; P="$(cd /data/box/apps; ls *.app | sed 's/\.app$//' | paste -sd,)"; echo "bar.pinned = $P" > "$OUT/conf/lucent/settings.conf"; cat "$OUT/conf/lucent/settings.conf"
+XDG_CONFIG_HOME="$OUT/conf" "$BIN/lucent-shell" --preview "$OUT/dock.png" 1280x800 desktop "$ROOT/work/fonts"; exit $FEHLER
 ID=com.heroicgameslauncher.hgl
 HC="$HOME/.var/app/$ID/config/heroic"; V="$HC/tools"; E="$V/ergebnis.txt"
 mkdir -p "$V/proton" "$V/umu" "$HC/sideload_apps" "$HC/GamesConfig"
