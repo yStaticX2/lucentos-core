@@ -152,8 +152,24 @@ pub fn icon_for(e: &Entry) -> Icon {
     }
 }
 
+/// Für den eigenen Texteditor? Bekannte Endungen; ohne Endung entscheidet der Inhalt
+fn is_text(p: &Path) -> bool {
+    const EXT: [&str; 30] = ["txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "yaml", "yml", "json", "xml", "csv", "sh", "rs", "py", "js", "ts", "c", "h", "cpp", "css", "lua", "java", "go", "nfo", "srt", "tex", "diff", "service"];
+    match p.extension() {
+        Some(e) => EXT.contains(&e.to_string_lossy().to_lowercase().as_str()),
+        None => {
+            let mut b = [0u8; 2048];
+            let n = std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut b)).unwrap_or(0);
+            !b[..n].contains(&0) && std::str::from_utf8(&b[..n]).map_or_else(|e| e.error_len().is_none(), |_| true)
+        }
+    }
+}
+
 /// Datei mit einem Programm aus dem Arch-Container öffnen (xdg-open, falls installiert)
 pub fn open_with_app(p: &Path) -> Result<String, String> {
+    if is_text(p) {
+        return std::process::Command::new("/bin/lucent-apps").arg("text").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "dem Texteditor".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
+    }
     if !Path::new("/data/arch/usr/bin/xdg-open").exists() {
         return Err("Zum Öffnen fehlt ein Programm – unter Einstellungen → Apps z. B. „xdg-utils“ und einen Bildbetrachter installieren".into());
     }

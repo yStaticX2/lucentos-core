@@ -4,6 +4,12 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Store neu gestaltet: App des Tages, Kategorien, und jede App hat eine eigene Seite mit Bildern, Größe und Beschreibung
+- Neue App Mail: lesen, schreiben, antworten, Anhänge. Geht mit Gmail, GMX, Web.de, iCloud, Yahoo, Posteo und vielen anderen, nicht mit Outlook und T-Online
+- Neue App Notizen: sichert von selbst, durchsuchbar, alles liegt als Textdatei in Dokumente → Notizen
+- Neuer Texteditor: öffnet .txt, .md und andere Textdateien aus dem Dateimanager
+- Neue App Kalender: Monatsansicht mit Terminen, auf Wunsch jeden Tag, jede Woche, jeden Monat oder jedes Jahr
+- Neuer Aufgabenmanager: Programme beenden, dazu Verlauf von Prozessor, Grafik, Speicher, Netz und Laufwerken
 - Sicherheit: Verschlüsselte Verbindungen prüfen jetzt lückenlos, ob der Server wirklich der richtige ist
 - Neue Menüleiste oben: ganz durchsichtig, links die Menüs der aktiven App, rechts Uhr, Kontrollzentrum und Hintergrund-Apps
 - Neues Dock unten: angeheftete und geöffnete Apps, Downloads und Papierkorb

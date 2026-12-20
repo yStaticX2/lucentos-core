@@ -198,6 +198,24 @@ sleep 2
 cmd shot skala-150-dateien
 kill -0 $LF 2>/dev/null || { echo "FEHLER: lucent-files ist beendet"; cat "$OUT/files.log"; ok=1; }
 kill $LF 2>/dev/null
+# Eigene Apps: müssen starten und laufen bleiben; Notizen sichern Getipptes von selbst
+APPS="$(dirname "$SHELL_BIN")/lucent-apps"
+echo "# Hallo" > "$XDG_RUNTIME_DIR/Downloads/lies.md"
+for a in notizen "text $XDG_RUNTIME_DIR/Downloads/lies.md" kalender monitor mail; do
+  n="${a%% *}"
+  HOME="$XDG_RUNTIME_DIR" LUCENT_FONTS="$ROOT/work/fonts" "$APPS" $a > "$OUT/app-$n.log" 2>&1 &
+  AP=$!
+  sleep 2
+  if [ "$n" = notizen ]; then
+    tippe 18 46 35 24
+    for i in $(seq 50); do grep -rqi echo "$XDG_RUNTIME_DIR/Dokumente/Notizen" 2>/dev/null && break; sleep 0.2; done
+    grep -rqi echo "$XDG_RUNTIME_DIR/Dokumente/Notizen" 2>/dev/null && echo "Notizen sichern: ok" || { echo "FEHLER: Notiz wurde nicht gesichert"; cat "$OUT/app-$n.log"; appfail=1; }
+  fi
+  cmd shot "app-$n"
+  sleep 0.5
+  kill -0 $AP 2>/dev/null || { echo "FEHLER: lucent-apps $n ist beendet"; cat "$OUT/app-$n.log"; appfail=1; }
+  kill $AP 2>/dev/null
+done
 # Xwayland im eigenen Fenster (so läuft Steam): X-Programm darin muss erscheinen
 if command -v Xwayland > /dev/null; then
   Xwayland :47 -geometry 900x600 -shm -noreset -nolisten tcp > "$OUT/xwayland.log" 2>&1 &
@@ -245,6 +263,10 @@ echo "---- Protokoll rund um den Klick (gtk4-widget-factory) ----"
 grep -n -E 'wl_pointer@[0-9]+\.(enter|button)|xdg_popup|get_popup|xdg_positioner|grab' "$OUT/gtk4-widget-factory.log" | head -40
 if [ $ok -ne 0 ]; then
   echo "FEHLER: Der Compositor ist abgestürzt." >&2
+  exit 1
+fi
+if [ "${appfail:-0}" -ne 0 ]; then
+  echo "FEHLER: Eine der eigenen Apps läuft nicht." >&2
   exit 1
 fi
 if [ "${x11fail:-0}" -ne 0 ]; then

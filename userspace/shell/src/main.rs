@@ -138,7 +138,7 @@ fn preview(args: &[String]) {
             if scene == "klassisch" {
                 d.settings.set("bar.design", "classic");
             }
-            for (t, a, bg, ww, hh) in [("Dateien – Downloads", "files", "lagune", 900, 560), ("System-Monitor", "monitor", "nebel", 560, 620), ("Einstellungen", "settings", "graphit", 1000, 640), ("Terminal", "terminal", "ozean", 760, 480)] {
+            for (t, a, bg, ww, hh) in [("Dateien – Downloads", "files", "lagune", 900, 560), ("Aufgabenmanager", "monitor", "nebel", 560, 620), ("Einstellungen", "settings", "graphit", 1000, 640), ("Terminal", "terminal", "ozean", 760, 480)] {
                 let id = d.add_window(t, a, ww, hh, true, 0);
                 d.set_content(id, lucent_ui::wallpaper::builtin(bg, ww, hh));
             }
