@@ -960,7 +960,8 @@ fn bench(args: &[String]) {
         d.preview_quick(desktop::QuickKind::Control);
         d.damage_all();
         let mut t = Vec::new();
-        for _ in 0..60 {
+        let rounds: usize = std::env::var("BENCH_CC").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        for _ in 0..rounds {
             now += 6;
             d.overlay_damage();
             let dmg = d.take_damage();
@@ -968,7 +969,7 @@ fn bench(args: &[String]) {
             d.render(&mut frame.canvas(), dmg, now);
             t.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
-        println!("{w}x{h}: Kontrollzentrum: Ø {:.2} ms", t[1..].iter().sum::<f64>() / 59.0);
+        println!("{w}x{h}: Kontrollzentrum: Ø {:.2} ms", t[1..].iter().sum::<f64>() / (t.len() - 1).max(1) as f64);
         for (name, what) in [("Kontrollzentrum öffnen", "auf"), ("Unterseite öffnen", "wlan"), ("Unterseite zurück", "zurueck")] {
             now += 2000;
             d.preview_motion(what, now);

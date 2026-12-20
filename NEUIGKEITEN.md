@@ -7,6 +7,7 @@ Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen 
 
 - Durchsichtige Fenster ruckeln nicht mehr: Verschieben, Größe ändern und Maximieren sind drei- bis viermal so schnell
 - Kontrollzentrum: Die Kacheln federn nacheinander aus dem Symbol, eine angeklickte Kachel wächst weich zur Liste und wieder zurück
+- Liquid Glass wird doppelt so schnell gezeichnet, damit das Kontrollzentrum auch bei 165 Hz flüssig läuft
 - Regler gleiten stufenlos mit der Maus, im Kontrollzentrum und in den Einstellungen
 - Größe der Leiste einstellbar (Einstellungen → Leiste → Größe): Symbole und Uhr wachsen mit
 
