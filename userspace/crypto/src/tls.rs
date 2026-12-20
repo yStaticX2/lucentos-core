@@ -130,7 +130,21 @@ const HRR: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ];
 
-fn client_hello(host: &str, key: &[u8; 32], random: &[u8; 32], sid: &[u8; 32]) -> Vec<u8> {
+/// Reihenfolge der Server-Nachrichten. Jeder Schritt ist Pflicht: Fehlte der Beweis (15), könnte sich
+/// jeder mit dem öffentlichen Zertifikat eines anderen ausweisen.
+/// 0 = nichts, 1 = Erweiterungen, 2 = Zertifikat angefordert, 3 = Zertifikat, 4 = bewiesen, 5 = fertig
+fn step(state: u8, typ: u8) -> Option<u8> {
+    Some(match (state, typ) {
+        (0, 8) => 1,
+        (1, 13) => 2,
+        (1 | 2, 11) => 3,
+        (3, 15) => 4,
+        (4, 20) => 5,
+        _ => return None,
+    })
+}
+
+fn client_hello(host: &str, key: &[u8; 32], random: &[u8; 32], sid: &[u8; 32], http: bool) -> Vec<u8> {
     let mut b = vec![3, 3];
     b.extend_from_slice(random);
     b.push(32);
@@ -159,21 +173,32 @@ fn client_hello(host: &str, key: &[u8; 32], random: &[u8; 32], sid: &[u8; 32]) -
     let mut ks2 = Vec::new();
     vec16(&mut ks2, &ks);
     ext(&mut e, 51, &ks2);
-    ext(&mut e, 16, &[0, 9, 8, b'h', b't', b't', b'p', b'/', b'1', b'.', b'1']); // ALPN
+    if http {
+        ext(&mut e, 16, &[0, 9, 8, b'h', b't', b't', b'p', b'/', b'1', b'.', b'1']); // ALPN
+    }
     vec16(&mut b, &e);
     handshake(1, &b)
 }
 
 impl<S: Read + Write> Tls<S> {
     /// Verbindung aufbauen und den Server prüfen (`now` = Unix-Zeit für Zertifikate).
-    pub fn connect(mut sock: S, host: &str, roots: &Roots, now: i64) -> io::Result<Tls<S>> {
+    pub fn connect(sock: S, host: &str, roots: &Roots, now: i64) -> io::Result<Tls<S>> {
+        Tls::open(sock, host, roots, now, true)
+    }
+
+    /// Für Mail und andere Dienste: ohne die Ansage „hier kommt HTTP“
+    pub fn connect_plain(sock: S, host: &str, roots: &Roots, now: i64) -> io::Result<Tls<S>> {
+        Tls::open(sock, host, roots, now, false)
+    }
+
+    fn open(mut sock: S, host: &str, roots: &Roots, now: i64, http: bool) -> io::Result<Tls<S>> {
         let mut secret = [0u8; 32];
         crate::random(&mut secret);
         let mut random = [0u8; 32];
         crate::random(&mut random);
         let mut sid = [0u8; 32];
         crate::random(&mut sid);
-        let ch = client_hello(host, &x25519::public_key(&secret), &random, &sid);
+        let ch = client_hello(host, &x25519::public_key(&secret), &random, &sid, http);
         let mut rec = vec![22, 3, 1];
         rec.extend_from_slice(&(ch.len() as u16).to_be_bytes());
         rec.extend_from_slice(&ch);
@@ -228,11 +253,15 @@ impl<S: Read + Write> Tls<S> {
         // Verschlüsselter Teil des Handshakes
         let mut chain: Vec<Vec<u8>> = Vec::new();
         let mut leaf_key = None;
+        let mut state = 0;
+        let mut asked: Option<Vec<u8>> = None;
         loop {
             let m = t.next_handshake()?;
+            state = step(state, m[0]).ok_or_else(|| err(format!("unerwartete Handshake-Nachricht {}", m[0])))?;
             match m[0] {
                 8 => {}
-                13 => return Err(err("Server verlangt ein Client-Zertifikat")),
+                // Manche Server fragen, ob wir auch eins haben. Nein: leer antworten
+                13 => asked = Some(m.get(5..5 + *m.get(4).unwrap_or(&0) as usize).ok_or_else(|| err("CertificateRequest unlesbar"))?.to_vec()),
                 11 => {
                     chain = parse_certificates(&m).ok_or_else(|| err("Zertifikate unlesbar"))?;
                     x509::verify_chain(&chain, roots, host, now).map_err(err)?;
@@ -279,6 +308,14 @@ impl<S: Read + Write> Tls<S> {
 
         // Eigenes Finished (mit ChangeCipherSpec für Middleboxen davor)
         t.sock.write_all(&[20, 3, 3, 0, 1, 1])?;
+        if let Some(ctx) = asked {
+            let mut body = vec![ctx.len() as u8];
+            body.extend_from_slice(&ctx);
+            body.extend_from_slice(&[0, 0, 0]);
+            let cert = handshake(11, &body);
+            t.send(22, &cert)?;
+            transcript.extend_from_slice(&cert);
+        }
         let fk = suite.expand_label(&c_hs, "finished", &[], hl);
         let fin = handshake(20, &suite.hmac(&fk, &suite.hash().digest(&[&transcript])));
         t.send(22, &fin)?;
@@ -516,4 +553,21 @@ fn parse_certificates(m: &[u8]) -> Option<Vec<Vec<u8>>> {
         i += 2 + elen;
     }
     (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::step;
+
+    fn run(m: &[u8]) -> bool {
+        m.iter().try_fold(0, |s, t| step(s, *t)) == Some(5)
+    }
+
+    #[test]
+    fn kein_schritt_darf_fehlen() {
+        assert!(run(&[8, 11, 15, 20]) && run(&[8, 13, 11, 15, 20]));
+        for bad in [&[8, 11, 20][..], &[8, 20], &[8, 15, 20], &[8, 11, 15, 11, 20], &[11, 15, 20], &[8, 8, 11, 15, 20], &[8, 11, 13, 15, 20], &[20]] {
+            assert!(!run(bad), "{bad:?}");
+        }
+    }
 }

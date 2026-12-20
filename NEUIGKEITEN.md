@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Sicherheit: Verschlüsselte Verbindungen prüfen jetzt lückenlos, ob der Server wirklich der richtige ist
 - Neue Menüleiste oben: ganz durchsichtig, links die Menüs der aktiven App, rechts Uhr, Kontrollzentrum und Hintergrund-Apps
 - Neues Dock unten: angeheftete und geöffnete Apps, Downloads und Papierkorb
 - Die alte Leiste gibt es weiter: Einstellungen → Leiste → Aufbau „Klassisch“
