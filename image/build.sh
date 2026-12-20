@@ -83,7 +83,10 @@ fi
 # Fassung (Datum und Commit) für „Über LucentOS“
 # BUILD_ID (JJJJMMTThhmm, UTC) wächst mit jedem Bau – daran erkennt das System neue Updates.
 BUILD_ID="${LUCENT_BUILD_ID:-$(date -u +%Y%m%d%H%M)}"
-VER="0.1 ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
+# Nummer aus der Datei VERSION: vor jedem Update erhöhen (Neues 0.2 → 0.3, nur Fehler 0.2 → 0.2.1)
+NUM="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+[[ "$NUM" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "FEHLER: VERSION ist ungültig: „$NUM“"; exit 1; }
+VER="$NUM ($(date -u +%Y-%m-%d), $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo lokal))"
 grep -v '^VERSION=\|^BUILD_ID=' "$RFS/etc/os-release" > "$WORK/os-release" || true
 echo "VERSION=\"$VER\"" >> "$WORK/os-release"
 echo "BUILD_ID=$BUILD_ID" >> "$WORK/os-release"

@@ -10,7 +10,7 @@ Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen 
 - Verkleinerte Fenster fliegen aus der Leiste zurück an ihren Platz
 - Dateimanager scrollt mit dem Mausrad schneller
 - Feine Linien neben durchsichtigen Fenstern behoben
-
+- Jedes Update hat ab jetzt eine eigene Versionsnummer, los geht es mit 0.2
 - Durchsichtige Fenster ruckeln nicht mehr: Verschieben, Größe ändern und Maximieren sind drei- bis viermal so schnell
 - Kontrollzentrum: Die Kacheln federn nacheinander aus dem Symbol, eine angeklickte Kachel wächst weich zur Liste und wieder zurück
 - Liquid Glass wird doppelt so schnell gezeichnet, damit das Kontrollzentrum auch bei 165 Hz flüssig läuft
