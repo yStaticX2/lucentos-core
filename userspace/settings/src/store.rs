@@ -318,7 +318,7 @@ impl App {
         matches!(self.page, Page::Store | Page::StoreCat(_) | Page::StoreInstalled)
     }
 
-    fn store_key(&self) -> String {
+    pub fn store_key(&self) -> String {
         match self.page {
             _ if !self.store.query.is_empty() => format!("suche:{}", self.store.query),
             Page::StoreCat(c) => format!("cat:{}", CATS[c as usize].0),

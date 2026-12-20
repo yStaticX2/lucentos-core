@@ -4,6 +4,18 @@
 
 use super::*;
 
+/// Nummer des Rechtsklick-Menüs einer Hintergrund-App (`Overlay::Menu`)
+pub(super) const CTX: u8 = 200;
+
+/// Worauf sich das Rechtsklick-Menü bezieht
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Ctx {
+    /// App mit Symbol im Infobereich (Schlüssel)
+    Tray(String),
+    /// App mit Fenstern (app_id)
+    App(String),
+}
+
 /// Was ein Menüeintrag tut
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Do {
@@ -17,6 +29,9 @@ pub(super) enum Do {
     Quit,
     Overview,
     Center,
+    /// Hintergrund-App öffnen oder beenden
+    CtxOpen(Ctx),
+    CtxQuit(Ctx),
 }
 
 pub(super) struct MenuEntry {
@@ -111,16 +126,90 @@ impl Desktop {
         Rect::new(a.x - pad, a.y - pad, b.right() - a.x + 2 * pad, a.h + 2 * pad)
     }
 
+    /// Schlüssel, an dem ein Symbol nach einer Änderung wiedererkannt wird
+    pub(super) fn bar_key(&self, kind: BarKind, i: usize) -> String {
+        match kind {
+            BarKind::App(a) => format!("app:{}", self.apps[a].id),
+            BarKind::TrayApp(t) => self.tray.get(t).map(|t| format!("tray:{}", t.key)).unwrap_or_default(),
+            BarKind::Menu(m) => format!("menu:{m}:{}", self.menu_titles().get(m as usize).map_or("", String::as_str)),
+            BarKind::Sep | BarKind::Space => format!("{kind:?}:{i}"),
+            k => format!("{k:?}"),
+        }
+    }
+
+    /// Hat sich die Anordnung geändert? Dann gleitet alles an den neuen Platz.
+    pub(super) fn sync_bars(&mut self, now: u64) {
+        let ms = self.anim_ms(440);
+        if self.fullscreen().is_some() {
+            return;
+        }
+        let scale = (self.w, self.px(self.settings.num("bar.height", 38.0) * 4.0));
+        let ghost = |k: BarKind| match k {
+            BarKind::App(a) => Ghost::App(self.apps[a].clone()),
+            BarKind::Menu(m) => Ghost::Text(self.menu_titles().get(m as usize).cloned().unwrap_or_default(), m == 1, 13.5),
+            _ => Ghost::None,
+        };
+        // Trennstriche am Dockende zählen von hinten, sonst hielte jede neue App sie für neue
+        let with_edges = |items: Vec<BarItem>| {
+            let (a, b) = (items.first().map_or(0, |i| i.rect.x), items.last().map_or(0, |i| i.rect.right()));
+            let n = items.len();
+            let mut v: Vec<slide::Item> = items.into_iter().enumerate().map(|(i, it)| slide::Item { key: self.bar_key(it.kind, if self.classic() { i } else { n - i }), rect: it.rect, ghost: ghost(it.kind) }).collect();
+            v.push(slide::Item { key: "<".into(), rect: Rect::new(a, 0, 1, 1), ghost: Ghost::None });
+            v.push(slide::Item { key: ">".into(), rect: Rect::new(b, 0, 1, 1), ghost: Ghost::None });
+            v
+        };
+        if self.classic() {
+            let v = with_edges(self.bar_items());
+            self.slide_bar.sync(v, scale, now, ms);
+            self.slide_dock = Slide::default();
+        } else {
+            let (m, d) = (with_edges(self.menu_items()), with_edges(self.dock_items()));
+            self.slide_bar.sync(m, (self.w, self.px(100.0)), now, ms);
+            self.slide_dock.sync(d, scale, now, ms);
+        }
+    }
+
+    /// Was gerade verschwindet: schrumpfendes Symbol oder verblassender Text
+    pub(super) fn draw_ghost(&self, cv: &mut Canvas, r: Rect, t: f32, g: &Ghost, size: i32, ink: Color) {
+        match g {
+            Ghost::App(a) => {
+                let sz = (size as f32 * t) as i32;
+                if sz > 1 {
+                    apps::draw_icon(cv, &self.fonts, &a.icon, &a.name, a.image.as_deref(), r.x + (r.w - sz) / 2, r.y + (r.h - sz) / 2, sz);
+                }
+            }
+            Ghost::Text(text, bold, size) => {
+                if let Some(f) = if *bold { self.fonts.bold() } else { self.fonts.ui() } {
+                    let size = size * self.s;
+                    f.draw(cv, (r.x + self.px(9.0)) as f32, (r.y + r.h / 2) as f32 + (f.ascent(size) + f.descent(size)) / 2.0, text, size, ink.mul_alpha(t * t));
+                }
+            }
+            Ghost::None => {}
+        }
+    }
+
     pub(super) fn dock_damage(&mut self) {
         let d = self.dock_rect();
         if !d.is_empty() {
+            let now = self.now();
+            let (a, b) = (self.slide_dock.get("<", now).0, self.slide_dock.get(">", now).0);
+            let d = Rect::new(d.x + a.min(0), d.y, d.w - a.min(0) + b.max(0), d.h);
             let m = self.px(40.0);
             self.add_damage(Rect::new(d.x - m, d.y - m, d.w + 2 * m, self.h - d.y + m));
         }
     }
 
     pub(super) fn draw_dock(&mut self, cv: &mut Canvas) {
+        let now = self.frame_now;
+        self.sync_bars(now);
+        let rise = self.enter_rise(true);
         let dock = self.dock_rect();
+        if dock.is_empty() {
+            return;
+        }
+        // Die Glasfläche wird weich breiter und schmaler
+        let (l, r) = (self.slide_dock.get("<", now).0, self.slide_dock.get(">", now).0);
+        let dock = Rect::new(dock.x + l, dock.y + rise, (dock.w + r - l).max(dock.h), dock.h);
         if !dock.inset(-self.px(30.0)).overlaps(&cv.clip()) {
             return;
         }
@@ -131,9 +220,14 @@ impl Desktop {
         let c = self.pal.shadow.mul_alpha(0.5);
         self.shadow(cv, dock, radius, 18.0 * self.s, 6.0 * self.s, c);
         glass::panel(cv, dock, radius, &self.pal, false);
+        for (r, t, g) in self.slide_dock.ghosts(now) {
+            self.draw_ghost(cv, r.translate(0, rise), t, &g, self.bpx(44.0, k), self.pal.fg);
+        }
         let first = self.menu_items().len();
         for (n, it) in items.iter().enumerate() {
-            let (i, r) = (first + n, it.rect);
+            let (dx, grow) = self.slide_dock.get(&self.bar_key(it.kind, items.len() - n), now);
+            let grow = grow * self.enter_pop(n);
+            let (i, r) = (first + n, it.rect.translate(dx, rise));
             if it.kind == BarKind::Sep {
                 let h = self.bpx(34.0, k);
                 cv.fill_rect(Rect::new(r.x + r.w / 2, r.y + (r.h - h) / 2, self.px(1.0).max(1), h), self.pal.fg.with_alpha(0.18));
@@ -141,8 +235,13 @@ impl Desktop {
             }
             // Symbol unter dem Zeiger wächst federnd nach oben aus dem Dock heraus
             let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
-            let sz = self.bpx(44.0 + 9.0 * lift, k);
-            let bottom = r.y + self.bpx(47.0, k);
+            let full = self.bpx(44.0 + 9.0 * lift, k);
+            let sz = (full as f32 * grow).round() as i32;
+            if sz < 2 {
+                continue;
+            }
+            // Wächst aus der Mitte seines Platzes
+            let bottom = r.y + self.bpx(47.0, k) - (full - sz) / 2;
             let (x, y) = (r.x + (r.w - sz) / 2, bottom - sz);
             match it.kind {
                 BarKind::App(a) => {
@@ -209,23 +308,44 @@ impl Desktop {
     pub(super) fn menu_items(&self) -> Vec<BarItem> {
         let h = self.bar_h();
         let wide = |t: &str, bold: bool, size: f32| if bold { self.fonts.bold() } else { self.fonts.ui() }.map(|f| f.measure(t, size * self.s)).unwrap_or(t.len() as f32 * 7.0 * self.s).ceil() as i32;
+        // Teile in der eingestellten Reihenfolge; None = Abstandhalter, der den freien Platz füllt
+        let mut parts: Vec<(Option<BarKind>, i32)> = Vec::new();
+        for m in lucent_ui::settings::menu_modules(&self.settings) {
+            match m.as_str() {
+                "logo" => parts.push((Some(BarKind::Logo), self.px(34.0))),
+                "menus" => parts.extend(self.menu_titles().iter().enumerate().skip(1).map(|(i, t)| (Some(BarKind::Menu(i as u8)), wide(t, i == 1, 13.5) + self.px(18.0)))),
+                "workspaces" => parts.push((Some(BarKind::Workspaces), self.px(78.0))),
+                "search" => parts.push((Some(BarKind::Search), self.px(30.0))),
+                "tray" => parts.extend((0..self.tray.len()).map(|i| (Some(BarKind::TrayApp(i)), self.px(28.0)))),
+                "clipboard" => parts.push((Some(BarKind::Clipboard), self.px(30.0))),
+                "control" => parts.push((Some(BarKind::Control), self.px(32.0))),
+                "battery" => parts.extend(self.battery.map(|(p, _)| (Some(BarKind::Battery), wide(&format!("{p} %"), false, 12.5) + self.px(34.0)))),
+                "clock" => parts.push((Some(BarKind::Clock), wide(&self.clock_text, true, 13.5) + self.px(20.0))),
+                "power" => parts.push((Some(BarKind::Power), self.px(30.0))),
+                "sep" => parts.push((Some(BarKind::Sep), self.px(13.0))),
+                "flex" => parts.push((None, 0)),
+                m => parts.extend(lucent_ui::settings::spacer(m).map(|w| (Some(BarKind::Space), self.px(w as f32)))),
+            }
+        }
+        let (start, end) = (self.px(8.0), self.w - self.px(6.0));
+        let free = (end - start - parts.iter().map(|p| p.1).sum::<i32>()).max(0);
+        let flex: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].0.is_none()).collect();
+        for (n, &i) in flex.iter().enumerate() {
+            parts[i].1 = free / flex.len() as i32 + i32::from((n as i32) < free % flex.len() as i32);
+        }
+        if let [a, b] = flex[..] {
+            // Zwei davon: was dazwischen steht, kommt genau in die Mitte des Bildschirms
+            let sum = |r: std::ops::Range<usize>| parts[r].iter().map(|p| p.1).sum::<i32>();
+            let (left, mid) = (start + sum(0..a), sum(a + 1..b));
+            let gap = ((self.w - mid) / 2 - left).clamp(0, free);
+            (parts[a].1, parts[b].1) = (gap, free - gap);
+        }
+        let mut x = start;
         let mut out = Vec::new();
-        let mut x = self.px(8.0);
-        for (i, t) in self.menu_titles().iter().enumerate() {
-            let w = if i == 0 { self.px(34.0) } else { wide(t, i == 1, 13.5) + self.px(18.0) };
-            out.push(BarItem { kind: if i == 0 { BarKind::Logo } else { BarKind::Menu(i as u8) }, rect: Rect::new(x, 0, w, h) });
-            x += w;
-        }
-        // Rechts: Hintergrund-Apps, Zwischenablage, Kontrollzentrum, Akku, Uhr
-        let mut right: Vec<(BarKind, i32)> = (0..self.tray.len()).map(|i| (BarKind::TrayApp(i), self.px(28.0))).collect();
-        right.extend([(BarKind::Clipboard, self.px(30.0)), (BarKind::Control, self.px(32.0))]);
-        if let Some((p, _)) = self.battery {
-            right.push((BarKind::Battery, wide(&format!("{p} %"), false, 12.5) + self.px(34.0)));
-        }
-        right.push((BarKind::Clock, wide(&self.clock_text, true, 13.5) + self.px(20.0)));
-        let mut x = self.w - self.px(6.0) - right.iter().map(|r| r.1).sum::<i32>();
-        for (kind, w) in right {
-            out.push(BarItem { kind, rect: Rect::new(x, 0, w, h) });
+        for (kind, w) in parts {
+            if let Some(kind) = kind {
+                out.push(BarItem { kind, rect: Rect::new(x, 0, w, h) });
+            }
             x += w;
         }
         out
@@ -251,16 +371,30 @@ impl Desktop {
         if !Rect::new(0, 0, self.w, h).overlaps(&cv.clip()) {
             return;
         }
-        let ink = self.menubar_ink();
+        let now = self.frame_now;
+        self.sync_bars(now);
+        let rise = self.enter_rise(false);
+        let base_ink = self.menubar_ink();
         let titles = self.menu_titles();
         let open = match self.overlay {
             Overlay::Menu { which, .. } if !self.ov_closing => Some(which),
             _ => None,
         };
-        let cy = h / 2;
-        for (i, it) in self.menu_items().iter().enumerate() {
-            let r = it.rect;
-            let pressed = matches!(it.kind, BarKind::Menu(m) if open == Some(m)) || it.kind == BarKind::Logo && open == Some(0);
+        let cy = h / 2 + rise;
+        for (r, t, g) in self.slide_bar.ghosts(now) {
+            self.draw_ghost(cv, r.translate(0, rise), t, &g, self.px(18.0), base_ink);
+        }
+        let items = self.menu_items();
+        for (i, it) in items.iter().enumerate() {
+            let (dx, grow) = self.slide_bar.get(&self.bar_key(it.kind, items.len() - i), now);
+            let r = it.rect.translate(dx, rise);
+            let ink = base_ink.mul_alpha(grow.min(1.0));
+            let pressed = match it.kind {
+                BarKind::Menu(m) => open == Some(m),
+                BarKind::Logo => open == Some(0),
+                BarKind::TrayApp(t) => open == Some(CTX) && matches!(&self.ctx, Some((Ctx::Tray(k), _, _)) if *k == self.tray[t].key),
+                _ => false,
+            };
             if pressed || self.bar_hover == Some(i) {
                 let a = if pressed { 0.22 } else { 0.12 };
                 cv.fill_rrect(Rect::new(r.x, r.y + self.px(3.0), r.w, r.h - self.px(6.0)), 7.0 * self.s, &Paint::Solid(ink.with_alpha(a)), true);
@@ -279,14 +413,28 @@ impl Desktop {
                 }
                 BarKind::Menu(m) => text(cv, &titles[m as usize], r.x + self.px(9.0), m == 1, 13.5),
                 BarKind::TrayApp(t) => {
-                    let sz = self.px(18.0);
-                    let t = &self.tray[t];
-                    let app = self.tray_app(t);
-                    let (name, icon, img) = match app.map(|a| &self.apps[a]) {
-                        Some(a) if t.image.is_none() => (a.name.as_str(), a.icon.as_str(), a.image.as_deref()),
-                        _ => (t.name.as_str(), "", t.image.as_ref()),
-                    };
-                    apps::draw_icon(cv, &self.fonts, icon, name, img, mid(sz).0, mid(sz).1, sz);
+                    let sz = self.px(18.0 * grow).max(1);
+                    self.draw_tray_icon(cv, &self.tray[t], mid(sz).0, mid(sz).1, sz);
+                }
+                BarKind::Search | BarKind::Power => {
+                    let sz = self.px(15.0);
+                    self.icons.draw(cv, if it.kind == BarKind::Search { Icon::Search } else { Icon::Power }, mid(sz).0, mid(sz).1, sz, ink);
+                }
+                BarKind::Sep => cv.fill_rect(Rect::new(r.x + r.w / 2, cy - self.px(7.0), self.px(1.0).max(1), self.px(14.0)), ink.mul_alpha(0.3)),
+                BarKind::Workspaces => {
+                    for n in 0..WORKSPACES {
+                        let x = self.ws_dot_x(r, n) as f32;
+                        if n == self.ws {
+                            // Die Markierung gleitet von der vorherigen Arbeitsfläche herüber
+                            let t = self.ws_anim.value(now).clamp(0.0, 1.05);
+                            let from = self.ws_dot_x(r, self.ws_from) as f32;
+                            let pw = 14.0 * self.s;
+                            cv.fill_rrect_f(from + (x - from) * t - pw / 2.0, cy as f32 - 3.0 * self.s, pw, 6.0 * self.s, 3.0 * self.s, &Paint::Solid(ink), false);
+                        } else {
+                            let used = self.windows.iter().any(|w| w.ws == n && !w.closing);
+                            cv.fill_circle(x, cy as f32, 2.7 * self.s, ink.mul_alpha(if used { 0.7 } else { 0.35 }));
+                        }
+                    }
                 }
                 BarKind::Clipboard | BarKind::Control => {
                     let sz = self.px(if it.kind == BarKind::Control { 17.0 } else { 15.0 });
@@ -317,6 +465,16 @@ impl Desktop {
 
     pub(super) fn menu_entries(&self, which: u8) -> Vec<MenuEntry> {
         let icon = |label: &str, icon, act| MenuEntry { label: label.into(), hint: "", icon: Some(icon), act: Some(Do::Act(act)) };
+        if which == CTX {
+            let Some((c, _, _)) = &self.ctx else { return Vec::new() };
+            let name = self.ctx_name(c);
+            let quit = if name.is_empty() { "Beenden".to_string() } else { format!("{name} beenden") };
+            return vec![
+                MenuEntry { label: "Öffnen".into(), hint: "", icon: Some(Icon::Maximize), act: Some(Do::CtxOpen(c.clone())) },
+                sep(),
+                MenuEntry { label: quit, hint: "", icon: Some(Icon::Power), act: Some(Do::CtxQuit(c.clone())) },
+            ];
+        }
         if which == 0 {
             return vec![
                 e("Einstellungen …", "", launch("/bin/lucent-settings")),
@@ -405,6 +563,14 @@ impl Desktop {
             Do::Act(a) => self.actions.push(a),
             Do::Overview => self.open_overview(now),
             Do::Center => self.open_quick(QuickKind::Center, now),
+            Do::CtxOpen(Ctx::Tray(key)) => {
+                if let Some(i) = self.tray.iter().position(|t| t.key == key) {
+                    self.tray_click(i, now);
+                }
+            }
+            Do::CtxOpen(Ctx::App(id)) => self.show_app(&id, now),
+            Do::CtxQuit(Ctx::Tray(key)) => self.actions.push(Action::TrayQuit(key)),
+            Do::CtxQuit(Ctx::App(id)) => self.quit_app(&id),
             Do::Full => self.toggle_full(),
             Do::Tile(t) => self.toggle_tile(t),
             Do::Minimize => {
@@ -436,8 +602,55 @@ impl Desktop {
 
     // ------------------------------------------------------------------ Hintergrund-Apps
 
-    fn tray_app(&self, t: &TrayApp) -> Option<usize> {
+    pub(super) fn tray_app(&self, t: &TrayApp) -> Option<usize> {
         self.apps.iter().position(|a| a.matches(&t.id) || a.matches(&t.name) || a.name.eq_ignore_ascii_case(&t.name) || a.name.eq_ignore_ascii_case(&t.id))
+    }
+
+    /// Eigenes Bild der App, sonst ihr Symbol aus dem Startmenü
+    pub(super) fn draw_tray_icon(&self, cv: &mut Canvas, t: &TrayApp, x: i32, y: i32, sz: i32) {
+        let (name, icon, img) = match self.tray_app(t).map(|a| &self.apps[a]) {
+            Some(a) if t.image.is_none() => (a.name.as_str(), a.icon.as_str(), a.image.as_deref()),
+            _ => (t.name.as_str(), "", t.image.as_ref()),
+        };
+        apps::draw_icon(cv, &self.fonts, icon, name, img, x, y, sz);
+    }
+
+    fn ctx_name(&self, c: &Ctx) -> String {
+        match c {
+            Ctx::Tray(k) => self.tray.iter().find(|t| t.key == *k).map(|t| self.tray_name(t)),
+            Ctx::App(id) => self.running_apps().into_iter().find(|a| a.0 == *id).map(|a| a.1),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Name wie im Startmenü, sonst so, wie die App sich selbst nennt
+    pub(super) fn tray_name(&self, t: &TrayApp) -> String {
+        self.tray_app(t).map(|a| self.apps[a].name.clone()).unwrap_or_else(|| t.name.clone())
+    }
+
+    /// Für die Vorschau: Menü der zweiten Hintergrund-App, Zeiger auf „Beenden“
+    pub fn preview_context(&mut self, classic: bool) {
+        if classic {
+            self.settings.set("bar.design", "classic");
+            self.open_quick(QuickKind::Apps, 0);
+            let r = self.row_rect(2);
+            self.quick_context((r.x + 90) as f32, (r.y + r.h / 2) as f32, 0);
+        } else if let Some(i) = self.menu_items().into_iter().find(|i| i.kind == BarKind::TrayApp(1)) {
+            self.open_context(Ctx::Tray(self.tray[1].key.clone()), i.rect.x, i.rect.bottom() + self.px(4.0), 0);
+        }
+        self.overlay = Overlay::Menu { which: CTX, hover: Some(2) };
+    }
+
+    /// Rechtsklick-Menü an dieser Stelle öffnen
+    pub(super) fn open_context(&mut self, c: Ctx, x: i32, y: i32, now: u64) {
+        // Das bisherige Menü liegt vielleicht woanders
+        self.overlay_damage();
+        self.ctx = Some((c, x, y));
+        self.overlay = Overlay::Menu { which: CTX, hover: None };
+        // Neues Menü, also von vorn – auch wenn gerade noch ein anderes zugeht
+        self.ov_closing = false;
+        self.start_overlay(now);
+        self.bar_changed();
     }
 
     /// Liste vom Dateidienst (`lucent-files --dienst`), der die Symbole der Apps einsammelt
@@ -562,6 +775,55 @@ mod tests {
         d.menu_do(Do::Keys('z', false), 2);
         let keys: Vec<_> = d.actions.iter().filter_map(|a| if let Action::KeyToClient(w, k, p) = a { Some((*w, *k, *p)) } else { None }).collect();
         assert_eq!(keys, [(id, 29, true), (id, 21, true), (id, 21, false), (id, 29, false)]);
+    }
+
+    #[test]
+    fn rechtsklick_auf_hintergrund_apps() {
+        let mut d = desk();
+        d.settings.set("anim.enabled", "false");
+        let app = |k: &str, n: &str| TrayApp { key: k.into(), id: n.into(), name: n.into(), image: None };
+        d.set_tray(vec![app("k1", "Spielclient"), app("k2", "Plauderei")]);
+        let right = |d: &mut Desktop, r: Rect, t: u64| {
+            d.pointer_motion((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+            d.button(0x111, true, t);
+            d.button(0x111, false, t);
+        };
+        // Eintrag `n` des offenen Menüs (Öffnen, Strich, Beenden)
+        let entry = |d: &Desktop, n: i32| {
+            let m = d.menu_rect();
+            Rect::new(m.x, m.y + d.px(6.0) + [0, 0, d.px(43.0)][n as usize], m.w, d.px(34.0))
+        };
+        let icon = d.bar_items().into_iter().find(|i| i.kind == BarKind::TrayApp(1)).unwrap().rect;
+        right(&mut d, icon, 1);
+        assert!(matches!(d.overlay, Overlay::Menu { which: CTX, .. }));
+        let m = d.menu_rect();
+        assert!(m.y >= icon.bottom() && m.right() <= 1920 && (m.x - icon.x).abs() < 240, "{m:?}");
+        assert_eq!(d.menu_entries(CTX)[2].label, "Plauderei beenden");
+        assert!(!d.actions.iter().any(|a| matches!(a, Action::Tray(_))), "Rechtsklick öffnet die App nicht");
+        // Der Schlüssel zählt, nicht der Platz: die andere App ist inzwischen weg
+        d.set_tray(vec![app("k2", "Plauderei")]);
+        let r = entry(&d, 2);
+        click(&mut d, r, 2);
+        assert_eq!(d.actions.iter().filter(|a| **a == Action::TrayQuit("k2".into())).count(), 1);
+        // „Öffnen“ tut dasselbe wie ein Linksklick; daneben klicken schließt nur
+        let icon = d.bar_items().into_iter().find(|i| i.kind == BarKind::TrayApp(0)).unwrap().rect;
+        d.render(&mut Image::new(1920, 1080).canvas(), Rect::new(0, 0, 1920, 1080), 10);
+        right(&mut d, icon, 11);
+        let r = entry(&d, 0);
+        click(&mut d, r, 12);
+        assert!(d.actions.contains(&Action::Tray("k2".into())));
+        // Klassische Leiste: dieselben Apps stehen in der Liste hinter dem Pfeil
+        d.settings.set("bar.design", "classic");
+        d.overlay = Overlay::None;
+        d.actions.clear();
+        d.open_quick(QuickKind::Apps, 20);
+        let i = d.quick_rows(QuickKind::Apps).iter().position(|r| r.label == "Plauderei").unwrap();
+        let r = d.row_rect(i);
+        right(&mut d, Rect::new(r.x, r.y, 60, r.h), 21);
+        assert!(matches!(d.overlay, Overlay::Menu { which: CTX, .. }));
+        let r = entry(&d, 2);
+        click(&mut d, r, 22);
+        assert!(d.actions.contains(&Action::TrayQuit("k2".into())));
     }
 
     #[test]

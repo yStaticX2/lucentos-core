@@ -215,7 +215,16 @@ fn serve(sock: &Path) -> std::io::Result<()> {
             let mut buf = [0; 256];
             while let Ok(n) = clicks.recv(&mut buf) {
                 let Some(bus) = bus.upgrade() else { return };
-                if let Some((dest, path)) = tray.lock().unwrap_or_else(|e| e.into_inner()).target(&String::from_utf8_lossy(&buf[..n])) {
+                let msg = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let (key, quit) = msg.strip_prefix("!ende ").map_or((msg.as_str(), false), |k| (k, true));
+                let mut t = tray.lock().unwrap_or_else(|e| e.into_inner());
+                let Some((dest, path)) = t.target(key) else { continue };
+                if quit {
+                    let mut b = Vec::new();
+                    put_str(&mut b, &dest);
+                    let nr = bus.ask("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", &b);
+                    t.ending.insert(nr);
+                } else {
                     bus.ask(&dest, &path, tray::ITEM, "Activate", "ii", &[0; 8]);
                 }
             }

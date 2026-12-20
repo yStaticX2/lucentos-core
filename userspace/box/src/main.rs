@@ -806,7 +806,7 @@ fn export_apps(root: &str, out: &str) {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let icon = icon_file(root, &app.2).unwrap_or(app.2.clone());
+        let icon = icon_file(root, &app.2).or_else(|| flat.then(|| flatpak_store_icon(root, &id)).flatten()).unwrap_or(app.2.clone());
         let exec = if flat {
             format!("/bin/lucent-box flathub starten {id}")
         } else if id == "steam" {
@@ -1131,7 +1131,8 @@ fn icon_file(root: &str, name: &str) -> Option<String> {
     if newer(&file, &svg) != Some(true) {
         // Das SVG kommt von einer fremden App: ohne Rechte rechnen, nur das Ergebnis speichern
         let mut c = Command::new("/usr/bin/rsvg-convert");
-        c.args(["-w", "128", "-h", "128", "-a", &svg]).env_clear().uid(65534).gid(65534).stdin(std::process::Stdio::null());
+        // (über die Eingabe: den Benutzerordner, in dem Flatpaks liegen, dürfte es nicht lesen)
+        c.args(["-w", "128", "-h", "128", "-a"]).env_clear().uid(65534).gid(65534).current_dir("/").stdin(std::fs::File::open(&svg).ok()?);
         let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
         std::fs::create_dir_all(ICONS).ok()?;
         std::fs::write(&file, o.stdout).ok()?;
@@ -1177,7 +1178,7 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
         for d in flatpak_export_dirs(root) {
             for size in ["128x128", "96x96", "64x64", "256x256", "512x512", "48x48"] {
                 let p = d.join(format!("share/icons/hicolor/{size}/apps/{name}.png"));
-                if p.is_file() {
+                if simple_png(&p) {
                     let p = p.to_string_lossy().into_owned();
                     // Im Container (root "/") liegt das Systemverzeichnis im Grundsystem unter ROOT
                     return Some(if p.starts_with("/home/") || root != "/" { p } else { format!("{ROOT}{p}") });
@@ -1187,6 +1188,36 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
         cands.push(format!("/usr/share/pixmaps/{name}.png"));
     }
     cands.into_iter().filter(|c| c.ends_with(".png")).find(|c| Path::new(root).join(c.trim_start_matches('/')).is_file()).map(|c| format!("{ROOT}{c}"))
+}
+
+/// Kann die Shell dieses PNG lesen (mindestens 8 Bit je Farbe, ohne Zeilensprung)?
+fn simple_png(p: &Path) -> bool {
+    use std::io::Read;
+    let mut h = [0u8; 29];
+    std::fs::File::open(p).is_ok_and(|mut f| f.read_exact(&mut h).is_ok()) && h.starts_with(b"\x89PNG") && (h[24] >= 8 || h[25] == 3) && h[28] == 0
+}
+
+/// Flatpak bringt zu jeder App noch ein Symbol für den Store mit: der letzte Ausweg
+fn flatpak_store_icon(root: &str, name: &str) -> Option<String> {
+    if !valid_app_id(name) {
+        return None;
+    }
+    for d in flatpak_export_dirs(root) {
+        let base = d.parent()?;
+        for size in ["128x128", "64x64"] {
+            for p in [
+                base.join(format!("app/{name}/current/active/files/share/app-info/icons/flatpak/{size}/{name}.png")),
+                base.join(format!("app/{name}/current/active/files/share/icons/hicolor/{size}/apps/{name}.png")),
+                base.join(format!("appstream/flathub/x86_64/active/icons/{size}/{name}.png")),
+            ] {
+                if simple_png(&p) {
+                    let p = p.to_string_lossy().into_owned();
+                    return Some(if p.starts_with("/home/") || root != "/" { p } else { format!("{ROOT}{p}") });
+                }
+            }
+        }
+    }
+    None
 }
 
 /// (Name, Befehl, Symbol, Stichwörter, Fensterklasse) aus einer .desktop-Datei

@@ -41,6 +41,8 @@ pub(super) enum QAct {
     Launch(&'static str),
     /// Laufende App (app_id): Klick holt sie hervor, „Beenden“ rechts beendet sie
     App(String),
+    /// App, die nur mit einem Symbol läuft (Schlüssel)
+    Tray(String),
 }
 
 impl QAct {
@@ -140,14 +142,22 @@ impl Desktop {
             }
             QuickKind::Apps => {
                 let apps = self.running_apps();
-                let n = apps.len();
+                // Dazu Apps ohne Fenster, die sich mit einem Symbol melden (Steam, Discord)
+                let hidden: Vec<(String, String)> = self.tray.iter().map(|t| (t.key.clone(), self.tray_name(t))).filter(|t| !apps.iter().any(|a| a.1 == t.1)).collect();
+                let n = apps.len() + hidden.len();
                 let head = match n {
                     0 => "Keine Apps geöffnet".to_string(),
                     1 => "1 App läuft".to_string(),
                     _ => format!("{n} Apps laufen"),
                 };
                 v.push(row("Laufende Apps", head, Some(Icon::Apps), QAct::Info));
-                for (id, name, wins, background) in apps.into_iter().take(9) {
+                let room = 9usize.saturating_sub(hidden.len());
+                for (key, name) in hidden.into_iter().take(9) {
+                    let mut r = row(name, "im Hintergrund", None, QAct::Tray(key));
+                    r.on = true;
+                    v.push(r);
+                }
+                for (id, name, wins, background) in apps.into_iter().take(room) {
                     let sub = if background {
                         "im Hintergrund".to_string()
                     } else if wins > 1 {
@@ -345,7 +355,7 @@ impl Desktop {
         None
     }
 
-    fn row_rect(&self, idx: usize) -> Rect {
+    pub(super) fn row_rect(&self, idx: usize) -> Rect {
         let r = self.quick_rect();
         let Some(kind) = self.quick_kind() else { return Rect::default() };
         let mut y = r.y + self.px(8.0);
@@ -413,17 +423,41 @@ impl Desktop {
                     self.quit_app(&id);
                     self.overlay_damage();
                 } else {
-                    // hervorholen (auch von einer anderen Arbeitsfläche)
-                    let w = self.windows.iter().rev().find(|w| w.app_id == id && w.popup.is_none() && !w.closing).map(|w| (w.id, w.ws));
-                    if let Some((w, ws)) = w {
-                        self.switch_ws(ws);
-                        self.restore(w, now);
-                    }
+                    self.show_app(&id, now);
                     self.close_overlay(now);
                 }
             }
+            QAct::Tray(key) => {
+                if self.quit_button(self.row_rect(i)).contains(x as i32, y as i32) {
+                    self.actions.push(Action::TrayQuit(key));
+                } else if let Some(i) = self.tray.iter().position(|t| t.key == key) {
+                    self.tray_click(i, now);
+                }
+                self.close_overlay(now);
+            }
             QAct::Info | QAct::Sep => {}
         }
+    }
+
+    /// Fenster der App hervorholen, auch von einer anderen Arbeitsfläche
+    pub(super) fn show_app(&mut self, id: &str, now: u64) {
+        let w = self.windows.iter().rev().find(|w| w.app_id == id && w.popup.is_none() && !w.closing).map(|w| (w.id, w.ws));
+        if let Some((w, ws)) = w {
+            self.switch_ws(ws);
+            self.restore(w, now);
+        }
+    }
+
+    /// Rechtsklick auf eine laufende App. false = dort steht keine
+    pub(super) fn quick_context(&mut self, x: f32, y: f32, now: u64) -> bool {
+        let Some(i) = self.quick_hit(x, y) else { return false };
+        let c = match self.quick_rows(QuickKind::Apps).swap_remove(i).act {
+            QAct::App(id) => dock::Ctx::App(id),
+            QAct::Tray(key) => dock::Ctx::Tray(key),
+            _ => return false,
+        };
+        self.open_context(c, x as i32, y as i32, now);
+        true
     }
 
     pub(super) fn draw_quick_content(&mut self, cv: &mut Canvas, r: Rect) {
@@ -461,12 +495,17 @@ impl Desktop {
                 let isz = self.px(15.0);
                 self.icons.draw(cv, ic, cx + (d - isz) / 2, cy + (d - isz) / 2, isz, if on { Color::WHITE } else { self.pal.text });
                 tx += d + self.px(10.0);
-            } else if let QAct::App(id) = &q.act {
+            } else if matches!(q.act, QAct::App(_) | QAct::Tray(_)) {
                 // App-Symbol
                 let isz = self.px(26.0);
-                let app = self.apps.iter().position(|a| a.matches(id));
-                let win = self.windows.iter().find(|w| w.app_id == *id && w.popup.is_none()).map(|w| w.id);
-                self.draw_window_icon(cv, win.unwrap_or(0), app, tx, row.y + (h - isz) / 2, isz);
+                let (ix, iy) = (tx, row.y + (h - isz) / 2);
+                if let QAct::App(id) = &q.act {
+                    let app = self.apps.iter().position(|a| a.matches(id));
+                    let win = self.windows.iter().find(|w| w.app_id == *id && w.popup.is_none()).map(|w| w.id);
+                    self.draw_window_icon(cv, win.unwrap_or(0), app, ix, iy, isz);
+                } else if let Some(t) = self.tray.iter().find(|t| q.act == QAct::Tray(t.key.clone())) {
+                    self.draw_tray_icon(cv, t, ix, iy, isz);
+                }
                 tx += isz + self.px(10.0);
                 // „Beenden“ rechts
                 let b = self.quit_button(row);
@@ -491,7 +530,7 @@ impl Desktop {
             let size = 14.0 * s;
             let bold = matches!(q.act, QAct::Info | QAct::Back | QAct::BtSwitch);
             let font = if bold { self.fonts.bold().unwrap_or(f) } else { f };
-            let maxw = (row.right() - tx - self.px(10.0) - if matches!(q.act, QAct::App(_)) { self.px(84.0) } else { 0 }) as f32;
+            let maxw = (row.right() - tx - self.px(10.0) - if matches!(q.act, QAct::App(_) | QAct::Tray(_)) { self.px(84.0) } else { 0 }) as f32;
             if q.sub.is_empty() {
                 let base = row.y as f32 + h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
                 font.draw(cv, tx as f32, base, &font.ellipsize(&q.label, size, maxw), size, self.pal.text);
@@ -675,9 +714,19 @@ impl News {
 
 impl Desktop {
     pub fn show_news(&mut self, n: News) {
+        let now = self.now();
+        // Schließt es sich gerade noch, geht es von dort aus wieder auf
+        let from = if self.news.is_some() { self.news_anim.value(now) } else { 0.0 };
+        self.news_anim = Anim::new(from, 1.0, 0.0, now, self.anim_ms(420), anim::SPRING);
+        self.news_leaving = false;
         self.news = Some(n);
         self.news_scroll.set(0.0);
         self.damage_all();
+    }
+
+    /// Offen und bedienbar (nicht gerade beim Verschwinden)
+    pub(super) fn news_open(&self) -> bool {
+        self.news.is_some() && !self.news_leaving
     }
 
     /// Zeilenumbruch nach Breite
@@ -747,7 +796,7 @@ impl Desktop {
     /// Klick/Taste bei offenem Fenster. true = verbraucht. Zu geht es nur mit „Alles klar“
     /// (auch per Eingabetaste) – nicht aus Versehen durch einen Klick daneben.
     pub(super) fn news_input(&mut self, click: Option<(f32, f32)>, key: Option<Key>) -> bool {
-        if self.news.is_none() {
+        if !self.news_open() {
             return false;
         }
         let (_, ok) = self.news_geo();
@@ -765,8 +814,14 @@ impl Desktop {
             _ => false,
         };
         if close {
-            if let Some(n) = self.news.take() {
-                self.actions.push(Action::NewsSeen(n.build));
+            if let Some(n) = &self.news {
+                self.actions.push(Action::NewsSeen(n.build.clone()));
+            }
+            let (now, ms) = (self.now(), self.anim_ms(240));
+            self.news_leaving = true;
+            self.news_anim.go(0.0, now, ms, anim::EXIT);
+            if ms == 0 {
+                (self.news, self.news_leaving) = (None, false);
             }
             self.damage_all();
         }
@@ -775,11 +830,18 @@ impl Desktop {
 
     pub(super) fn draw_news(&mut self, cv: &mut Canvas) {
         let Some(n) = self.news.clone() else { return };
+        let t = self.news_anim.value(self.frame_now);
         let (r, ok) = self.news_geo();
+        let (view, max) = self.news_view();
+        // Kommt von unten herein und blendet dabei ein
+        let rise = ((1.0 - t) * self.px(46.0) as f32).round() as i32;
+        let (r, ok, view) = (r.translate(0, rise), ok.translate(0, rise), view.translate(0, rise));
         let (lines, _) = self.news_layout();
         let s = self.s;
         // Hintergrund leicht abdunkeln
-        cv.fill_rect(Rect::new(0, 0, self.w, self.h), Color::rgba(0, 0, 0, 0.28));
+        cv.fill_rect(Rect::new(0, 0, self.w, self.h), Color::rgba(0, 0, 0, 0.28 * t.clamp(0.0, 1.0)));
+        let around = r.inset(-self.px(56.0)).intersect(&Rect::new(0, 0, self.w, self.h));
+        let before = (t < 1.0).then(|| cv.snapshot(around));
         cv.shadow(r, 20.0 * s, 40.0 * s, 14.0 * s, self.pal.shadow);
         glass::panel(cv, r, 20.0 * s, &self.pal, true);
         let Some(f) = self.fonts.ui() else { return };
@@ -798,7 +860,6 @@ impl Desktop {
         let sub = f.ellipsize(&sub, 13.0 * s, (r.right() - self.px(28.0)) as f32 - tx);
         f.draw(cv, tx, (r.y + self.px(64.0)) as f32, &sub, 13.0 * s, self.pal.text_dim);
         b.draw(cv, x, (r.y + self.px(108.0)) as f32, "Was ist neu?", 14.0 * s, self.pal.text);
-        let (view, max) = self.news_view();
         let pos = self.news_scroll.pos(self.frame_now);
         let mut y = r.y + self.px(134.0) - pos.round() as i32;
         let clip = cv.clip();
@@ -829,6 +890,9 @@ impl Desktop {
         let tw = f.measure(label, size);
         let base = ok.y as f32 + ok.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
         f.draw(cv, ok.x as f32 + (ok.w as f32 - tw) / 2.0, base, label, size, Color::WHITE);
+        if let Some(b) = before {
+            cv.reveal(&b, around, t * 1.5);
+        }
     }
 }
 

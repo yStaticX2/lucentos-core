@@ -32,6 +32,7 @@ pub const CMD_ASSOCIATE: u8 = 38;
 pub const CMD_DEAUTHENTICATE: u8 = 39;
 pub const CMD_CONNECT: u8 = 46;
 pub const CMD_DISCONNECT: u8 = 48;
+pub const CMD_SET_POWER_SAVE: u8 = 61;
 
 // nl80211-Attribute
 pub const ATTR_WIPHY: u16 = 1;
@@ -64,6 +65,7 @@ pub const ATTR_TIMED_OUT: u16 = 65;
 pub const ATTR_FRAME: u16 = 51;
 pub const ATTR_USE_MFP: u16 = 66;
 pub const ATTR_AUTH_DATA: u16 = 156;
+pub const ATTR_PS_STATE: u16 = 93;
 
 // BSS (verschachtelt in ATTR_BSS)
 pub const BSS_BSSID: u16 = 1;

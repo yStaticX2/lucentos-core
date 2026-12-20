@@ -97,6 +97,8 @@ enum Ctl {
     Tools(Vec<(&'static str, Option<usize>)>),
     /// Farbiges Abzeichen (Text, Art: Ok/Bereit/Fehler)
     Badge(&'static str, Tone),
+    /// Ladebalken (0..1) mit Prozent
+    Progress(f32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,6 +120,8 @@ struct Row {
 struct Group {
     title: &'static str,
     rows: Vec<Row>,
+    /// Liste zum Umsortieren: jede Zeile gleitet an ihren neuen Platz
+    sorted: bool,
 }
 
 fn row(label: impl Into<String>, ctl: Ctl) -> Row {
@@ -198,12 +202,9 @@ enum Action {
     DiskPick(String),
     DiskCancel,
     DiskInstall(String),
-    /// Update: von USB-Stick (None) oder Adresse; zurück zur alten Fassung; neu starten
-    Update(Option<String>),
-    /// Online: nach Updates sehen; System + Apps aktualisieren; nur Apps
+    /// Online: nach Updates sehen; herunterladen und bereitstellen
     UpdateCheck,
     UpdateAll,
-    AppsUpdate,
     /// Lesezugang (GitHub-Token) aus Feld 8 speichern, von USB-Stick lesen, Feld zeigen
     TokenSave,
     TokenStick,
@@ -220,6 +221,8 @@ enum Action {
     BarMove(usize, i32),
     BarRemove(usize),
     BarAdd(&'static str),
+    /// Abstandhalter breiter oder schmaler
+    BarSpace(usize, i32),
     /// Leiste: App anheften/lösen, angeheftete App verschieben
     PinToggle(String),
     PinMove(usize, i32),
@@ -248,6 +251,31 @@ struct Job {
     fds: [i32; 2],
     out: Vec<u8>,
     last: String,
+    /// Herunterladen: geladene und alle Bytes, Beginn (ticks)
+    load: Option<(u64, u64, u64)>,
+}
+
+/// „laden=BYTES/GESAMT;“ von lucent-install; unvollständige Zeilen zählen nicht
+fn parse_load(l: &str) -> Option<(u64, u64)> {
+    let (a, b) = l.strip_prefix("laden=")?.strip_suffix(';')?.split_once('/')?;
+    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
+    (b > 0 && a <= b).then_some((a, b))
+}
+
+/// „18,2 von 30,8 MB · noch etwa 5 Sekunden“
+fn load_text(done: u64, total: u64, ms: u64) -> String {
+    let mb = |b: u64| format!("{:.1}", b as f64 / 1e6).replace('.', ",");
+    let mut t = format!("{} von {} MB", mb(done), mb(total));
+    // Erst nach einem Moment ist die Geschwindigkeit aussagekräftig
+    if ms > 800 && done > 0 && done < total {
+        let left = (total - done) as f64 / (done as f64 / ms as f64) / 1000.0;
+        t.push_str(&match left.ceil() as u64 {
+            0 | 1 => " · gleich fertig".to_string(),
+            s @ 2..=90 => format!(" · noch etwa {s} Sekunden"),
+            s => format!(" · noch etwa {} Minuten", s.div_ceil(60)),
+        });
+    }
+    t
 }
 
 /// Installierte Apps: (Name, Paket), je Paket einmal
@@ -329,10 +357,12 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Tönung", Swatches("glass.tint")),
                     row("Transparente Fenster", Switch("glass.windows")),
                 ],
+                sorted: false,
             },
             Group {
                 title: "Terminal",
                 rows: vec![row2("Kommandozeile", "Arch: bash mit allen Befehlen aus Arch Linux (fish vorher unter Apps installieren)", Seg("term.program", &[("arch", "Arch"), ("fish", "fish"), ("eigene", "Einfach")]))],
+                sorted: false,
             },
             Group {
                 title: "Farben",
@@ -340,18 +370,21 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Erscheinungsbild", Seg("appearance.scheme", &[("dark", "Dunkel"), ("light", "Hell")])),
                     row("Akzentfarbe", Swatches("appearance.accent")),
                 ],
+                sorted: false,
             },
         ],
         // Vollständig in bar_groups()
-        Page::Bar => vec![Group { title: "Aufbau", rows: vec![design_row()] }],
+        Page::Bar => vec![Group { title: "Aufbau", rows: vec![design_row()], sorted: false }],
         Page::Windows => vec![
             Group {
                 title: "Spiele",
                 rows: vec![row2("Spiele im Vollbild öffnen", "Wieder als Fenster: Super+F", Switch("games.fullscreen"))],
+                sorted: false,
             },
             Group {
                 title: "Anordnung",
                 rows: vec![row2("Tiling (wie Hyprland)", "Fenster teilen sich den Platz automatisch – schnell umschalten mit Super+T (Mac: ⌃⌘T)", Switch("windows.tiling"))],
+                sorted: false,
             },
             Group {
                 title: "Form",
@@ -359,6 +392,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Eckenradius", Range("windows.radius", 0.0, 28.0, 0, " px")),
                     row("Schatten", Switch("windows.shadows")),
                 ],
+                sorted: false,
             },
             Group {
                 title: "Abstände",
@@ -366,6 +400,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Zwischen Fenstern", Range("windows.gaps_in", 0.0, 24.0, 0, " px")),
                     row("Zum Bildschirmrand", Range("windows.gaps_out", 0.0, 48.0, 0, " px")),
                 ],
+                sorted: false,
             },
             Group {
                 title: "Animationen",
@@ -373,6 +408,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Animationen", Switch("anim.enabled")),
                     row("Geschwindigkeit", Range("anim.speed", 0.5, 2.0, 1, "×")),
                 ],
+                sorted: false,
             },
         ],
         Page::Input => vec![
@@ -385,6 +421,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Verzögerung", Range("input.repeat_delay", 150.0, 800.0, 0, " ms")),
                     row("Wiederholrate", Range("input.repeat_rate", 10.0, 60.0, 0, " /s")),
                 ],
+                sorted: false,
             },
             Group {
                 title: "Maus und Touchpad",
@@ -395,6 +432,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Natürliches Scrollen", Switch("input.natural_scroll")),
                     row2("Für Linkshänder", "Linke und rechte Maustaste tauschen", Switch("input.left_handed")),
                 ],
+                sorted: false,
             },
             Group {
                 title: "Zeiger",
@@ -402,6 +440,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Zeigergröße", Range("cursor.size", 0.5, 2.2, 2, "×")),
                     row("Zeigerfarbe", Seg("cursor.style", &[("hell", "Hell"), ("dunkel", "Dunkel"), ("akzent", "Akzent")])),
                 ],
+                sorted: false,
             },
         ],
         Page::Network | Page::Display | Page::Sound => Vec::new(),
@@ -424,8 +463,8 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
             pw.push(row("Wiederholen", Field(2)));
             pw.push(row("", Button("Passwort speichern")));
             vec![
-                Group { title: "Benutzer", rows },
-                Group { title: "Passwort", rows: pw },
+                Group { title: "Benutzer", rows, sorted: false },
+                Group { title: "Passwort", rows: pw, sorted: false },
             ]
         }
         Page::Apps | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled => Vec::new(),
@@ -437,8 +476,9 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                     row("Ausschalten nach", Range("power.screen_off_after", 0.0, 60.0, 0, " min")),
                     row("Ruhemodus nach", Range("power.sleep_after", 0.0, 180.0, 0, " min")),
                 ],
+                sorted: false,
             },
-            Group { title: "Mitteilungen", rows: vec![row("Nicht stören", Switch("notifications.dnd"))] },
+            Group { title: "Mitteilungen", rows: vec![row("Nicht stören", Switch("notifications.dnd"))], sorted: false },
         ],
         Page::About => {
             let (total, avail) = meminfo();
@@ -451,6 +491,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                         row("Kernel", Text(format!("Linux {}", read_trim("/proc/sys/kernel/osrelease")))),
                         row("Rechnername", Text(read_trim("/etc/hostname"))),
                     ],
+                    sorted: false,
                 },
                 Group {
                     title: "Hardware",
@@ -458,6 +499,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                         row("Prozessor", Text(cpu_name())),
                         row("Arbeitsspeicher", Text(format!("{} GB ({} GB frei)", fmt1(total), fmt1(avail)))),
                     ],
+                    sorted: false,
                 },
             ]
         }
@@ -574,6 +616,8 @@ struct App {
     k: f32,
     settings: Settings,
     pal: Palette,
+    /// Zuletzt gezeichnete Seite
+    shown_page: String,
     regular: Option<Font>,
     bold: Option<Font>,
     page: Page,
@@ -586,6 +630,8 @@ struct App {
     drag: Option<Hit>,
     /// Gezeigte Stellung der Regler (0..1) und wie weit sie über das Ende gezogen sind (Pixel)
     knobs: std::collections::HashMap<&'static str, (Anim, Anim)>,
+    /// Alles andere, was sich bewegt: Schalter, Markierungen, Zeilen
+    springs: anim::Springs,
     pointer: (f32, f32),
     dirty: bool,
     has_pw: Option<bool>,
@@ -596,8 +642,6 @@ struct App {
     /// Tongeräte (Ausgabe?, ID, Standard?, Name); None = noch nicht geladen
     sound_devs: Option<Vec<(bool, u32, bool, String)>>,
     sound_rx: Option<std::sync::mpsc::Receiver<Vec<(bool, u32, bool, String)>>>,
-    /// Passwort für den zweiten Schritt von „Aktualisieren“ (Apps nach dem System)
-    chain_pw: Option<String>,
     token_edit: bool,
     /// Ein System-Update wartet auf den Neustart
     sys_ready: bool,
@@ -638,6 +682,7 @@ impl App {
             k: 1.0,
             pal: Palette::from_settings(&settings),
             settings,
+            shown_page: String::new(),
             regular,
             bold: semibold,
             page: Page::Look,
@@ -648,6 +693,7 @@ impl App {
             hover: None,
             drag: None,
             knobs: Default::default(),
+            springs: Default::default(),
             pointer: (0.0, 0.0),
             dirty: true,
             has_pw: None,
@@ -659,7 +705,6 @@ impl App {
             mixer: None,
             sound_devs: None,
             sound_rx: None,
-            chain_pw: None,
             token_edit: false,
             sys_ready: false,
             job: None,
@@ -729,7 +774,40 @@ impl App {
         f.map(|f| f.measure(s, px)).unwrap_or(s.len() as f32 * px * 0.55)
     }
 
+    fn ms(&self, ms: u64) -> u64 {
+        if self.settings.bool("anim.enabled") { ms } else { 0 }
+    }
+
+    /// Wert, der beim Ändern weich zum Ziel federt
+    fn ease(&mut self, key: &str, goal: f32, ms: u64, spring: anim::Spring) -> f32 {
+        let ms = self.ms(ms);
+        self.springs.to(key, goal, lucent_ui::time::ticks(), ms, spring)
+    }
+
     fn draw(&mut self, px: &mut [u32], w: i32, h: i32) {
+        // Andere Seite: der Inhalt kommt von unten herein und blendet ein
+        let at = format!("{:?}", (self.page as Page, self.store_key()));
+        if self.shown_page != at {
+            self.springs.forget("zeile:");
+            if !self.shown_page.is_empty() {
+                let ms = self.ms(340);
+                self.springs.start("seite", 0.0, 1.0, lucent_ui::time::ticks(), ms, anim::FLUID);
+            }
+            self.shown_page = at;
+        }
+        let come = self.springs.get("seite", lucent_ui::time::ticks()).unwrap_or(1.0).clamp(0.0, 1.0);
+        let area = Rect::new(((NAV_W + 1.0) * self.k) as i32, 0, w - ((NAV_W + 1.0) * self.k) as i32, h);
+        let back = if self.settings.bool("glass.windows") { Color::TRANSPARENT } else { self.pal.window_solid };
+        self.draw_all(px, w, h, (1.0 - come) * 26.0);
+        if come < 1.0 && area.w > 0 {
+            let mut empty = Image::new(area.w, h);
+            empty.canvas().clear(back);
+            Canvas::new(px, w, h, w).reveal(&empty, area, come);
+        }
+        self.dirty |= self.springs.running(lucent_ui::time::ticks());
+    }
+
+    fn draw_all(&mut self, px: &mut [u32], w: i32, h: i32, shift: f32) {
         let k = self.k;
         let mut cv = Sc { cv: Canvas::new(px, w, h, w), k };
         let (w, h) = ((w as f32 / k).round() as i32, (h as f32 / k).round() as i32);
@@ -740,13 +818,18 @@ impl App {
 
         // Seitenleiste
         cv.fill_rect(Rect::new(NAV_W as i32, 0, 1, h), pal.line);
+        if let Some(i) = self.pages().iter().position(|(p, _)| *p == self.page) {
+            let y = self.ease("nav", 12.0 + 36.0 * i as f32, 380, anim::SOFT);
+            cv.fill_rrect_f(8.0, y, NAV_W - 16.0, 34.0, 8.0, &Paint::Solid(pal.hover), true);
+        }
         let mut y = 12.0;
         for &(p, label) in self.pages() {
             let r = Rect::new(8, y as i32, NAV_W as i32 - 16, 34);
             let on = p == self.page;
             let hov = self.hover == Some(Hit::Nav(p));
-            if on || hov {
-                cv.fill_rrect(r, 8.0, &Paint::Solid(if on { pal.hover } else { pal.hover.mul_alpha(0.6) }), true);
+            let glow = self.ease(&format!("nav:{label}"), (hov && !on) as u8 as f32, 180, anim::FLUID);
+            if glow > 0.01 {
+                cv.fill_rrect(r, 8.0, &Paint::Solid(pal.hover.mul_alpha(0.6 * glow)), true);
             }
             let icon = match p {
                 _ if !self.store_mode => None,
@@ -770,11 +853,11 @@ impl App {
         let now = lucent_ui::time::ticks();
         self.scroll = self.glide.pos(now);
         self.dirty |= self.glide.running(now);
-        let mut y = 8.0 - self.scroll;
+        let mut y = 8.0 - self.scroll + shift;
         if self.on_store() {
             self.actions.clear();
             let end = self.draw_store(&mut cv, x0, cw, y, &pal);
-            self.content_h = end + self.scroll + 16.0;
+            self.content_h = end + self.scroll + 16.0 - shift;
             cv.reset_clip();
             return;
         }
@@ -784,7 +867,7 @@ impl App {
         self.actions.clear();
         if self.page == Page::Wallpaper {
             let end = self.draw_wallpapers(&mut cv, x0, cw, y, &pal);
-            self.content_h = end + self.scroll + 16.0;
+            self.content_h = end + self.scroll + 16.0 - shift;
             cv.reset_clip();
             return;
         }
@@ -802,16 +885,28 @@ impl App {
             }
             p => page(p, self.has_pw),
         };
+        // Verschobene, neue und entfernte Zeilen: alles gleitet an seinen Platz
+        let top = y;
+        let mut names: std::collections::HashMap<String, usize> = Default::default();
         for g in groups {
+            y = top + self.ease(&format!("zeile:{}", g.title), y - top, 360, anim::SOFT);
             self.text(&mut cv, x0 + 4.0, y + 24.0, g.title, 13.0, pal.text_dim, true);
             y += 32.0;
-            let gh = g.rows.len() as f32 * 48.0;
+            let gh = self.ease(&format!("zeile:{}:h", g.title), g.rows.len() as f32 * 48.0, 360, anim::SOFT);
             cv.fill_rrect_f(x0, y, cw, gh, 12.0, &Paint::Solid(pal.card), true);
             for (i, r) in g.rows.iter().enumerate() {
                 let ry = y + i as f32 * 48.0;
-                if i > 0 {
+                if i > 0 && ry < y + gh - 4.0 {
                     cv.fill_rect(Rect::new((x0 + 14.0) as i32, ry as i32, (cw - 28.0) as i32, 1), pal.line);
                 }
+                let ry = if g.sorted {
+                    let n = names.entry(r.label.clone()).or_default();
+                    *n += 1;
+                    let key = format!("zeile:{}:{}:{n}", g.title, r.label);
+                    y + self.ease(&key, i as f32 * 48.0, 380, anim::SOFT)
+                } else {
+                    ry
+                };
                 let lx = match &r.icon {
                     Some(img) => {
                         cv.draw_image_scaled(img, Rect::new((x0 + 14.0) as i32, (ry + 8.0) as i32, 32, 32), 1.0);
@@ -822,7 +917,12 @@ impl App {
                 if r.sub.is_empty() {
                     self.text(&mut cv, lx, ry + 29.0, &r.label, 13.5, pal.text, false);
                 } else {
-                    let maxw = cw - (lx - x0) - 14.0 - 150.0;
+                    let maxw = cw - (lx - x0) - 14.0 - match &r.ctl {
+                        Ctl::Progress(_) => 272.0,
+                        // Pfeile und „Entfernen“ bzw. − und + dazu
+                        Ctl::Tools(t) => 60.0 + 42.0 * t.len() as f32,
+                        _ => 150.0,
+                    };
                     let (l, d) = match &self.regular {
                         Some(f) => (f.ellipsize(&r.label, 13.5, maxw), f.ellipsize(&r.sub, 11.5, maxw)),
                         None => (r.label.clone(), r.sub.clone()),
@@ -834,7 +934,7 @@ impl App {
             }
             y += gh + 6.0;
         }
-        self.content_h = y + self.scroll + 16.0;
+        self.content_h = y + self.scroll + 16.0 - shift;
         cv.reset_clip();
     }
 
@@ -845,9 +945,10 @@ impl App {
                 let on = self.settings.bool(key);
                 let (sw, sh) = (42.0, 26.0);
                 let x = right - sw;
-                let bg = if on { pal.accent } else { pal.hover };
+                let t = self.ease(key, on as u8 as f32, 300, anim::SPRING);
+                let bg = pal.hover.mix(pal.accent, t.clamp(0.0, 1.0));
                 cv.fill_rrect_f(x, cy - sh / 2.0, sw, sh, sh / 2.0, &Paint::Solid(bg), false);
-                let kx = if on { x + sw - 13.0 } else { x + 13.0 };
+                let kx = x + 13.0 + (sw - 26.0) * t;
                 cv.fill_circle(kx, cy + 0.8, 10.5, Color::BLACK.with_alpha(0.18));
                 cv.fill_circle(kx, cy, 10.0, Color::WHITE);
                 self.hits.push((Rect::new(x as i32, (cy - sh / 2.0) as i32, sw as i32, sh as i32), Hit::Switch(key)));
@@ -859,12 +960,16 @@ impl App {
                 let mut x = right - total;
                 cv.fill_rrect_f(x, cy - 15.0, total, 30.0, 9.0, &Paint::Solid(pal.hover), true);
                 x += 2.0;
+                // Die Markierung gleitet zur neuen Auswahl
+                if let Some(i) = opts.iter().position(|(v, _)| cur == *v) {
+                    let px = self.ease(&format!("{key}:x"), widths[..i].iter().sum(), 340, anim::SOFT);
+                    let pw = self.ease(&format!("{key}:w"), widths[i], 340, anim::SOFT);
+                    cv.fill_rrect_f(x + px, cy - 13.0, pw, 26.0, 7.0, &Paint::Solid(pal.accent), true);
+                }
                 for ((v, l), bw) in opts.iter().zip(widths) {
                     let on = cur == *v;
                     let hov = self.hover == Some(Hit::Seg(key, v));
-                    if on {
-                        cv.fill_rrect_f(x, cy - 13.0, bw, 26.0, 7.0, &Paint::Solid(pal.accent), true);
-                    } else if hov {
+                    if hov && !on {
                         cv.fill_rrect_f(x, cy - 13.0, bw, 26.0, 7.0, &Paint::Solid(pal.hover), true);
                     }
                     let c = if on { Color::WHITE } else { pal.text };
@@ -912,7 +1017,7 @@ impl App {
                     let col = Color::hex(c).unwrap_or(pal.accent);
                     let on = cur == c;
                     let hov = self.hover == Some(Hit::Swatch(key, c));
-                    let r = if hov { 10.5 } else { 9.0 };
+                    let r = self.ease(&format!("{key}:{c}"), if hov { 10.8 } else { 9.0 }, 260, anim::SPRING);
                     if on {
                         cv.fill_circle(x, cy, 12.5, pal.text);
                         cv.fill_circle(x, cy, 11.0, pal.card.with_alpha(1.0));
@@ -1041,6 +1146,26 @@ impl App {
                 cv.fill_rrect_f(x + 10.0, cy - 3.5, 7.0, 7.0, 3.5, &Paint::Solid(c), true);
                 self.text(cv, x + 22.0, cy + 4.5, t, 12.5, c, true);
             }
+            Ctl::Progress(goal) => {
+                let now = lucent_ui::time::ticks();
+                let ms = if self.settings.bool("anim.enabled") { 420 } else { 0 };
+                let (pos, _) = self.knobs.entry("laden").or_insert((Anim::fixed(*goal), Anim::fixed(0.0)));
+                if *goal < pos.to {
+                    *pos = Anim::fixed(*goal);
+                } else if pos.to != *goal {
+                    pos.go(*goal, now, ms, anim::FLUID);
+                }
+                self.dirty |= pos.running(now);
+                let t = pos.value(now).clamp(0.0, 1.0);
+                let label = format!("{} %", (t * 100.0).round() as u32);
+                self.text(cv, right - self.measure(&label, 12.5, true), cy + 4.5, &label, 12.5, pal.text, true);
+                let (w, h) = (210.0, 8.0);
+                let x = right - 46.0 - w;
+                cv.fill_rrect_f(x, cy - h / 2.0, w, h, h / 2.0, &Paint::Solid(pal.hover), false);
+                if t > 0.0 {
+                    cv.fill_rrect_f(x, cy - h / 2.0, (w * t).max(h), h, h / 2.0, &Paint::Solid(pal.accent), false);
+                }
+            }
             Ctl::Text(t) => {
                 let maxw = 330.0;
                 let s = match &self.regular {
@@ -1123,7 +1248,7 @@ impl App {
                 self.dirty = true;
             }
             Hit::Button => self.save_password(),
-            Hit::Act(i) if matches!(self.actions.get(i), Some(Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News)) => {
+            Hit::Act(i) if matches!(self.actions.get(i), Some(Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News)) => {
                 let a = self.actions[i].clone();
                 self.bar_action(a);
             }
@@ -1279,7 +1404,7 @@ impl App {
         let (cur, modes) = display_info();
         let mut groups = Vec::new();
         if modes.is_empty() {
-            groups.push(Group { title: "Bildschirm", rows: vec![row("Modus", Text("Nicht verfügbar (Desktop läuft nicht)".into()))] });
+            groups.push(Group { title: "Bildschirm", rows: vec![row("Modus", Text("Nicht verfügbar (Desktop läuft nicht)".into()))], sorted: false });
         } else {
             let (cres, chz) = cur.split_once('@').unwrap_or((&cur, ""));
             let (cres, chz) = (cres.to_string(), chz.to_string());
@@ -1300,7 +1425,7 @@ impl App {
                     rows.push(row(label, Act("Wählen".into(), i)));
                 }
             }
-            groups.push(Group { title: "Auflösung", rows });
+            groups.push(Group { title: "Auflösung", rows, sorted: false });
             let mut hz = Vec::new();
             for m in modes.iter().filter(|m| m.starts_with(&format!("{cres}@"))) {
                 let r = m.rsplit('@').next().unwrap_or("").to_string();
@@ -1312,12 +1437,13 @@ impl App {
                 }
             }
             if hz.len() > 1 {
-                groups.push(Group { title: "Bildwiederholrate", rows: hz });
+                groups.push(Group { title: "Bildwiederholrate", rows: hz, sorted: false });
             }
         }
         groups.push(Group {
             title: "Größe",
             rows: vec![row2("Skalierung", "Text, Leiste, Fenster", Seg("display.scale", &[("auto", "Auto"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %"), ("2", "200 %")]))],
+            sorted: false,
         });
         groups
     }
@@ -1329,7 +1455,7 @@ impl App {
             self.mixer = lsys::mixer::Mixer::open();
         }
         let Some(m) = &self.mixer else {
-            let mut g = vec![Group { title: "Lautstärke", rows: vec![row("Soundkarte", Text("Keine Soundkarte gefunden".into()))] }];
+            let mut g = vec![Group { title: "Lautstärke", rows: vec![row("Soundkarte", Text("Keine Soundkarte gefunden".into()))], sorted: false }];
             g.extend(self.sound_device_groups());
             return g;
         };
@@ -1343,6 +1469,7 @@ impl App {
                 row("Lautstärke", Range("sound.volume", 0.0, 100.0, 0, " %")),
                 row("Stumm", Switch("sound.mute")),
             ],
+            sorted: false,
         }];
         groups.extend(self.sound_device_groups());
         groups
@@ -1355,10 +1482,10 @@ impl App {
             self.sound_load(None);
         }
         let Some(devs) = self.sound_devs.clone() else {
-            return vec![Group { title: "Geräte", rows: vec![row("Geräte", Text("Werden gesucht …".into()))] }];
+            return vec![Group { title: "Geräte", rows: vec![row("Geräte", Text("Werden gesucht …".into()))], sorted: false }];
         };
         if devs.is_empty() {
-            return vec![Group { title: "Geräte", rows: vec![row2("Keine Geräte gefunden", "Der Tondienst läuft im Arch-Container (Einstellungen → Apps)", Text(String::new()))] }];
+            return vec![Group { title: "Geräte", rows: vec![row2("Keine Geräte gefunden", "Der Tondienst läuft im Arch-Container (Einstellungen → Apps)", Text(String::new()))], sorted: false }];
         }
         let mut groups = Vec::new();
         for (out, title) in [(true, "Ausgabe"), (false, "Eingabe")] {
@@ -1374,7 +1501,7 @@ impl App {
             if rows.is_empty() {
                 rows.push(row(if out { "Kein Ausgabegerät" } else { "Kein Mikrofon" }, Text(String::new())));
             }
-            groups.push(Group { title, rows });
+            groups.push(Group { title, rows, sorted: false });
         }
         groups
     }
@@ -1441,10 +1568,10 @@ impl App {
             rows.push(row("Router", Text(or_dash(get(&net, "router")))));
             rows.push(row("DNS", Text(or_dash(get(&net, "dns")))));
         }
-        groups.push(Group { title: "Verbindung", rows });
+        groups.push(Group { title: "Verbindung", rows, sorted: false });
 
         let Some(w) = wifi else {
-            groups.push(Group { title: "WLAN", rows: vec![row("WLAN", Text("Keine WLAN-Karte gefunden".into()))] });
+            groups.push(Group { title: "WLAN", rows: vec![row("WLAN", Text("Keine WLAN-Karte gefunden".into()))], sorted: false });
             return groups;
         };
         let cur = get(&w, "ssid");
@@ -1457,7 +1584,7 @@ impl App {
         };
         if wstate == "connected" {
             let i = self.add_action(Action::WifiDisconnect);
-            rows.push(row2(status, format!("Signal {} dBm", get(&w, "signal")), Act("Trennen".into(), i)));
+            rows.push(row2(status, wifi_detail(&get(&w, "freq"), &get(&w, "signal"), &get(&w, "drops")), Act("Trennen".into(), i)));
         } else {
             rows.push(row("Status", Text(status)));
         }
@@ -1468,7 +1595,7 @@ impl App {
         let scanning = get(&w, "scanning") == "1";
         let i = self.add_action(Action::WifiScan);
         rows.push(row("Netze in der Nähe", if scanning { Text("suche …".into()) } else { Act("Neu suchen".into(), i) }));
-        groups.push(Group { title: "WLAN", rows });
+        groups.push(Group { title: "WLAN", rows, sorted: false });
 
         if let Some(t) = self.wifi_target.clone() {
             let i = self.add_action(Action::WifiSubmit);
@@ -1476,6 +1603,7 @@ impl App {
             groups.push(Group {
                 title: "Passwort",
                 rows: vec![row(format!("Passwort für „{t}“"), Field(5)), row2("", "", Act("Verbinden".into(), i)), row("", Act("Abbrechen".into(), c))],
+                sorted: false,
             });
         }
 
@@ -1519,9 +1647,9 @@ impl App {
         if nets.is_empty() {
             nets.push(row(if scanning { "Suche läuft …" } else { "Keine Netze gefunden" }, Text(String::new())));
         }
-        groups.push(Group { title: "Netze", rows: nets });
+        groups.push(Group { title: "Netze", rows: nets, sorted: false });
         if !saved.is_empty() {
-            groups.push(Group { title: "Gespeicherte Netze", rows: saved });
+            groups.push(Group { title: "Gespeicherte Netze", rows: saved, sorted: false });
         }
         groups
     }
@@ -1564,21 +1692,36 @@ impl App {
         use Ctl::*;
         let mut rows = Vec::new();
         if let Some(j) = &self.job {
-            if matches!(j.action, Action::Update(_) | Action::Rollback | Action::UpdateAll | Action::AppsUpdate | Action::UpdateCheck | Action::TokenSave | Action::TokenStick) {
+            if matches!(j.action, Action::Rollback | Action::UpdateAll | Action::UpdateCheck | Action::TokenSave | Action::TokenStick) {
                 let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
                 let what = match j.action {
-                    Action::AppsUpdate => "Apps werden aktualisiert",
                     Action::UpdateCheck => "Suche nach Updates",
                     Action::TokenSave | Action::TokenStick => "Lesezugang wird gespeichert",
+                    Action::Rollback => "Vorherige Version wird bereitgestellt",
                     _ => "Update läuft",
                 };
+                if matches!(j.action, Action::UpdateAll) {
+                    // Drei Schritte: laden, prüfen, schreiben. Der Balken gehört dem ersten.
+                    let (done, total, start) = j.load.unwrap_or((0, 1, 0));
+                    let full = j.load.is_some() && done >= total;
+                    let sub = match j.load {
+                        None => step.clone(),
+                        Some(_) if full => format!("{} geladen", load_text(total, total, 0).split(" von ").last().unwrap_or("")),
+                        Some(_) => load_text(done, total, lucent_ui::time::ticks().saturating_sub(start)),
+                    };
+                    rows.push(row2(if full { "Heruntergeladen" } else { "Update wird heruntergeladen" }, sub, Progress(done as f32 / total as f32)));
+                    if full {
+                        rows.push(row2("Prüfen und installieren", step, Text("gleich fertig …".into())));
+                    }
+                    return vec![Group { title: "Updates", rows, sorted: false }];
+                }
                 rows.push(row2(what, step, Text("bitte warten …".into())));
-                return vec![Group { title: "Updates", rows }];
+                return vec![Group { title: "Updates", rows, sorted: false }];
             }
             if matches!(j.action, Action::DiskInstall(_)) {
                 let step = j.last.strip_prefix("schritt=").unwrap_or(&j.last).to_string();
                 rows.push(row2("Installation läuft", step, Text("bitte warten …".into())));
-                return vec![Group { title: "Installation", rows }];
+                return vec![Group { title: "Installation", rows, sorted: false }];
             }
         }
         if let Some((m, ok)) = self.status.clone() {
@@ -1595,7 +1738,6 @@ impl App {
             let st = std::fs::read_to_string(std::env::var("LUCENT_UPDATE").unwrap_or_else(|_| "/run/lucent/update".into())).unwrap_or_default();
             let get = |k: &str| st.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
             let check = self.add_action(Action::UpdateCheck);
-            let box_ready = std::path::Path::new(BOX_ROOT_DONE).exists();
             let ready = self.sys_ready || std::path::Path::new("/run/lucent/update-bereit").exists() || std::env::var("LUCENT_UPDATE_BEREIT").is_ok();
             let ver = get("version");
             if ready {
@@ -1608,9 +1750,8 @@ impl App {
                 match get("stand").as_str() {
                     "neu" => {
                         let all = self.add_action(Action::UpdateAll);
-                        let sub = if box_ready { "System und Apps aktualisieren, danach neu starten" } else { "Herunterladen, prüfen, danach neu starten" };
                         u.push(row2(format!("Update verfügbar: {ver}"), format!("Installiert: {}", os_version()), Badge("Neu", Tone::Ready)));
-                        u.push(row2("Update installieren", sub, Act("Herunterladen".into(), all)));
+                        u.push(row2("Update installieren", "Herunterladen, prüfen, danach neu starten", Act("Herunterladen".into(), all)));
                     }
                     "aktuell" => {
                         u.push(row2("VitreOS ist aktuell", format!("Installiert: {}", os_version()), Badge("Aktuell", Tone::Ok)));
@@ -1622,10 +1763,6 @@ impl App {
                     }
                     _ => u.push(row2("Noch nicht geprüft", format!("Installiert: {}", os_version()), Act("Jetzt prüfen".into(), check))),
                 }
-            }
-            if box_ready {
-                let apps = self.add_action(Action::AppsUpdate);
-                u.push(row2("Apps aus dem Arch-Container", "Wie „pacman -Syu“", Act("Aktualisieren".into(), apps)));
             }
             if self.has_pw == Some(true) && self.install_target.is_none() {
                 u.push(row("Passwort", Field(6)));
@@ -1640,8 +1777,6 @@ impl App {
                 let edit = self.add_action(Action::TokenEdit);
                 u.push(row2("Lesezugang", "eingetragen", Act("Ändern".into(), edit)));
             }
-            let usb = self.add_action(Action::Update(None));
-            u.push(row2("Von USB-Stick", "„lucentos-update.efi“ und „.sig“ auf einen FAT32-Stick kopieren", Act("Suchen".into(), usb)));
             let back = self.add_action(Action::Rollback);
             u.push(row2("Zurück zur vorherigen Version", "Falls ein Update Probleme macht – deine Dateien, Apps und Einstellungen bleiben", Act("Zurückgehen".into(), back)));
             let news = self.add_action(Action::News);
@@ -1650,7 +1785,7 @@ impl App {
                 let r = self.add_action(Action::Reboot);
                 u.push(row("", Act("Jetzt neu starten".into(), r)));
             }
-            groups.push(Group { title: "Updates", rows: u });
+            groups.push(Group { title: "Updates", rows: u, sorted: false });
         }
         if let Some(t) = self.install_target.clone() {
             let d = self.disks.iter().find(|d| d.name == t);
@@ -1663,7 +1798,7 @@ impl App {
             let no = self.add_action(Action::DiskCancel);
             rows.push(row("", Act("Löschen und installieren".into(), go)));
             rows.push(row("", Act("Abbrechen".into(), no)));
-            groups.push(Group { title: "Auf Festplatte installieren", rows });
+            groups.push(Group { title: "Auf Festplatte installieren", rows, sorted: false });
             return groups;
         }
         let disks: Vec<(String, String, String, bool)> = self
@@ -1682,7 +1817,7 @@ impl App {
         if rows.is_empty() {
             rows.push(row("Keine Festplatte gefunden", Text(String::new())));
         }
-        groups.push(Group { title: "Auf Festplatte installieren", rows });
+        groups.push(Group { title: "Auf Festplatte installieren", rows, sorted: false });
         groups
     }
 
@@ -1710,25 +1845,14 @@ impl App {
             let i = self.add_action(Action::PinToggle(id.clone()));
             rows.push(row(name.clone(), Act("Anheften".into(), i)));
         }
-        Group { title: if classic { "Apps in der Leiste" } else { "Apps im Dock" }, rows }
+        Group { title: if classic { "Apps in der Leiste" } else { "Apps im Dock" }, rows, sorted: true }
     }
 
     fn bar_groups(&mut self) -> Vec<Group> {
         use Ctl::*;
-        let mut groups = vec![Group { title: "Aufbau", rows: vec![design_row()] }];
-        if self.settings.get("bar.design") != "classic" {
-            groups.push(Group {
-                title: "Dock",
-                rows: vec![
-                    row2("Größe", "Symbole im Dock", Range("bar.height", 26.0, 76.0, 0, " px")),
-                    row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
-                    row2("Automatisch ausblenden", "Erscheint, wenn der Zeiger den unteren Rand berührt", Switch("bar.autohide")),
-                ],
-            });
-            groups.push(self.bar_app_group());
-            groups.push(clock_group());
-            return groups;
-        }
+        let mut groups = vec![Group { title: "Aufbau", rows: vec![design_row()], sorted: false }];
+        let menu = self.settings.get("bar.design") != "classic";
+        let (all, _) = bar_parts(&self.settings);
         let layout = bar_layout(&self.settings);
         let n = layout.len();
         let mut mods = Vec::new();
@@ -1737,15 +1861,25 @@ impl App {
             let down = if i + 1 < n { Some(self.add_action(Action::BarMove(i, 1))) } else { None };
             let del = Some(self.add_action(Action::BarRemove(i)));
             let (name, sub) = module_name(m);
-            mods.push(row2(name, sub, Tools(vec![("↑", up), ("↓", down), ("Entfernen", del)])));
+            let mut tools = vec![("↑", up), ("↓", down), ("Entfernen", del)];
+            let sub = match lucent_ui::settings::spacer(m) {
+                Some(w) => {
+                    let less = (w > 4).then(|| self.add_action(Action::BarSpace(i, -8)));
+                    let more = (w < 600).then(|| self.add_action(Action::BarSpace(i, 8)));
+                    tools.splice(0..0, [("−", less), ("+", more)]);
+                    format!("{w} px breit")
+                }
+                None => sub.to_string(),
+            };
+            mods.push(row2(name, sub, Tools(tools)));
         }
         if mods.is_empty() {
-            mods.push(row2("Keine Module", "Das Logo bleibt trotzdem sichtbar", Text(String::new())));
+            mods.push(row2("Keine Module", if menu { "Die Leiste ist leer" } else { "Das Logo bleibt trotzdem sichtbar" }, Text(String::new())));
         }
-        groups.push(Group { title: "Module (von links nach rechts)", rows: mods });
+        groups.push(Group { title: if menu { "Menüleiste oben (von links nach rechts)" } else { "Module (von links nach rechts)" }, rows: mods, sorted: true });
         let mut add = Vec::new();
-        for m in BAR_MODULES {
-            if *m != "sep" && layout.iter().any(|x| x == m) {
+        for m in all {
+            if !matches!(*m, "sep" | "space" | "flex") && layout.iter().any(|x| x == m) {
                 continue;
             }
             let i = self.add_action(Action::BarAdd(m));
@@ -1754,8 +1888,22 @@ impl App {
         }
         let reset = self.add_action(Action::BarAdd("*"));
         add.push(row2("Standard", "Alle Module wie anfangs", Tools(vec![("Zurücksetzen", Some(reset))])));
-        groups.push(Group { title: "Modul hinzufügen", rows: add });
+        groups.push(Group { title: "Modul hinzufügen", rows: add, sorted: true });
 
+        if menu {
+            groups.push(Group {
+                title: "Dock",
+                rows: vec![
+                    row2("Größe", "Symbole im Dock", Range("bar.height", 26.0, 76.0, 0, " px")),
+                    row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
+                    row2("Automatisch ausblenden", "Erscheint, wenn der Zeiger den unteren Rand berührt", Switch("bar.autohide")),
+                ],
+                sorted: false,
+            });
+            groups.push(self.bar_app_group());
+            groups.push(clock_group());
+            return groups;
+        }
         groups.push(self.bar_app_group());
         groups.push(clock_group());
         groups.push(Group {
@@ -1767,8 +1915,15 @@ impl App {
                 row("Abstand zum Rand", Range("bar.margin", 0.0, 24.0, 0, " px")),
                 row("Automatisch ausblenden", Switch("bar.autohide")),
             ],
+            sorted: false,
         });
         groups
+    }
+
+    fn set_layout(&mut self, l: &[String]) {
+        // „-“ = absichtlich leer
+        let t = if l.is_empty() { "-".to_string() } else { l.join(",") };
+        self.set(bar_parts(&self.settings).1, &t);
     }
 
     fn bar_action(&mut self, a: Action) {
@@ -1778,21 +1933,32 @@ impl App {
                 let j = i as i32 + d;
                 if i < l.len() && j >= 0 && (j as usize) < l.len() {
                     l.swap(i, j as usize);
-                    self.set("bar.layout", &l.join(","));
+                    self.set_layout(&l);
                 }
             }
             Action::BarRemove(i) => {
                 let mut l = bar_layout(&self.settings);
                 if i < l.len() {
                     l.remove(i);
-                    self.set("bar.layout", &l.join(","));
+                    self.set_layout(&l);
                 }
             }
-            Action::BarAdd("*") => self.set("bar.layout", BAR_DEFAULT),
+            Action::BarAdd("*") => {
+                let (key, std) = (bar_parts(&self.settings).1, lucent_ui::settings::Settings::defaults());
+                self.set(key, std.get(key));
+            },
             Action::BarAdd(m) => {
                 let mut l = bar_layout(&self.settings);
-                l.push(m.to_string());
-                self.set("bar.layout", &l.join(","));
+                let new = if m == "space" { "space:24" } else { m };
+                l.push(new.to_string());
+                self.set_layout(&l);
+            }
+            Action::BarSpace(i, d) => {
+                let mut l = bar_layout(&self.settings);
+                if let Some(w) = l.get(i).and_then(|m| lucent_ui::settings::spacer(m)) {
+                    l[i] = format!("space:{}", (w + d).clamp(4, 600));
+                    self.set_layout(&l);
+                }
             }
             Action::News => shell_message("!neuigkeiten"),
             Action::AutoToggle(id) => {
@@ -1837,14 +2003,13 @@ impl App {
         if let Some(j) = &self.job {
             let what = match &j.action {
                 Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => String::new(),
-                Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::Reboot => String::new(),
+                Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Rollback | Action::Reboot => String::new(),
                 Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit | Action::SetMode(_) => String::new(),
-                Action::AppsUpdate => "Apps werden aktualisiert".to_string(),
                 Action::Setup => "Einrichten".to_string(),
                 Action::Search => "Suche".to_string(),
                 Action::Install(p) => format!("Installiere {p}"),
                 Action::Remove(p) => format!("Entferne {p}"),
-                Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News => String::new(),
+                Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News => String::new(),
                 Action::FlatSetup => "Flathub wird eingerichtet".to_string(),
                 Action::FlatInstall(id) => format!("Installiere {}", self.store.name_of(id)),
                 Action::FlatRemove(id) => format!("Entferne {}", self.store.name_of(id)),
@@ -1872,7 +2037,7 @@ impl App {
                 row2(name, if chosen { "Startet nach dem Anmelden" } else { "" }, Ctl::Act(if chosen { "Nicht mehr starten" } else { "Hinzufügen" }.into(), i))
             })
             .collect();
-        Group { title: "Autostart", rows }
+        Group { title: "Autostart", rows, sorted: false }
     }
 
     fn apps_groups(&mut self) -> Vec<Group> {
@@ -1888,7 +2053,7 @@ impl App {
         }
         state.extend(self.job_rows());
         if !state.is_empty() {
-            groups.push(Group { title: "Status", rows: state });
+            groups.push(Group { title: "Status", rows: state, sorted: false });
         }
         if !std::path::Path::new(BOX_ROOT_DONE).exists() {
             return groups;
@@ -1901,12 +2066,12 @@ impl App {
         if inst.is_empty() {
             inst.push(row("Noch keine Apps installiert", Text(String::new())));
         }
-        groups.push(Group { title: "Installiert", rows: inst });
+        groups.push(Group { title: "Installiert", rows: inst, sorted: false });
         let mut find = vec![row("Paket suchen", Input(3, "z. B. gimp, vlc …"))];
         if self.has_pw == Some(true) {
             find.push(row("Passwort für Änderungen", Field(4)));
         }
-        groups.push(Group { title: "Neue Apps (Arch-Pakete und AUR)", rows: find });
+        groups.push(Group { title: "Neue Apps (Arch-Pakete und AUR)", rows: find, sorted: false });
         if !self.results.is_empty() {
             let mut res = Vec::new();
             for p in self.results.clone().into_iter().take(40) {
@@ -1914,7 +2079,7 @@ impl App {
                 let (src, ver) = p.ver.strip_prefix("aur/").map(|v| ("AUR · ", v)).unwrap_or(("", &p.ver));
                 res.push(row2(format!("{}  {ver}", p.name), format!("{src}{}", p.desc), ctl));
             }
-            groups.push(Group { title: "Treffer", rows: res });
+            groups.push(Group { title: "Treffer", rows: res, sorted: false });
         }
         groups
     }
@@ -1924,15 +2089,14 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let mut c = Command::new(if matches!(a, Action::DiskInstall(_) | Action::Update(_) | Action::Rollback | Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick) { install_bin() } else { box_bin() });
+        let mut c = Command::new(if matches!(a, Action::DiskInstall(_) | Action::Rollback | Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick) { install_bin() } else { box_bin() });
         let mut needs_pw = false;
         let mut pw_field = 4;
-        // Zweite Zeile auf stdin (Token), Passwort aus einer Kette statt aus dem Feld
+        // Zweite Zeile auf stdin (Token)
         let mut extra: Option<String> = None;
-        let mut pw_override: Option<String> = None;
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
-            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
+            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -1949,13 +2113,10 @@ impl App {
             Action::UpdateCheck => {
                 c.arg("pruefen");
             }
-            Action::UpdateAll | Action::AppsUpdate | Action::TokenSave | Action::TokenStick => {
+            Action::UpdateAll | Action::TokenSave | Action::TokenStick => {
                 match &a {
                     Action::UpdateAll => {
                         c.args(["aktualisieren", "online"]);
-                    }
-                    Action::AppsUpdate => {
-                        c.arg("aktualisieren");
                     }
                     Action::TokenSave => {
                         c.arg("zugang");
@@ -1969,31 +2130,15 @@ impl App {
                 }
                 needs_pw = self.has_pw == Some(true);
                 pw_field = 6;
-                if let Some(p) = self.chain_pw.take() {
-                    pw_override = Some(p);
-                } else if needs_pw && self.fields[6].is_empty() {
+                if needs_pw && self.fields[6].is_empty() {
                     self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
                     self.focus_field = Some(6);
                     self.dirty = true;
                     return;
                 }
-                if matches!(a, Action::UpdateAll) && needs_pw && std::path::Path::new(BOX_ROOT_DONE).exists() {
-                    // für den zweiten Schritt (Apps) aufheben
-                    self.chain_pw = Some(self.fields[6].clone());
-                }
             }
-            Action::Update(_) | Action::Rollback => {
-                match &a {
-                    Action::Update(Some(u)) => {
-                        c.args(["aktualisieren", u]);
-                    }
-                    Action::Update(None) => {
-                        c.arg("aktualisieren");
-                    }
-                    _ => {
-                        c.arg("zurueck");
-                    }
-                }
+            Action::Rollback => {
+                c.arg("zurueck");
                 needs_pw = self.has_pw == Some(true);
                 pw_field = 6;
                 if needs_pw && self.fields[6].is_empty() {
@@ -2056,7 +2201,7 @@ impl App {
         if let Some(mut si) = child.stdin.take() {
             let mut line = String::new();
             if needs_pw {
-                line = pw_override.take().unwrap_or_else(|| self.fields[pw_field].clone());
+                line = self.fields[pw_field].clone();
                 line.push('\n');
             }
             if let Some(e) = extra.as_mut() {
@@ -2066,9 +2211,6 @@ impl App {
             }
             let _ = si.write_all(line.as_bytes());
             wipe(&mut line);
-        }
-        if let Some(p) = pw_override.as_mut() {
-            wipe(p);
         }
         wipe(&mut self.fields[6]);
         if matches!(a, Action::TokenSave) {
@@ -2092,7 +2234,7 @@ impl App {
             }
         }
         self.status = None;
-        self.job = Some(Job { action: a, child, fds, out: Vec::new(), last: String::new() });
+        self.job = Some(Job { action: a, child, fds, out: Vec::new(), last: String::new(), load: None });
         self.dirty = true;
     }
 
@@ -2121,7 +2263,11 @@ impl App {
                             j.out.extend_from_slice(&buf[..n]);
                         }
                         let t = String::from_utf8_lossy(&buf[..n]);
-                        if let Some(l) = t.split(['\n', '\r']).map(str::trim).rfind(|l| !l.is_empty()) {
+                        if let Some((done, total)) = t.split('\n').rev().find_map(|l| parse_load(l.trim())) {
+                            let start = j.load.map_or_else(lucent_ui::time::ticks, |l| l.2);
+                            j.load = Some((done, total, start));
+                        }
+                        if let Some(l) = t.split(['\n', '\r']).map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("laden=") && !l.ends_with(';')) {
                             if !matches!(j.action, Action::Search) || k == 1 {
                                 j.last = l.chars().take(120).collect();
                             }
@@ -2176,7 +2322,6 @@ impl App {
                 ("Installiert. Ausschalten, den USB-Stick abziehen und neu starten.".into(), true)
             }
             (Action::DiskPick(_) | Action::DiskCancel | Action::Reboot | Action::TokenEdit | Action::SetMode(_), _) => (String::new(), ok),
-            (Action::Update(_), true) => ("Update geprüft und bereit – beim nächsten Neustart wird es gestartet. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true),
             (Action::Rollback, true) => ("Vorherige Version ist bereit – Neustart zum Übernehmen. Zurück zur neuen kommst du genauso.".into(), true),
             (Action::UpdateCheck, true) => (String::new(), true),
             (Action::UpdateAll, true) => {
@@ -2184,13 +2329,11 @@ impl App {
                 ("Update geprüft und bereit – Neustart zum Übernehmen. Läuft es nicht, startet wieder die jetzige Fassung.".into(), true)
             }
             (Action::UpdateAll, false) if err.contains("ist aktuell") => ("VitreOS ist aktuell".into(), true),
-            (Action::AppsUpdate, true) if self.sys_ready => ("System und Apps aktualisiert – Neustart zum Übernehmen".into(), true),
-            (Action::AppsUpdate, true) => ("Apps sind auf dem neuesten Stand".into(), true),
             (Action::TokenSave | Action::TokenStick, true) => {
                 self.token_edit = false;
                 ("Lesezugang gespeichert".into(), true)
             }
-            (Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News, true) => (String::new(), true),
+            (Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::AutoToggle(_) | Action::News, true) => (String::new(), true),
             (Action::FlatSetup, true) => {
                 self.store_open();
                 ("Flathub ist eingerichtet – jetzt kannst du Apps installieren".into(), true)
@@ -2212,24 +2355,9 @@ impl App {
         if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
             wipe(&mut self.fields[4]);
         }
-        // Wie „pacman -Syu“: nach dem System gleich die Apps; nach neuem Zugang gleich prüfen
-        let sys_done = matches!(j.action, Action::UpdateAll) && self.status.as_ref().is_some_and(|s| s.1);
-        if sys_done && std::path::Path::new(BOX_ROOT_DONE).exists() {
-            let before = self.status.clone();
-            self.start(Action::AppsUpdate);
-            if self.job.is_some() {
-                self.status = before;
-            }
-        } else if matches!(j.action, Action::TokenSave | Action::TokenStick) && ok {
+        // Nach neuem Zugang gleich prüfen
+        if matches!(j.action, Action::TokenSave | Action::TokenStick) && ok {
             self.start(Action::UpdateCheck);
-        }
-        if let Some(p) = self.chain_pw.as_mut() {
-            if self.job.is_none() {
-                wipe(p);
-            }
-        }
-        if self.job.is_none() {
-            self.chain_pw = None;
         }
         self.installed = installed_apps();
         self.dirty = true;
@@ -2402,6 +2530,13 @@ fn main() {
         app.page = page;
         if page == Page::About {
             app.disks = list_disks();
+        }
+        // LUCENT_LADEN=18200000/30800000: Update mitten im Herunterladen
+        if let Some(l) = std::env::var("LUCENT_LADEN").ok().and_then(|v| parse_load(&format!("laden={v};"))) {
+            if let Ok(child) = Command::new("true").spawn() {
+                let start = lucent_ui::time::ticks().saturating_sub(4000);
+                app.job = Some(Job { action: Action::UpdateAll, child, fds: [-1, -1], out: Vec::new(), last: String::new(), load: Some((l.0, l.1, start)) });
+            }
         }
         // Vorschau: LUCENT_BT=Ausgabe von `lucent-box bt status` (\n und \t als Text)
         if page == Page::Bluetooth {
@@ -3357,10 +3492,10 @@ impl App {
                 }
             }
         }
-        groups.push(Group { title: "Bluetooth", rows });
+        groups.push(Group { title: "Bluetooth", rows, sorted: false });
         let pads = self.pads.list.iter().map(|p| row2(p.name.clone(), p.last.clone(), Text(String::new()))).collect::<Vec<_>>();
         let pads = if pads.is_empty() { vec![row2("Kein Controller erkannt", "Per USB-Kabel anschließen oder über Bluetooth koppeln", Text(String::new()))] } else { pads };
-        groups.push(Group { title: "Controller testen", rows: pads });
+        groups.push(Group { title: "Controller testen", rows: pads, sorted: false });
         if self.bt.adapter != Some(true) {
             return groups;
         }
@@ -3380,14 +3515,14 @@ impl App {
         if mine.is_empty() {
             mine.push(row2("Noch keine", "Gekoppelte Geräte bleiben hier gespeichert, auch nach einem Neustart", Text(String::new())));
         }
-        groups.push(Group { title: "Gekoppelte Geräte", rows: mine });
+        groups.push(Group { title: "Gekoppelte Geräte", rows: mine, sorted: false });
         let mut near = Vec::new();
         for d in devs.iter().filter(|d| !d.paired) {
             let i = self.add_action(Action::BtPair(d.mac.clone()));
             near.push(row2(d.name.clone(), format!("{} · neu, noch nicht gekoppelt", d.kind_name()), Tools(vec![("Koppeln", idle.then_some(i))])));
         }
         if !near.is_empty() {
-            groups.push(Group { title: "Neue Geräte in der Nähe", rows: near });
+            groups.push(Group { title: "Neue Geräte in der Nähe", rows: near, sorted: false });
         }
         groups
     }
@@ -3395,22 +3530,52 @@ impl App {
 
 // ---------------------------------------------------------------- Leiste
 
-const BAR_DEFAULT: &str = "logo,workspaces,sep,apps,sep,tray,clipboard,control,sep,clock";
-const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "clipboard", "control", "clock", "power", "sep"];
+const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "clipboard", "control", "clock", "power", "space", "sep"];
+const MENU_MODULES: &[&str] = &["logo", "menus", "workspaces", "search", "tray", "clipboard", "control", "battery", "clock", "power", "space", "flex", "sep"];
+
+/// Mögliche Teile der gewählten Leiste und der Schlüssel, unter dem ihre Reihenfolge steht
+fn bar_parts(s: &Settings) -> (&'static [&'static str], &'static str) {
+    if s.get("bar.design") == "classic" { (BAR_MODULES, "bar.layout") } else { (MENU_MODULES, "bar.menu_layout") }
+}
+
+/// „5 GHz · Signal −58 dBm · 2 Abbrüche seit dem Start“
+fn wifi_detail(freq: &str, signal: &str, drops: &str) -> String {
+    let band = match freq.parse::<u32>().unwrap_or(0) {
+        0 => String::new(),
+        1..=4000 => "2,4 GHz · ".into(),
+        4001..=5924 => "5 GHz · ".into(),
+        _ => "6 GHz · ".into(),
+    };
+    let n: u32 = drops.parse().unwrap_or(0);
+    let drops = match n {
+        0 => String::new(),
+        1 => " · 1 Abbruch seit dem Start".into(),
+        n => format!(" · {n} Abbrüche seit dem Start"),
+    };
+    format!("{band}Signal {} dBm{drops}", signal.replace('-', "−"))
+}
 
 fn bar_layout(s: &Settings) -> Vec<String> {
-    lucent_ui::settings::bar_modules(s).into_iter().filter(|m| BAR_MODULES.contains(&m.as_str())).collect()
+    let (all, key) = bar_parts(s);
+    let list = if key == "bar.layout" { lucent_ui::settings::bar_modules(s) } else { lucent_ui::settings::menu_modules(s) };
+    list.into_iter().filter(|m| all.contains(&m.split(':').next().unwrap_or(""))).collect()
 }
 
 fn module_name(m: &str) -> (&'static str, &'static str) {
+    if lucent_ui::settings::spacer(m).is_some() {
+        return ("Abstandhalter", "Feste Breite, mit − und + einstellbar");
+    }
     match m {
+        "flex" => ("Flexibler Abstand", "Füllt den freien Platz, zwei davon zentrieren"),
+        "menus" => ("Menüs der App", "Name der App, Datei, Bearbeiten …"),
+        "battery" => ("Akku", "Nur bei Geräten mit Akku"),
         "logo" => ("Logo", "Öffnet das Menü"),
-        "workspaces" => ("Arbeitsflächen", "Punkte für die vier Arbeitsflächen"),
+        "workspaces" => ("Arbeitsflächen", "Punkte für die fünf Arbeitsflächen"),
         "apps" => ("Apps", "Angeheftete und geöffnete Apps (unten auswählen)"),
         "search" => ("Suche", "Lupe, öffnet die Suche"),
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
         "clipboard" => ("Zwischenablage", "Verlauf des Kopierten (auch mit Super + V)"),
-        "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit; Mausrad ändert die Lautstärke"),
+        "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit"),
         "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Mitteilungen"),
         "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
         _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),
@@ -3422,7 +3587,7 @@ fn design_row() -> Row {
 }
 
 fn clock_group() -> Group {
-    Group { title: "Uhr", rows: vec![row("Datum anzeigen", Ctl::Switch("bar.clock_date")), row("Sekunden anzeigen", Ctl::Switch("bar.seconds"))] }
+    Group { title: "Uhr", rows: vec![row("Datum anzeigen", Ctl::Switch("bar.clock_date")), row("Sekunden anzeigen", Ctl::Switch("bar.seconds"))], sorted: false }
 }
 
 /// Installierte Apps (ID, Name, von sich aus angeheftet) aus den .app-Dateien
@@ -3492,6 +3657,29 @@ impl App {
         } else {
             &PAGES
         }
+    }
+}
+
+#[cfg(test)]
+mod lade_tests {
+    use super::*;
+
+    #[test]
+    fn ladebalken_liest_nur_ganze_zeilen() {
+        assert_eq!(parse_load("laden=500/2000;"), Some((500, 2000)));
+        for l in ["laden=500/20", "laden=500/0;", "laden=3000/2000;", "laden=x/2000;", "schritt=Laden", ""] {
+            assert_eq!(parse_load(l), None, "{l}");
+        }
+    }
+
+    #[test]
+    fn ladetext_mit_restzeit() {
+        assert_eq!(load_text(18_200_000, 30_800_000, 500), "18,2 von 30,8 MB");
+        assert_eq!(load_text(10_000_000, 30_000_000, 5000), "10,0 von 30,0 MB · noch etwa 10 Sekunden");
+        assert_eq!(load_text(29_900_000, 30_000_000, 5000), "29,9 von 30,0 MB · gleich fertig");
+        assert_eq!(load_text(1_000_000, 31_000_000, 10_000), "1,0 von 31,0 MB · noch etwa 5 Minuten");
+        assert_eq!(load_text(30_000_000, 30_000_000, 5000), "30,0 von 30,0 MB");
+        assert_eq!(load_text(0, 30_000_000, 5000), "0,0 von 30,0 MB");
     }
 }
 

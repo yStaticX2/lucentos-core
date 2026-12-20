@@ -7,6 +7,7 @@ use lucent_ui::font::Fonts;
 use lucent_ui::glass;
 use lucent_ui::icons::{Icon, IconCache};
 use lucent_ui::time::DateTime;
+use std::rc::Rc;
 
 pub struct Lock {
     pub pw: String,
@@ -16,25 +17,35 @@ pub struct Lock {
     pub shake: Anim,
     pub leaving: bool,
     pub user: String,
-    bg: Image,
+    bg: Rc<Image>,
+}
+
+/// Weiches, abgedunkeltes Hintergrundbild hinter der Anmeldung
+pub fn soft_back(wallpaper: &Image) -> Rc<Image> {
+    // Hintergrund einmal weichzeichnen: viertel Auflösung, drei Durchgänge, abdunkeln.
+    let (w, h) = (wallpaper.w, wallpaper.h);
+    let (sw, sh) = ((w / 4).max(1), (h / 4).max(1));
+    let mut small = Image::new(sw, sh);
+    small.canvas().draw_image_scaled(wallpaper, Rect::new(0, 0, sw, sh), 1.0);
+    for _ in 0..3 {
+        glass::box_blur(&mut small, 6);
+    }
+    let mut bg = Image::new(w, h);
+    {
+        let mut cv = bg.canvas();
+        cv.draw_image_scaled(&small, Rect::new(0, 0, w, h), 1.0);
+        cv.fill_rect(Rect::new(0, 0, w, h), Color::BLACK.with_alpha(0.32));
+    }
+    Rc::new(bg)
 }
 
 impl Lock {
+    pub fn back(&self) -> Rc<Image> {
+        self.bg.clone()
+    }
+
     pub fn new(wallpaper: &Image, has_pw: bool, now: u64, animate: bool) -> Lock {
-        // Hintergrund einmal weichzeichnen: viertel Auflösung, drei Durchgänge, abdunkeln.
-        let (w, h) = (wallpaper.w, wallpaper.h);
-        let (sw, sh) = ((w / 4).max(1), (h / 4).max(1));
-        let mut small = Image::new(sw, sh);
-        small.canvas().draw_image_scaled(wallpaper, Rect::new(0, 0, sw, sh), 1.0);
-        for _ in 0..3 {
-            glass::box_blur(&mut small, 6);
-        }
-        let mut bg = Image::new(w, h);
-        {
-            let mut cv = bg.canvas();
-            cv.draw_image_scaled(&small, Rect::new(0, 0, w, h), 1.0);
-            cv.fill_rect(Rect::new(0, 0, w, h), Color::BLACK.with_alpha(0.32));
-        }
+        let bg = soft_back(wallpaper);
         let mut fade = Anim::fixed(if animate { 0.0 } else { 1.0 });
         if animate {
             fade.retarget(1.0, now, 380, anim::FLUID);
@@ -69,13 +80,16 @@ impl Lock {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, cv: &mut Canvas, fonts: &Fonts, icons: &mut IconCache, accent: Color, s: f32, time: &DateTime, now: u64) {
+    pub fn draw(&self, cv: &mut Canvas, fonts: &Fonts, icons: &mut IconCache, accent: Color, s: f32, time: &DateTime, bare: bool, now: u64) {
         let op = self.opacity(now);
         if op <= 0.0 {
             return;
         }
         let (w, h) = (self.bg.w, self.bg.h);
-        cv.draw_image(&self.bg, 0, 0, op);
+        // `bare`: der Weg in den Desktop malt den Hintergrund selbst
+        if !bare {
+            cv.draw_image(&self.bg, 0, 0, op);
+        }
         let white = Color::WHITE.mul_alpha(op);
         let dim = Color::WHITE.mul_alpha(0.7 * op);
         let cx = w as f32 / 2.0;
@@ -111,7 +125,9 @@ impl Lock {
 
         // Passwortfeld (wackelt bei falscher Eingabe)
         let dx = self.shake.value(now) * s;
-        let (fw, fh) = (260.0 * s, 38.0 * s);
+        let fh = 38.0 * s;
+        // Beim Anmelden zieht sich das Feld zur Mitte zusammen
+        let fw = if self.leaving { fh + (260.0 * s - fh) * op } else { 260.0 * s };
         let fx = cx - fw / 2.0 + dx;
         let fy = ay + ar + 50.0 * s;
         cv.fill_rrect_f(fx, fy, fw, fh, fh / 2.0, &Paint::Solid(Color::WHITE.with_alpha(0.16 * op)), true);

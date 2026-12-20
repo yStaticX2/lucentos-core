@@ -117,8 +117,8 @@ sleep 4
 cmd shot box-firefox-150
 cmd scale 1
 sleep 2
-# Startmenü-Suche: Super, dann „fire“
-cmd key 125
+# Startmenü-Suche: Alt+R, dann „fire“
+cmd down 56; cmd key 19; cmd up 56
 sleep 1
 for k in 33 23 19 18; do cmd key $k; sleep 0.1; done
 sleep 1
@@ -137,6 +137,16 @@ sudo cp -L /etc/resolv.conf /run/lucent/resolv.conf; sudo chmod 644 /run/lucent/
 wait $NP || { fehler "offenes Terminal findet nach dem Verbinden keine Adressen"; cat "$OUT/netz.log"; }
 [ "$(lucent-box run readlink /etc/resolv.conf)" = /run/lucent/resolv.conf ] || fehler "resolv.conf ist kein Verweis"
 lucent-box pacman -Sy > "$OUT/netz-pacman.log" 2>&1 || { fehler "pacman über den Verweis"; cat "$OUT/netz-pacman.log"; }
+
+# ---- Symbole von Flatpaks: liegen als SVG im Benutzerordner, den sonst niemand lesen darf
+EX="$HOME/.local/share/flatpak/exports/share"
+mkdir -p "$EX/applications" "$EX/icons/hicolor/scalable/apps"; chmod 700 "$HOME/.local/share/flatpak"
+printf '[Desktop Entry]\nType=Application\nName=Probe\nExec=probe\nIcon=org.vitreos.Probe\n' > "$EX/applications/org.vitreos.Probe.desktop"
+echo '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#f00"/></svg>' > "$EX/icons/hicolor/scalable/apps/org.vitreos.Probe.svg"
+lucent-box apps > "$OUT/flatpak-symbole.log" 2>&1
+I="$(sed -n 's/^icon = //p' /data/box/apps/box-org.vitreos.Probe.app)"
+file "$I" | grep -q 'PNG image data, 128 x 128' || { fehler "Flatpak ohne Symbol: $I"; cat "$OUT/flatpak-symbole.log"; }
+rm "$EX/applications/org.vitreos.Probe.desktop" "$EX/icons/hicolor/scalable/apps/org.vitreos.Probe.svg"; lucent-box apps > /dev/null 2>&1
 
 # ---- Liegengebliebene Sperre von pacman: verschwindet von selbst, eine benutzte bleibt
 LCK=/data/arch/var/lib/pacman/db.lck
@@ -221,7 +231,7 @@ pgrep -f "Mein Spiel 50%" > /dev/null || { fehler "Ordner nicht im Dateimanager 
 cmd shot box-ordner
 # Mitteilungen und Infobereich: ein fremdes Programm meldet sich an, wir klicken sein Symbol an
 cat > "$XDG_RUNTIME_DIR/infobereich.py" <<'PY'
-import os, socket, sys
+import os, signal, socket, sys
 from gi.repository import Gio, GLib
 lauf = sys.argv[1]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.setblocking(False)
@@ -238,11 +248,17 @@ xml = """<node><interface name="org.kde.StatusNotifierItem"><property name="Id" 
 <property name="IconPixmap" type="a(iiay)" access="read"/><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method></interface></node>"""
 werte = {"Id": GLib.Variant("s", "testapp"), "Title": GLib.Variant("s", "Testapp"), "IconPixmap": GLib.Variant("a(iiay)", [(2, 2, bytes([255, 0, 128, 255] * 4))])}
 def methode(c, sender, pfad, iface, was, args, antwort):
-    print("GEKLICKT", was, flush=True); antwort.return_value(None); loop.quit()
+    print("GEKLICKT", was, flush=True); antwort.return_value(None)
+    # Rechtsklick → „Beenden“: der Dienst muss genau dieses Programm finden und beenden
+    socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(("!ende " + key).encode(), lauf + "/lucent-tray/klick")
+def beendet():
+    print("BEENDET", flush=True); loop.quit()
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, beendet)
 bus.register_object("/StatusNotifierItem", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], methode, lambda c, se, p, i, name: werte[name], None)
 W = "org.kde.StatusNotifierWatcher"
 ruf(W, "/StatusNotifierWatcher", W, "RegisterStatusNotifierItem", GLib.Variant("(s)", ("/StatusNotifierItem",)))
 def lesen():
+    global key
     try: d = s.recv(4096)
     except BlockingIOError: return True
     print("DATAGRAMM", d.decode().replace("\n", "|"), flush=True)
@@ -257,7 +273,7 @@ def lesen():
 GLib.timeout_add(50, lesen); GLib.timeout_add_seconds(20, loop.quit); loop.run()
 PY
 lucent-box run python "$XDG_RUNTIME_DIR/infobereich.py" "$XDG_RUNTIME_DIR" > "$OUT/infobereich.log" 2>&1
-for t in "NUMMER (1,)" "DATAGRAMM Testapp|Titel|Text & mehr" "|testapp|Testapp" "GEKLICKT Activate"; do
+for t in "NUMMER (1,)" "DATAGRAMM Testapp|Titel|Text & mehr" "|testapp|Testapp" "GEKLICKT Activate" "BEENDET"; do
   grep -qF "$t" "$OUT/infobereich.log" || { fehler "Mitteilungen/Infobereich: „$t“ fehlt"; cat "$OUT/infobereich.log" "$OUT/dienst.log"; }
 done
 # Programm beendet: sein Symbol verschwindet

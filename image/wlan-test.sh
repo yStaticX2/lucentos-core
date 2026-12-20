@@ -150,6 +150,7 @@ grep -q "$(printf LucentTest | xxd -p)" $T/wifi.conf && fehler "Vergessen geht n
 echo "== Zwei Bänder: 5 GHz geht vor, 2,4 GHz springt ein"
 cat > $T/ap-5ghz.conf <<EOF
 interface=wlan4
+ctrl_interface=$T/hostapd5
 driver=nl80211
 ssid=LucentTest
 hw_mode=a
@@ -176,10 +177,26 @@ in_ns ip addr flush dev wlan2; rm -f $T/run/net $T/run/wifi; starte
 warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 40 && echo "5 GHz gewählt: ok" || fehler "5 GHz nicht bevorzugt"
 warte 'grep -q "^ip=192.168.79." $T/run/net 2>/dev/null' 20 || fehler "keine Adresse über 5 GHz"
 in_ns ping -c 2 -W 2 -I wlan2 192.168.79.1 > /dev/null && grep -q "^freq=5180" $T/run/wifi && echo "Ping über 5 GHz: ok" || fehler "Ping über 5 GHz"
+echo "== Ein einzelner Abbruch: auf 5 GHz bleiben"
+grep -q "^drops=0" $T/run/wifi || fehler "Abbrüche stehen nicht auf 0"
+hostapd_cli -p $T/hostapd5 -i wlan4 deauthenticate ff:ff:ff:ff:ff:ff || fehler "Abbruch lässt sich nicht auslösen"
+warte 'grep -q "^drops=1" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 30 || fehler "nach einem Abbruch nicht wieder verbunden"
+grep -q "^freq=5180" $T/run/wifi && echo "bleibt auf 5 GHz: ok" || { fehler "nach einem Abbruch nicht mehr auf 5 GHz"; cat $T/run/wifi; }
+in_ns iw dev wlan2 get power_save | tee $OUT/stromsparen.txt
+grep -q "off" $OUT/stromsparen.txt || fehler "Stromsparen ist an"
+
+echo "== Zugangspunkt fällt aus"
 kill "$(cat $T/hostapd5.pid)"
 warte 'grep -q "^freq=2437" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 60 && echo "Rückfall auf 2,4 GHz: ok" || fehler "kein Rückfall auf 2,4 GHz"
 warte 'grep -q "^ip=192.168.77." $T/run/net' 30 || fehler "keine Adresse nach dem Rückfall"
-cat $T/run/wifi; kill "$(cat $T/dnsmasq5.pid)" 2>/dev/null
+cat $T/run/wifi
+
+echo "== 5 GHz ist wieder da: zurück auf das schnelle Band"
+hostapd -B -P $T/hostapd5.pid -f $OUT/hostapd-5ghz.log $T/ap-5ghz.conf || fehler "5-GHz-Zugangspunkt startet nicht wieder"
+warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 170 && echo "zurück auf 5 GHz: ok" || fehler "bleibt auf 2,4 GHz hängen"
+warte 'grep -q "^ip=192.168.79." $T/run/net' 30 || fehler "keine Adresse nach der Rückkehr"
+in_ns ping -c 2 -W 2 -I wlan2 192.168.79.1 > /dev/null || fehler "Ping nach der Rückkehr"
+kill "$(cat $T/dnsmasq5.pid)" 2>/dev/null
 
 stoppe
 echo "---- lucent-net ----"; cat $OUT/lucent-net.log

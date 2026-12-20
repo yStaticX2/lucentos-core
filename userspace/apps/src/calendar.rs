@@ -18,6 +18,8 @@ const CANCEL: u32 = 8;
 const REPEAT: u32 = 10; // 10..15
 const LIST: u32 = 20;
 const SLIDE: u32 = 900;
+const TURN: u32 = 901;
+const CHOSEN: u32 = 910; // 910..911
 const DAY: u32 = 1000;
 const EVENT: u32 = 5000;
 const PANEL: f32 = 300.0;
@@ -211,6 +213,10 @@ impl Calendar {
     }
 
     fn pick(&mut self, ui: &mut Ui, day: i64) {
+        if day != self.day {
+            ui.kick(TURN, 1.0);
+            ui.forget("t:");
+        }
         self.day = day;
         self.reset();
         let d = date(day);
@@ -262,12 +268,24 @@ impl Calendar {
         let start = first - date(first).weekday as i64;
         let pal = ui.pal.clone();
         let (cw, ch) = (area.w as f32 / 7.0, area.h as f32 / 6.0);
+        // Die Markierung gleitet von Tag zu Tag; beim Monatswechsel sitzt sie gleich richtig
+        let mut moving = false;
+        if let Some(i) = Some(self.day - start).filter(|i| live && (0..42).contains(i)) {
+            let (c, r) = ((i % 7) as f32, (i / 7) as f32);
+            let (x, y) = (ui.glide(CHOSEN, c), ui.glide(CHOSEN + 1, r));
+            if (x - c).abs() > 0.01 || (y - r).abs() > 0.01 {
+                moving = true;
+                let m = rect(area.x as f32 + cw * x + 2.0, area.y as f32 + ch * y + 2.0, cw - 4.0, ch - 4.0);
+                ui.round(cv, m, 10.0, pal.accent.with_alpha(0.28));
+                ui.ring(cv, m, 10.0, 1.5, pal.accent);
+            }
+        }
         for i in 0..42 {
             let day = start + i;
             let d = date(day);
             let r = rect(area.x as f32 + cw * (i % 7) as f32 + 2.0, area.y as f32 + ch * (i / 7) as f32 + 2.0, cw - 4.0, ch - 4.0);
             let inside = d.month == m;
-            let sel = day == self.day && live;
+            let sel = day == self.day && live && !moving;
             let g = if live { ui.glow(DAY + i as u32) } else { 0.0 };
             ui.round(cv, r, 10.0, if sel { pal.accent.with_alpha(0.28) } else { pal.fg.with_alpha(if inside { 0.05 } else { 0.015 } + 0.07 * g) });
             if sel {
@@ -358,16 +376,19 @@ impl App for Calendar {
             -1 => "Gestern".into(),
             _ => d.date_long_de().split(',').next().unwrap_or("").to_string(),
         };
+        let form = h - 232.0;
+        let (dx, arrival) = ui.arrive(cv, TURN, rect(gw + 1.0, 0.0, PANEL - 1.0, form), 18.0);
+        let x = x + dx;
         ui.label(cv, F::Bold, rect(x, 12.0, iw, 26.0), &head, 18.0, pal.text, 0);
         ui.label(cv, F::Ui, rect(x, 38.0, iw, 20.0), &format!("{} {}", d.date_long_de(), d.year), 12.5, pal.text_dim, 0);
-        let form = h - 232.0;
         let list = rect(gw + 1.0, 68.0, PANEL - 1.0, form - 76.0);
         let on = self.on(self.day);
         let content = on.len() as f32 * 54.0;
         let pos = ui.scroller(LIST, list, content);
         ui.clip(cv, list);
         for (n, &i) in on.iter().enumerate() {
-            let r = rect(x - 6.0, 68.0 - pos + n as f32 * 54.0, iw + 12.0, 48.0);
+            let y = ui.place(&format!("t:{}", self.events[i].uid), n as f32 * 54.0);
+            let r = rect(x - 6.0, 68.0 - pos + y, iw + 12.0, 48.0);
             let g = ui.glow(EVENT + i as u32);
             let e = &self.events[i];
             let sel = self.editing.as_ref() == Some(&e.uid);
@@ -384,6 +405,8 @@ impl App for Calendar {
         if on.is_empty() {
             ui.label(cv, F::Ui, rect(x, 100.0, iw, 24.0), "Keine Termine", 13.0, pal.text_dim, 1);
         }
+        arrival.settle(cv);
+        let x = x - dx;
 
         ui.fill(cv, rect(gw, form, PANEL, 1.0), pal.line);
         ui.label(cv, F::Bold, rect(x, form + 10.0, iw, 22.0), if self.editing.is_some() { "Termin ändern" } else { "Neuer Termin" }, 13.5, pal.text, 0);

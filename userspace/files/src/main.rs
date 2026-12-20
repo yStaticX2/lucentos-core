@@ -14,6 +14,8 @@ mod tray;
 use lucent_pack as pack;
 
 use fsops::{Entry, Job, Medium};
+use lucent_ui::anim::{self, Springs};
+use lucent_ui::time::ticks;
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::icons::{Icon, IconCache};
@@ -141,6 +143,7 @@ enum Act {
     Line,
 }
 
+#[derive(Clone)]
 struct Menu {
     x: f32,
     y: f32,
@@ -323,8 +326,24 @@ enum Clip {
     Cut(Vec<PathBuf>),
 }
 
+/// Was von einer Rückfrage zu sehen ist (auch noch, während sie verschwindet)
+#[derive(Clone)]
+struct DialogView {
+    title: String,
+    icon: Icon,
+    rows: Vec<(&'static str, String)>,
+    ask: bool,
+    replace: bool,
+}
+
 struct App {
     k: f32,
+    /// Alles, was sich bewegt: Ordnerwechsel, Menü, Rückfrage, Zeilen
+    springs: Springs,
+    /// Richtung des letzten Ordnerwechsels: 1 = hinein, -1 = zurück
+    way: f32,
+    last_menu: Option<Menu>,
+    last_dialog: Option<DialogView>,
     settings: Settings,
     pal: Palette,
     layout: Layout,
@@ -401,6 +420,10 @@ impl App {
         places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash, dev: None });
         let mut a = App {
             k: 1.0,
+            springs: Springs::default(),
+            way: 1.0,
+            last_menu: None,
+            last_dialog: None,
             pal: Palette::from_settings(&settings),
             layout: Layout::parse(settings.get("input.keyboard")),
             settings,
@@ -939,6 +962,13 @@ impl App {
             if remember && p != self.cwd {
                 self.history.push(self.cwd.clone());
             }
+            if p != self.cwd {
+                // Tiefer hinein kommt der Inhalt von rechts, zurück von links
+                self.way = if self.cwd.starts_with(&p) || !remember { -1.0 } else { 1.0 };
+                self.springs.forget("z:");
+                let ms = self.ms(320);
+                self.springs.start("ordner", 0.0, 1.0, ticks(), ms, anim::FLUID);
+            }
             self.cwd = p;
             self.selected.clear();
             self.anchor = None;
@@ -950,6 +980,16 @@ impl App {
             self.menu = None;
             self.reload();
         }
+    }
+
+    fn ms(&self, ms: u64) -> u64 {
+        if self.settings.bool("anim.enabled") { ms } else { 0 }
+    }
+
+    /// Wert, der beim Ändern weich zum Ziel federt
+    fn ease(&mut self, key: &str, goal: f32, ms: u64, spring: anim::Spring) -> f32 {
+        let ms = self.ms(ms);
+        self.springs.to(key, goal, ticks(), ms, spring)
     }
 
     fn sel_paths(&self) -> Vec<PathBuf> {
@@ -1144,19 +1184,31 @@ impl App {
         self.text(&mut cv, 18.0, 28.0, "Orte", 12.0, pal.text_dim, true);
         let mut y = 38.0;
         let target = self.drop_target(self.hover);
+        // Offener Ort: der genaueste gewinnt, die Markierung gleitet dorthin
+        let here = (0..self.places.len())
+            .filter(|&i| {
+                let p = &self.places[i].path;
+                !p.as_os_str().is_empty() && (self.cwd == *p || *p != home() && self.cwd.starts_with(p))
+            })
+            .max_by_key(|&i| self.places[i].path.as_os_str().len());
+        if let Some(i) = here {
+            let gap = if self.places[i].dev.is_some() { 32.0 } else { 0.0 };
+            let my = self.ease("ort", 38.0 + gap + 34.0 * i as f32, 380, anim::SOFT);
+            cv.fill_rrect(Rect::new(8, my.round() as i32, SIDE_W as i32 - 16, 32), 8.0, pal.hover);
+        }
         for i in 0..self.places.len() {
-            let (name, path, icon, dev) = (self.places[i].name.clone(), self.places[i].path.clone(), self.places[i].icon, self.places[i].dev.clone());
+            let (name, icon, dev) = (self.places[i].name.clone(), self.places[i].icon, self.places[i].dev.clone());
             if dev.is_some() && (i == 0 || self.places[i - 1].dev.is_none()) {
                 y += 22.0;
                 self.text(&mut cv, 18.0, y, "Geräte", 12.0, pal.text_dim, true);
                 y += 10.0;
             }
             let r = Rect::new(8, y as i32, SIDE_W as i32 - 16, 32);
-            let there = !path.as_os_str().is_empty();
-            let on = there && (self.cwd == path || (path != home() && self.cwd.starts_with(&path)));
+            let on = here == Some(i);
             let hover = matches!(self.hover, Some(Hit::Place(j) | Hit::Eject(j)) if j == i);
-            if on || hover {
-                cv.fill_rrect(r, 8.0, if on { pal.hover } else { pal.hover.mul_alpha(0.6) });
+            let glow = self.ease(&format!("ort:{i}"), (hover && !on) as u8 as f32, 180, anim::FLUID);
+            if glow > 0.01 {
+                cv.fill_rrect(r, 8.0, pal.hover.mul_alpha(0.6 * glow));
             }
             if hover && target.is_some() {
                 cv.stroke_rrect(r, 8.0, pal.accent);
@@ -1211,6 +1263,14 @@ impl App {
         let list = Rect::new(SIDE_W as i32 + 1, top as i32, w - SIDE_W as i32 - 1, (bottom - top) as i32);
         cv.set_clip(list);
         self.hits.push((list, Hit::Empty));
+        let come = self.springs.get("ordner", ticks()).unwrap_or(1.0).clamp(0.0, 1.0);
+        let area = cv.r(list);
+        let before = (come < 1.0).then(|| cv.cv.snapshot(area));
+        let home_x = lx;
+        let (lx, size_x, date_x) = {
+            let dx = (1.0 - come) * 34.0 * self.way;
+            (lx + dx, size_x + dx, date_x + dx)
+        };
         let max_scroll = (self.entries.len() as f32 * ROW_H + 8.0 - (bottom - top)).max(0.0);
         self.max_scroll = max_scroll;
         let now = lucent_ui::time::ticks();
@@ -1232,9 +1292,17 @@ impl App {
             self.draw_row(&mut cv, None, lx, ry, lw, size_x, date_x);
             ry += ROW_H;
         }
+        // Kommt eine Datei dazu oder fällt eine weg, rücken die anderen weich nach
+        let glide = !self.searching();
+        let start = ry + self.scroll;
         for i in 0..self.entries.len() {
             if ry + ROW_H >= top && ry <= bottom {
-                self.draw_row(&mut cv, Some(i), lx, ry, lw, size_x, date_x);
+                let mut y = ry;
+                if glide {
+                    let key = format!("z:{}", self.entries[i].name);
+                    y = start - self.scroll + self.ease(&key, i as f32 * ROW_H, 320, anim::SOFT);
+                }
+                self.draw_row(&mut cv, Some(i), lx, y, lw, size_x, date_x);
             }
             ry += ROW_H;
         }
@@ -1245,6 +1313,10 @@ impl App {
             let mw = self.measure(m, 14.0);
             self.text(&mut cv, lx + (lw - mw) / 2.0, top + 80.0, m, 14.0, pal.text_dim, false);
         }
+        if let Some(b) = before {
+            cv.cv.reveal(&b, area, come);
+        }
+        let lx = home_x;
         cv.cv.reset_clip();
 
         // Fußzeile: Status oder Anzahl
@@ -1283,12 +1355,22 @@ impl App {
         if self.drag.as_ref().is_some_and(|d| d.active) {
             self.draw_drag(&mut cv, w as f32, h as f32, target);
         }
-        if self.menu.is_some() {
-            self.draw_menu(&mut cv, w, h);
+        // Menü und Rückfrage wachsen herein und blenden auch wieder aus
+        if let Some(m) = &self.menu {
+            self.last_menu = Some(m.clone());
         }
-        if self.dialog.is_some() {
-            self.draw_dialog(&mut cv, w, h);
+        let t = self.ease("menue", self.menu.is_some() as u8 as f32, if self.menu.is_some() { 260 } else { 160 }, anim::FLUID);
+        if let Some(m) = self.last_menu.clone().filter(|_| self.menu.is_some() || t > 0.004) {
+            self.draw_menu(&mut cv, w, h, &m, t);
         }
+        if let Some(d) = &self.dialog {
+            self.last_dialog = Some(DialogView { title: d.title.clone(), icon: d.icon, rows: d.rows.clone(), ask: d.delete.is_some() || d.replace.is_some(), replace: d.replace.is_some() });
+        }
+        let t = self.ease("frage", self.dialog.is_some() as u8 as f32, if self.dialog.is_some() { 340 } else { 180 }, anim::FLUID);
+        if let Some(d) = self.last_dialog.clone().filter(|_| self.dialog.is_some() || t > 0.004) {
+            self.draw_dialog(&mut cv, w, h, &d, t);
+        }
+        self.dirty |= self.springs.running(ticks());
     }
 
     /// Textfeld mit Markierung und Schreibmarke; verschiebt sich, damit die Marke sichtbar bleibt
@@ -1487,17 +1569,21 @@ impl App {
         self.text(cv, x + 12.0, y + 18.5, &label, 12.5, if target.is_some() { Color::WHITE } else { pal.text }, false);
     }
 
-    fn draw_menu(&mut self, cv: &mut Sc, w: i32, h: i32) {
+    fn draw_menu(&mut self, cv: &mut Sc, w: i32, h: i32, m: &Menu, t: f32) {
         let pal = self.pal.clone();
-        let Some(m) = &self.menu else { return };
+        let live = self.menu.is_some();
         let items = m.items.clone();
         let height: f32 = 12.0 + items.iter().map(|i| if i.2 == Act::Line { 9.0 } else { 28.0 }).sum::<f32>();
         let x = m.x.min(w as f32 - MENU_W - 8.0).max(4.0);
-        let mut y = m.y.min(h as f32 - height - 8.0).max(4.0);
+        let mut y = m.y.min(h as f32 - height - 8.0).max(4.0) - 10.0 * (1.0 - t);
         let r = Rect::new(x as i32, y as i32, MENU_W as i32, height as i32);
+        let area = cv.r(r.inset(-8)).intersect(&Rect::new(0, 0, cv.cv.w, cv.cv.h));
+        let before = (t < 1.0).then(|| cv.cv.snapshot(area));
         self.panel(cv, r);
-        self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
-        self.hits.push((r, Hit::Body));
+        if live {
+            self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
+            self.hits.push((r, Hit::Body));
+        }
         y += 6.0;
         for (i, (label, key, act, enabled)) in items.into_iter().enumerate() {
             if act == Act::Line {
@@ -1515,31 +1601,38 @@ impl App {
             self.text(cv, x + 16.0, y + 18.5, label, 13.0, c, false);
             let kw = self.measure(key, 12.0);
             self.text(cv, x + MENU_W - 16.0 - kw, y + 18.5, key, 12.0, if on { Color::WHITE.with_alpha(0.8) } else { pal.text_dim.mul_alpha(if enabled { 1.0 } else { 0.5 }) }, false);
-            if enabled {
+            if enabled && live {
                 self.hits.push((ir, Hit::Menu(i)));
             }
             y += 28.0;
         }
+        if let Some(b) = before {
+            cv.cv.reveal(&b, area, t);
+        }
     }
 
-    fn draw_dialog(&mut self, cv: &mut Sc, w: i32, h: i32) {
+    fn draw_dialog(&mut self, cv: &mut Sc, w: i32, h: i32, d: &DialogView, t: f32) {
         let pal = self.pal.clone();
-        let Some(d) = &self.dialog else { return };
-        let (title, icon, rows) = (d.title.clone(), d.icon, d.rows.clone());
-        let (ask, replace) = (d.delete.is_some() || d.replace.is_some(), d.replace.is_some());
+        let live = self.dialog.is_some();
+        let (title, icon, rows) = (&d.title, d.icon, &d.rows);
+        let (ask, replace) = (d.ask, d.replace);
         let dw = 440.min(w - 24);
         let dh = 112 + rows.len() as i32 * 24;
-        let r = Rect::new((w - dw) / 2, ((h - dh) / 2).max(4), dw, dh);
-        cv.fill_rect(Rect::new(0, 0, w, h), Color::rgb(0, 0, 0).with_alpha(0.35));
+        let r = Rect::new((w - dw) / 2, ((h - dh) / 2).max(4) + (26.0 * (1.0 - t)) as i32, dw, dh);
+        cv.fill_rect(Rect::new(0, 0, w, h), Color::rgb(0, 0, 0).with_alpha(0.35 * t));
+        let area = cv.r(r.inset(-8)).intersect(&Rect::new(0, 0, cv.cv.w, cv.cv.h));
+        let before = (t < 1.0).then(|| cv.cv.snapshot(area));
         self.panel(cv, r);
-        self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
-        self.hits.push((r, Hit::Body));
+        if live {
+            self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
+            self.hits.push((r, Hit::Body));
+        }
         let (x, mut y) = (r.x as f32 + 22.0, r.y as f32 + 36.0);
         self.icon(cv, icon, x, y - 16.0, 22.0, if ask { Color::rgb(0xFF, 0x6B, 0x60) } else { pal.accent });
-        let t = self.fit(&title, 16.0, dw as f32 - 86.0);
-        self.text(cv, x + 34.0, y + 1.0, &t, 16.0, pal.text, true);
+        let head = self.fit(title, 16.0, dw as f32 - 86.0);
+        self.text(cv, x + 34.0, y + 1.0, &head, 16.0, pal.text, true);
         y += 32.0;
-        for (k, v) in &rows {
+        for (k, v) in rows {
             let vx = if k.is_empty() { x + 34.0 } else { x + 110.0 };
             self.text(cv, x, y, k, 13.0, pal.text_dim, false);
             let v = self.fit(v, 13.0, r.x as f32 + dw as f32 - 20.0 - vx);
@@ -1556,8 +1649,13 @@ impl App {
             let c = if red { Color::rgb(0xE5, 0x48, 0x3D) } else { pal.hover };
             cv.fill_rrect(br, 8.0, if self.hover == Some(*hit) { c } else { c.mul_alpha(0.8) });
             self.text(cv, bx + 15.0, br.y as f32 + 19.5, label, 13.0, if red { Color::WHITE } else { pal.text }, false);
-            self.hits.push((br, *hit));
+            if live {
+                self.hits.push((br, *hit));
+            }
             bx -= 8.0;
+        }
+        if let Some(b) = before {
+            cv.cv.reveal(&b, area, t);
         }
     }
 
@@ -1612,10 +1710,16 @@ impl App {
         if i.is_some() && self.hover == i.map(Hit::Row) && self.drop_target(self.hover).is_some() {
             cv.fill_rrect(r, 8.0, pal.hover);
             cv.stroke_rrect(r, 8.0, pal.accent);
-        } else if selected {
-            cv.fill_rrect(r, 8.0, pal.accent.with_alpha(0.85));
-        } else if i.is_some() && self.hover == i.map(Hit::Row) {
-            cv.fill_rrect(r, 8.0, pal.hover.mul_alpha(0.7));
+        } else if let Some(i) = i {
+            let hot = !selected && self.hover == Some(Hit::Row(i));
+            let g = self.ease(&format!("h:{i}"), hot as u8 as f32, 160, anim::FLUID);
+            if g > 0.01 {
+                cv.fill_rrect(r, 8.0, pal.hover.mul_alpha(0.7 * g));
+            }
+            let s = self.ease(&format!("z:m:{i}"), selected as u8 as f32, 170, anim::FLUID);
+            if s > 0.01 {
+                cv.fill_rrect(r, 8.0, pal.accent.with_alpha(0.85 * s));
+            }
         }
         let fg = if selected { Color::WHITE } else { pal.text };
         let dim = if selected { Color::WHITE.with_alpha(0.8) } else { pal.text_dim };

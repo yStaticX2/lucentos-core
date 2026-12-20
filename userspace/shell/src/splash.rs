@@ -8,7 +8,7 @@ use lucent_ui::glass;
 
 const NAME: &str = "VitreOS";
 /// Dann beginnt der Übergang in den Desktop (ms nach dem Start)
-const HOLD: u64 = 1500;
+const HOLD: u64 = 1900;
 
 pub struct Splash {
     back: Image,
@@ -71,7 +71,7 @@ mod tests {
     fn verdeckt_und_geht() {
         let sp = Splash::new(320, 200, Color::rgb(10, 132, 255), 1000);
         assert!(sp.covers(1000) && sp.covers(1000 + HOLD) && !sp.covers(1300 + HOLD));
-        assert!(!sp.finished(1300 + HOLD) && sp.finished(4500));
+        assert!(!sp.finished(1300 + HOLD) && sp.finished(4900));
         // Am Anfang ist alles dunkel, egal was vorher im Bild stand
         let mut img = Image::new(320, 200);
         img.canvas().clear(Color::WHITE);

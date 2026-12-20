@@ -35,6 +35,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.seconds", "false"),
     // Module der Leiste von links nach rechts (sep = Trennstrich)
     ("bar.layout", "logo,workspaces,sep,apps,sep,tray,clipboard,control,sep,clock"),
+    // Dasselbe für die Menüleiste oben. „space:24“ = Abstandhalter in Pixeln, „flex“ = füllt den freien Platz
+    ("bar.menu_layout", "logo,menus,flex,tray,clipboard,control,battery,clock"),
     ("bar.style", "island"),
     ("windows.tiling", "false"),
     ("session.login", "true"),
@@ -141,6 +143,17 @@ impl Settings {
         self.get(key).parse().unwrap_or(default)
     }
 }
+/// Teile der Menüleiste oben in der eingestellten Reihenfolge
+pub fn menu_modules(s: &Settings) -> Vec<String> {
+    s.get("bar.menu_layout").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "-").collect()
+}
+
+/// „space:24“ → 24 (nur vernünftige Breiten)
+pub fn spacer(m: &str) -> Option<i32> {
+    let (name, w) = m.split_once(':').unwrap_or((m, "16"));
+    (name == "space").then(|| w.parse().unwrap_or(16).clamp(4, 600))
+}
+
 /// Module der Leiste in der eingestellten Reihenfolge. Frühere Symbole für WLAN und Lautstärke
 /// werden einmal zum Kontrollzentrum.
 pub fn bar_modules(s: &Settings) -> Vec<String> {

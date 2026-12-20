@@ -5,7 +5,7 @@
 //!    Die Liste samt Bildern liegt in $XDG_RUNTIME_DIR/lucent-tray.
 
 use lsys::dbus::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const NOTES: &str = "org.freedesktop.Notifications";
@@ -34,6 +34,8 @@ pub struct Tray {
     items: Vec<(String, Item)>,
     /// Laufende Fragen nach den Eigenschaften: Nummer der Nachricht → Schlüssel
     pub asked: HashMap<u32, String>,
+    /// Laufende Fragen nach der Prozessnummer eines Programms, das beendet werden soll
+    pub ending: HashSet<u32>,
     note: u32,
 }
 
@@ -187,6 +189,12 @@ impl Tray {
 
     /// Antwort auf GetAll: Name und Bild merken
     pub fn answer(&mut self, m: &Msg) {
+        if self.ending.remove(&m.reply) {
+            if let (2, Some(V::N(pid))) = (m.kind, m.args.first()) {
+                end(*pid as i32);
+            }
+            return;
+        }
         let Some(key) = self.asked.remove(&m.reply) else { return };
         if m.kind != 2 {
             return;
@@ -224,7 +232,58 @@ impl Tray {
     }
 }
 
-/// Klicks der Oberfläche auf ein Symbol: je Datagramm ein Schlüssel
+/// Programm hinter einem Symbol beenden (SIGTERM, es darf noch aufräumen)
+fn end(pid: i32) {
+    let me = std::process::id() as i32;
+    if pid <= 1 || pid == me {
+        return;
+    }
+    // Flatpak: Am Bus hängt nur ein Vermittler; die App selbst steht unter ihrer Instanz
+    let info = std::fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).unwrap_or_default();
+    let app = instance(&info).and_then(|i| std::fs::read_to_string(dir().with_file_name(".flatpak").join(i).join("pid")).ok()).and_then(|p| p.trim().parse().ok());
+    let list = match app {
+        Some(root) => below(root, &parents()),
+        None => vec![pid],
+    };
+    for p in list.into_iter().filter(|p| *p > 1 && *p != me) {
+        let _ = lsys::kill(p, lsys::SIGTERM);
+    }
+}
+
+/// Nummer der Instanz aus .flatpak-info
+fn instance(info: &str) -> Option<&str> {
+    info.lines().find_map(|l| l.strip_prefix("instance-id=")).map(str::trim).filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// (Prozess, Elternprozess) für alles, was läuft
+fn parents() -> Vec<(i32, i32)> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            // Der Name in Klammern darf selbst Klammern und Leerzeichen enthalten
+            Some((pid, stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Alle Nachkommen von `root`; ohne Nachkommen es selbst
+fn below(root: i32, all: &[(i32, i32)]) -> Vec<i32> {
+    let mut v = vec![root];
+    let mut i = 0;
+    while i < v.len() {
+        let next: Vec<i32> = all.iter().filter(|(p, up)| *up == v[i] && !v.contains(p)).map(|p| p.0).collect();
+        v.extend(next);
+        i += 1;
+    }
+    if v.len() > 1 {
+        v.remove(0);
+    }
+    v
+}
+
+/// Klicks der Oberfläche auf ein Symbol: je Datagramm ein Schlüssel, „!ende SCHLÜSSEL“ beendet
 pub fn clicks() -> std::io::Result<std::os::unix::net::UnixDatagram> {
     std::fs::create_dir_all(dir())?;
     let sock = dir().join("klick");
@@ -244,6 +303,20 @@ mod tests {
         assert_eq!(note(&mk(7, "Lädt", "40 %", V::L(vec![]))).unwrap(), "~discord\nLädt\n40 %");
         assert_eq!(note(&mk(0, "", "nur Text", V::L(vec![]))).unwrap(), "discord\nnur Text\n");
         assert!(note(&mk(0, "", " ", V::L(vec![]))).is_none() && note(&[]).is_none());
+    }
+
+    #[test]
+    fn beenden_trifft_die_richtigen() {
+        assert_eq!(instance("[Application]\nname=com.discordapp.Discord\n\n[Instance]\ninstance-id=284019\n"), Some("284019"));
+        assert_eq!((instance(""), instance("instance-id=../x")), (None, None));
+        let all = [(1, 0), (10, 1), (11, 10), (12, 11), (13, 11), (20, 1)];
+        assert_eq!(below(10, &all), [11, 12, 13]);
+        assert_eq!(below(20, &all), [20]);
+        // Antworten auf andere Fragen beenden nichts, und jede Frage gilt nur einmal
+        let mut t = Tray::default();
+        t.ending.insert(5);
+        t.answer(&Msg { kind: 3, reply: 5, ..Msg::default() });
+        assert!(t.ending.is_empty());
     }
 
     #[test]

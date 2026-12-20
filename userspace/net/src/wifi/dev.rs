@@ -39,6 +39,21 @@ impl Bss {
     }
 }
 
+/// Derselbe Netzname auf dem schnellen Band, stark genug für einen Umzug. Etwas strenger als
+/// bei der ersten Wahl, damit es nicht hin und her geht.
+fn better_band(cur: &Bss, scan: &[Bss], weak: &[[u8; 6]]) -> Option<Bss> {
+    if cur.freq > 4000 {
+        return None;
+    }
+    let kind = |s: &Sec| match s {
+        Sec::Open => 0,
+        Sec::Wpa2(_) => 1,
+        Sec::Sae(_) => 2,
+        Sec::Unsupported(_) => 3,
+    };
+    scan.iter().filter(|b| b.ssid == cur.ssid && b.freq > 4000 && b.signal >= -68 && kind(&b.sec) == kind(&cur.sec) && !weak.contains(&b.bssid)).max_by_key(|b| b.signal).cloned()
+}
+
 #[derive(Clone)]
 pub struct Saved {
     pub ssid: Vec<u8>,
@@ -76,7 +91,16 @@ pub struct Wifi {
     /// Zuletzt versuchter Zugangspunkt, und solche, mit denen es vor Kurzem nicht klappte
     last: [u8; 6],
     weak: Vec<([u8; 6], Instant)>,
+    /// Abbrüche einer stehenden Verbindung: Zeitpunkte und Anzahl seit dem Start
+    drops: Vec<Instant>,
+    dropped: u32,
+    /// Auf 2,4 GHz gelandet: wann (und wie oft noch) nach dem schnellen Band gesehen wird
+    better: Vec<Instant>,
+    looked: bool,
 }
+
+/// Wartezeiten bis zur Suche nach dem schnellen Band. Nur wenige: jede Suche stört kurz.
+const BETTER: [u64; 3] = [20, 120, 660];
 
 fn log(m: &str) {
     println!("lucent-net: {m}");
@@ -121,6 +145,10 @@ impl Wifi {
             blocked: Vec::new(),
             last: [0; 6],
             weak: Vec::new(),
+            drops: Vec::new(),
+            dropped: 0,
+            better: Vec::new(),
+            looked: false,
         };
         w.load();
         iface::set_up(&w.ifc.name);
@@ -212,6 +240,7 @@ impl Wifi {
             let sig = self.scan.iter().find(|x| x.bssid == b.bssid).map(|x| x.signal).unwrap_or(b.signal);
             s.push_str(&format!("ssid={}\nsignal={sig}\nfreq={}\n", ssid_text(&b.ssid), b.freq));
         }
+        s.push_str(&format!("drops={}\n", self.dropped));
         if let Some(e) = &self.error {
             s.push_str(&format!("error={e}\n"));
         }
@@ -245,7 +274,7 @@ impl Wifi {
             State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => Some(*since + Duration::from_secs(15)),
             _ => None,
         };
-        [t, self.next_scan].into_iter().flatten().min()
+        [t, self.next_scan, self.better.first().copied()].into_iter().flatten().min()
     }
 
     pub fn fds(&self) -> Vec<i32> {
@@ -641,6 +670,8 @@ impl Wifi {
 
     fn to_idle(&mut self) {
         self.state = State::Idle;
+        self.better.clear();
+        self.looked = false;
         if let Some(fd) = self.eapol.take() {
             lsys::close(fd);
         }
@@ -678,8 +709,48 @@ impl Wifi {
             self.saved.insert(0, p);
             self.store();
         }
+        let now = Instant::now();
+        // Auch ein Schlüsselwechsel führt hierher: die Fristen laufen dann weiter
+        if self.better.is_empty() && bss.freq < 4000 && !self.looked {
+            self.better = BETTER.iter().map(|s| now + Duration::from_secs(*s)).collect();
+        }
+        self.looked = true;
         self.state = State::Connected { bss, hs };
         self.next_scan = None;
+        // Manche Treiber sparen von sich aus Strom: das kostet in Spielen Reaktionszeit
+        let mut m = Msg::genl(self.nl.family, nl::CMD_SET_POWER_SAVE, nl::NLM_F_REQUEST);
+        m.u32(nl::ATTR_IFINDEX, self.ifc.index as u32);
+        m.u32(nl::ATTR_PS_STATE, 0);
+        if let Err(e) = self.nl.request(&m) {
+            log(&format!("{}: Stromsparen abschalten: {e}", self.ifc.name));
+        }
+    }
+
+    /// Auf 2,4 GHz verbunden, dasselbe Netz gibt es aber gut auf 5 oder 6 GHz: umziehen
+    fn move_up(&mut self) {
+        let State::Connected { bss, .. } = &self.state else { return };
+        let now = Instant::now();
+        self.weak.retain(|w| w.1 > now);
+        let weak: Vec<[u8; 6]> = self.weak.iter().map(|w| w.0).collect();
+        let Some(new) = better_band(bss, &self.scan, &weak) else { return };
+        let Some(want) = self.saved.iter().find(|s| s.ssid == new.ssid).cloned() else { return };
+        log(&format!("{}: wechsle von {} auf {} MHz", self.ifc.name, bss.freq, new.freq));
+        self.better.clear();
+        self.disconnect();
+        self.connect(new, want);
+    }
+
+    /// Eine stehende Verbindung ist abgerissen. Ein einzelner Abbruch sagt nichts über den
+    /// Zugangspunkt: erst wenn es sich häuft, kommt vorübergehend ein anderer dran.
+    fn lost(&mut self) {
+        let now = Instant::now();
+        self.dropped += 1;
+        self.drops.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
+        self.drops.push(now);
+        if self.drops.len() >= 3 {
+            self.drops.clear();
+            self.weak.push((self.last, now + Duration::from_secs(120)));
+        }
     }
 
     // ------------------------------------------------------------- Schlüssel
@@ -789,6 +860,7 @@ impl Wifi {
                     self.fetch_scan();
                     self.next_scan = if self.ready() { None } else { Some(Instant::now() + Duration::from_secs(60)) };
                     self.try_connect();
+                    self.move_up();
                 }
                 nl::CMD_SCAN_ABORTED => {
                     self.scanning = false;
@@ -843,9 +915,13 @@ impl Wifi {
                         }
                         State::Connected { .. } | State::Connecting { .. } | State::Auth { .. } => {
                             log(&format!("{}: getrennt (Grund {reason})", self.ifc.name));
-                            self.avoid_last();
+                            if self.ready() {
+                                self.lost();
+                            } else {
+                                self.avoid_last();
+                            }
                             self.to_idle();
-                            self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+                            self.next_scan = Some(Instant::now() + Duration::from_millis(300));
                         }
                         State::Idle => {}
                     }
@@ -873,6 +949,10 @@ impl Wifi {
             self.fail(&ssid);
             changed = true;
         }
+        if self.better.first().is_some_and(|t| *t <= now) {
+            self.better.remove(0);
+            self.request_scan();
+        }
         if self.next_scan.is_some_and(|t| t <= now) {
             self.next_scan = None;
             self.request_scan();
@@ -885,6 +965,18 @@ impl Wifi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zurueck_auf_5_ghz() {
+        let b = |id: u8, freq, signal, name: &str| Bss { bssid: [id; 6], freq, signal, ssid: name.into(), sec: Sec::Open };
+        let cur = b(1, 2437, -40, "Heim");
+        let all = [cur.clone(), b(2, 5180, -60, "Heim"), b(3, 5180, -30, "Nachbar"), b(4, 5500, -75, "Heim")];
+        assert_eq!(better_band(&cur, &all, &[]).map(|x| x.bssid), Some([2; 6]));
+        // Dort klappte es eben nicht, und der andere ist zu schwach
+        assert!(better_band(&cur, &all, &[[2; 6]]).is_none());
+        // Schon auf dem schnellen Band: bleiben
+        assert!(better_band(&all[1], &all, &[]).is_none());
+    }
 
     #[test]
     fn schnelles_band_zuerst() {
