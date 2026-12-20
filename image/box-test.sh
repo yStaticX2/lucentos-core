@@ -36,6 +36,25 @@ lucent-box run pfetch || fehler "pfetch läuft nicht"
 echo "== User-Namespaces im Container (Steam/bwrap, Browser-Sandboxes)"
 lucent-box run unshare --user --map-root-user --mount sh -c 'id -u' | grep -qx 0 || fehler "User-Namespace im Container geht nicht"
 
+echo "== Kommandozeile wie in Arch"
+lucent-box shell -c 'set -e; for b in pacman yay vim nano htop man less rsync ssh wget unzip sed awk grep find tar git fastfetch; do command -v $b > /dev/null || { echo "fehlt: $b"; exit 1; }; done; echo "Befehle: $(compgen -c | sort -u | wc -l)"' || fehler "Befehle fehlen"
+lucent-box run bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll > /dev/null && [[ "$PS1" == *VitreOS* ]]' || fehler "bash-Vorgaben"
+
+echo "== Suche und Installation samt AUR"
+lucent-box suche pfetch | tee "$OUT/suche.log" | head -5
+grep -qP '^pfetch\taur/' "$OUT/suche.log" || fehler "Suche findet nichts im AUR"
+lucent-box suche firefox | grep -qP '^firefox\t[^a]' || fehler "Suche findet Firefox nicht"
+echo | lucent-box installieren cmatrix-git > "$OUT/aur.log" 2>&1 || { fehler "AUR-Paket über den Store"; tail -30 "$OUT/aur.log"; }
+lucent-box run sh -c 'command -v cmatrix' || fehler "cmatrix fehlt"
+sudo test -e /data/arch/etc/sudoers.d/lucent-box-aur && fehler "sudo-Ausnahme ist noch da"
+
+echo "== Prism Launcher mit Java 25, Symbol aus SVG"
+echo | lucent-box installieren prismlauncher > "$OUT/prism.log" 2>&1 || { fehler "prismlauncher"; tail -30 "$OUT/prism.log"; }
+lucent-box run /usr/lib/jvm/java-25-openjdk/bin/java -version || fehler "Java 25 fehlt"
+cat /data/box/apps/box-org.prismlauncher.PrismLauncher.app || fehler "Prism nicht im Startmenü"
+for f in /data/box/apps/*.app; do i="$(sed -n 's/^icon = //p' "$f")"; case "$i" in /*) [ -f "$i" ] || fehler "Symbol fehlt: $f → $i" ;; *) echo "ohne Symboldatei: $f ($i)" ;; esac; done
+I="$(sed -n 's/^icon = //p' /data/box/apps/box-org.prismlauncher.PrismLauncher.app)"; file "$I" | grep -q PNG || fehler "Prism ohne Symbol"
+
 echo "== Sitzungsdienste (D-Bus, PipeWire)"
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"

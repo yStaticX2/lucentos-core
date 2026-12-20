@@ -613,8 +613,8 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// Shell wählen: Einstellung „term.shell“ = lsh (eigene) oder fish (aus dem Arch-Container).
-/// Fehlt fish, startet die eigene Shell.
+/// Shell wählen: Einstellung „term.program“ = arch (bash aus dem Arch-Container), fish (auch von
+/// dort) oder eigene (lsh). Ohne eingerichteten Container startet immer die eigene.
 fn pick_shell() -> (String, Vec<String>) {
     // lucent-term -e PROGRAMM ARGS…: statt der Shell ein Programm ausführen
     let args: Vec<String> = std::env::args().collect();
@@ -623,8 +623,12 @@ fn pick_shell() -> (String, Vec<String>) {
             return (prog.clone(), args[i + 2..].to_vec());
         }
     }
-    let want = Settings::load().get("term.shell").to_string();
-    if want == "fish" && std::path::Path::new("/data/arch/.lucent-box").exists() && std::path::Path::new("/data/arch/usr/bin/fish").exists() {
+    let want = Settings::load().get("term.program").to_string();
+    let ready = std::path::Path::new("/data/arch/.lucent-box").exists();
+    if want == "arch" && ready {
+        return ("/bin/lucent-box".into(), vec!["shell".into()]);
+    }
+    if want == "fish" && ready && std::path::Path::new("/data/arch/usr/bin/fish").exists() {
         fish_config();
         return ("/bin/lucent-box".into(), vec!["run".into(), "fish".into()]);
     }

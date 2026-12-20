@@ -11,29 +11,35 @@ fn read(p: PathBuf) -> String {
     std::fs::read_to_string(p).unwrap_or_default().trim().to_string()
 }
 
-/// USB-Tastaturen samt allem, woran sie hängen (Hub, Controller). Geräte, die auch eine Maus
-/// sind, nicht: Sonst weckt schon eine Erschütterung des Tisches.
+/// USB-Tastaturen samt allem, woran sie hängen (Hub, Controller).
+///
+/// Viele Tastaturen melden zusätzlich eine Maus an (Makros, Lautstärkerad) und viele Mäuse eine
+/// Tastatur. Es zählt, was ein Gerät zuerst nennt. Nur wenn so gar keine Tastatur zu finden ist,
+/// darf jedes Gerät wecken, das tippen kann – lieber ein Wecker zu viel als keiner.
 fn keyboards(bus: &Path) -> (usize, HashSet<PathBuf>) {
-    let ifaces: Vec<(PathBuf, String)> = std::fs::read_dir(bus)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
-        .filter(|p| read(p.join("bInterfaceClass")) == "03")
-        .filter_map(|p| Some((p.parent()?.to_path_buf(), read(p.join("bInterfaceProtocol")))))
-        .collect();
-    let (mut n, mut chain) = (0, HashSet::new());
-    for (dev, _) in ifaces.iter().filter(|(d, kind)| kind == "01" && !ifaces.iter().any(|(o, k)| o == d && k == "02")) {
-        n += 1;
-        chain.extend(dev.ancestors().filter(|p| p.join("power/wakeup").exists()).map(Path::to_path_buf));
+    let mut devs: std::collections::BTreeMap<PathBuf, Vec<(String, String)>> = Default::default();
+    for e in std::fs::read_dir(bus).into_iter().flatten().flatten() {
+        let Ok(p) = std::fs::canonicalize(e.path()) else { continue };
+        if read(p.join("bInterfaceClass")) != "03" {
+            continue;
+        }
+        let Some(dev) = p.parent() else { continue };
+        devs.entry(dev.to_path_buf()).or_default().push((read(p.join("bInterfaceNumber")), read(p.join("bInterfaceProtocol"))));
     }
-    (n, chain)
+    let first = |v: &Vec<(String, String)>| v.iter().filter(|(_, k)| k == "01" || k == "02").min().is_some_and(|(_, k)| k == "01");
+    let any = |v: &Vec<(String, String)>| v.iter().any(|(_, k)| k == "01");
+    let mut found: Vec<&PathBuf> = devs.iter().filter(|(_, v)| first(v)).map(|(d, _)| d).collect();
+    if found.is_empty() {
+        found = devs.iter().filter(|(_, v)| any(v)).map(|(d, _)| d).collect();
+    }
+    let chain = found.iter().flat_map(|d| d.ancestors()).filter(|p| p.join("power/wakeup").exists()).map(Path::to_path_buf).collect();
+    (found.len(), chain)
 }
 
-/// Netzschalter, Deckel und Schlaftaste
+/// Netzschalter, Deckel, Schlaftaste und eine Tastatur am alten PS/2-Anschluss
 fn is_button(p: &Path) -> bool {
     let p = p.to_string_lossy();
-    ["LNXPWRBN", "LNXSLPBN", "PNP0C0C", "PNP0C0D", "PNP0C0E"].iter().any(|b| p.contains(b))
+    ["LNXPWRBN", "LNXSLPBN", "PNP0C0C", "PNP0C0D", "PNP0C0E", "i8042/serio0"].iter().any(|b| p.contains(b))
 }
 
 /// Nur die Tasten am Gehäuse und `keep` dürfen wecken, alle anderen Wecker aus
@@ -83,36 +89,29 @@ fn woke(before: &HashMap<String, u64>) -> String {
 
 /// Wer so früh aufwacht, wurde nicht vom Benutzer geweckt
 const TOO_SOON: u64 = 8;
-/// So oft in Folge kam der PC mit Tastatur als Wecker sofort zurück
-const MARK: &str = "/data/system/ruhe-nur-netzschalter";
-
-/// Schlafen bis zum Aufwachen. `Err`: ging nicht, oder der PC kam sofort zurück (mit Grund).
-pub fn sleep() -> Result<(), String> {
+/// Schlafen bis zum Aufwachen. `Ok(Some(…))`: Die Tastatur musste als Wecker abgeschaltet werden
+/// (mit Grund). `Err`: ging nicht, oder der PC kam sofort zurück.
+pub fn sleep() -> Result<Option<String>, String> {
     let (n, chain) = keyboards(Path::new("/sys/bus/usb/devices"));
-    let bounced: u32 = read(MARK.into()).parse().unwrap_or(0);
-    // Nach zwei schlechten Erfahrungen gleich nur mit dem Netzschalter
-    let first = if bounced >= 2 { 1 } else { 0 };
     let mut why = String::new();
-    for round in first..2 {
-        let keep = if round == 0 { chain.clone() } else { HashSet::new() };
-        let off = restrict(Path::new("/sys/class/wakeup"), &keep);
-        log(&format!("Ruhemodus ({}, {} Tastaturen wecken, abgeschaltete Wecker: {})", read("/sys/power/mem_sleep".into()), if round == 0 { n } else { 0 }, off.join(" ")));
+    // Zweimal mit der Tastatur als Wecker: Beim ersten Mal stört oft nur das Loslassen der Taste
+    // oder ein Gerät, das sich gerade abmeldet. Erst dann bleibt allein der Netzschalter.
+    let rounds: &[bool] = if n > 0 { &[true, true, false] } else { &[false, false] };
+    for (i, &typing) in rounds.iter().enumerate() {
+        let off = restrict(Path::new("/sys/class/wakeup"), &if typing { chain.clone() } else { HashSet::new() });
+        log(&format!("Ruhemodus ({}, {} Tastaturen wecken, abgeschaltete Wecker: {})", read("/sys/power/mem_sleep".into()), if typing { n } else { 0 }, off.join(" ")));
         let before = counts();
         let secs = suspend()?;
-        why = woke(&before);
-        log(&format!("aufgewacht nach {secs} s durch: {why}"));
+        let who = woke(&before);
+        log(&format!("aufgewacht nach {secs} s durch: {who}"));
         if secs >= TOO_SOON {
-            if round == 1 && first == 0 {
-                let _ = std::fs::write(MARK, (bounced + 1).to_string());
-            } else if round == 0 {
-                let _ = std::fs::remove_file(MARK);
-            }
-            return Ok(());
+            return Ok((n == 0 || !typing).then(|| if n == 0 { "keine USB-Tastatur gefunden".into() } else { why }));
         }
-        if round == 0 {
-            log("zu früh aufgewacht, noch einmal nur mit dem Netzschalter als Wecker");
+        why = who;
+        if i + 1 < rounds.len() {
+            log("zu früh aufgewacht, neuer Versuch");
             // Geräte melden sich gerade erst wieder an
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(2000));
         }
     }
     Err(format!("geweckt {why}"))
@@ -152,13 +151,14 @@ mod tests {
             std::fs::write(p.join("power/wakeup"), "disabled\n").unwrap();
         };
         wake(&hub);
-        // 1-1 Tastatur, 1-2 Maus mit Zusatztasten
-        for (dev, kinds) in [("1-1", &["01"][..]), ("1-2", &["02", "01"][..])] {
+        // 1-1 Tastatur, 1-2 Maus mit Zusatztasten, 1-3 Gaming-Tastatur, die auch eine Maus meldet
+        for (dev, kinds) in [("1-1", &["01"][..]), ("1-2", &["02", "01"][..]), ("1-3", &["01", "00", "02"][..])] {
             wake(&hub.join(dev));
             for (i, k) in kinds.iter().enumerate() {
                 let f = hub.join(dev).join(format!("{dev}:1.{i}"));
                 std::fs::create_dir_all(&f).unwrap();
                 std::fs::write(f.join("bInterfaceClass"), "03\n").unwrap();
+                std::fs::write(f.join("bInterfaceNumber"), format!("{i:02}\n")).unwrap();
                 std::fs::write(f.join("bInterfaceProtocol"), format!("{k}\n")).unwrap();
                 std::os::unix::fs::symlink(&f, bus.join(format!("{dev}:1.{i}"))).unwrap();
             }
@@ -172,13 +172,14 @@ mod tests {
             std::os::unix::fs::symlink(d.join(n), wakeups.join(format!("wakeup{i}/device"))).unwrap();
         }
         let (n, keep) = keyboards(&bus);
-        assert_eq!(n, 1);
+        assert_eq!(n, 2);
         assert_eq!(restrict(&wakeups, &keep), ["GPP0"]);
         assert_eq!(read(d.join("GPP0/power/wakeup")), "disabled");
         assert_eq!(read(d.join("LNXPWRBN:00/power/wakeup")), "enabled");
         assert_eq!(read(hub.join("power/wakeup")), "enabled");
         assert_eq!(read(hub.join("1-1/power/wakeup")), "enabled");
         assert_eq!(read(hub.join("1-2/power/wakeup")), "disabled");
+        assert_eq!(read(hub.join("1-3/power/wakeup")), "enabled");
         let _ = std::fs::remove_dir_all(d);
     }
 }

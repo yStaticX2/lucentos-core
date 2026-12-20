@@ -22,6 +22,7 @@ dependencies = [
  "lucent-crypto",
  "lucent-fetch",
  "lucent-pack",
+ "lucent-ui",
 ]
 
 [[package]]

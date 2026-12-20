@@ -1,7 +1,7 @@
 //! Hintergrundbilder: eingebaute Motive (berechnet, in jeder Auflösung scharf) und eigene
 //! Bilder (PNG oder JPEG). Einstellung `appearance.wallpaper`: Name eines Motivs oder Pfad.
 
-use crate::canvas::{Color, Image, Rect};
+use crate::canvas::{Color, Image};
 use crate::glass;
 
 /// (Kennung, Anzeigename)
@@ -77,21 +77,79 @@ pub fn load_file(path: &str) -> Result<Image, String> {
     }
 }
 
-/// Bild füllend (Seitenverhältnis bleibt, Überstand wird abgeschnitten) auf w×h bringen
+/// Bild füllend (Seitenverhältnis bleibt, Überstand wird abgeschnitten) auf w×h bringen.
+/// Gerechnet wird mit Lanczos: Kanten bleiben scharf, beim Verkleinern flimmert nichts.
 pub fn cover(img: &Image, w: i32, h: i32) -> Image {
-    let mut out = Image::new(w, h);
+    if w <= 0 || h <= 0 || img.w <= 0 || img.h <= 0 {
+        return Image::new(w.max(0), h.max(0));
+    }
     let k = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
-    // Stark verkleinern: erst grob halbieren, damit bilinear nicht flimmert
+    // Sehr stark verkleinern (Vorschaubilder): erst grob halbieren, das spart viel Rechnen
     let mut src = std::borrow::Cow::Borrowed(img);
     let (nw, nh) = (img.w as f32 * k, img.h as f32 * k);
-    while src.w as f32 / 2.0 >= nw && src.h as f32 / 2.0 >= nh && src.w > 2 && src.h > 2 {
+    while src.w as f32 / 4.0 >= nw && src.h as f32 / 4.0 >= nh {
         src = std::borrow::Cow::Owned(halve(&src));
     }
     let k = (w as f32 / src.w as f32).max(h as f32 / src.h as f32);
-    let (dw, dh) = ((src.w as f32 * k).ceil() as i32, (src.h as f32 * k).ceil() as i32);
-    let dst = Rect::new((w - dw) / 2, (h - dh) / 2, dw, dh);
-    out.canvas().draw_image_scaled(&src, dst, 1.0);
+    let cols = taps(src.w, w, k);
+    let rows = taps(src.h, h, k);
+    let (first, last) = (rows.iter().map(|r| r.0).min().unwrap_or(0), rows.iter().map(|r| r.0 + r.1.len()).max().unwrap_or(0));
+    // Waagerecht: nur die Zeilen, die gleich gebraucht werden
+    let wide = w as usize;
+    let mut mid = vec![[0f32; 4]; wide * (last - first)];
+    for (y, out) in (first..last).zip(mid.chunks_exact_mut(wide)) {
+        let line = &src.px[y * src.w as usize..(y + 1) * src.w as usize];
+        for (o, (from, weights)) in out.iter_mut().zip(&cols) {
+            for (p, f) in line[*from..].iter().zip(weights) {
+                for (c, v) in o.iter_mut().enumerate() {
+                    *v += ((p >> (8 * c)) & 255) as f32 * f;
+                }
+            }
+        }
+    }
+    let mut out = Image::new(w, h);
+    let mut acc = vec![[0f32; 4]; wide];
+    for (line, (from, weights)) in out.px.chunks_exact_mut(wide).zip(&rows) {
+        acc.fill([0.0; 4]);
+        for (i, f) in weights.iter().enumerate() {
+            let at = (from + i - first) * wide;
+            for (a, m) in acc.iter_mut().zip(&mid[at..at + wide]) {
+                for c in 0..4 {
+                    a[c] += m[c] * f;
+                }
+            }
+        }
+        for (d, a) in line.iter_mut().zip(&acc) {
+            let al = (a[3] + 0.5).clamp(0.0, 255.0) as u32;
+            let ch = |v: f32| ((v + 0.5).clamp(0.0, 255.0) as u32).min(al);
+            *d = al << 24 | ch(a[2]) << 16 | ch(a[1]) << 8 | ch(a[0]);
+        }
+    }
     out
+}
+
+/// Für jede Zielstelle: erste Quellstelle und Gewichte (Lanczos mit drei Bögen, Summe 1).
+/// `k` ist der Maßstab, die Mitte des Bildes bleibt in der Mitte.
+fn taps(from: i32, to: i32, k: f32) -> Vec<(usize, Vec<f32>)> {
+    let wide = (1.0 / k).max(1.0);
+    let reach = 3.0 * wide;
+    let sinc = |x: f32| if x.abs() < 1e-4 { 1.0 } else { (std::f32::consts::PI * x).sin() / (std::f32::consts::PI * x) };
+    (0..to)
+        .map(|d| {
+            let mid = (d as f32 + 0.5 - to as f32 / 2.0) / k + from as f32 / 2.0 - 0.5;
+            let a = ((mid - reach).ceil() as i32).clamp(0, from - 1);
+            let b = ((mid + reach).floor() as i32).clamp(a, from - 1);
+            let mut v: Vec<f32> = (a..=b)
+                .map(|s| {
+                    let x = (s as f32 - mid) / wide;
+                    if x.abs() < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 }
+                })
+                .collect();
+            let sum: f32 = v.iter().sum();
+            v.iter_mut().for_each(|f| *f /= sum);
+            (a as usize, v)
+        })
+        .collect()
 }
 
 fn halve(img: &Image) -> Image {
@@ -122,6 +180,24 @@ pub fn render(spec: &str, w: i32, h: i32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_bleibt_scharf() {
+        // Gleiche Größe: Punkt für Punkt dasselbe Bild
+        let img = builtin("abendrot", 64, 40);
+        assert_eq!(cover(&img, 64, 40).px, img.px);
+        // Eine harte Kante bleibt beim Verkleinern höchstens wenige Punkte breit
+        let mut edge = Image::new(300, 200);
+        for (i, p) in edge.px.iter_mut().enumerate() {
+            *p = if i % 300 < 150 { 0xff00_0000 } else { 0xffff_ffff };
+        }
+        let small = cover(&edge, 200, 100);
+        let grey = small.px[..200].iter().filter(|p| !matches!(*p & 255, 0..=12 | 243..=255)).count();
+        assert!(grey <= 2, "{grey} graue Punkte an der Kante");
+        assert!(small.px.iter().all(|p| p >> 24 == 255));
+        // Ein breites Panorama füllt den Bildschirm in voller Höhe
+        assert_eq!((cover(&edge, 90, 160).w, cover(&edge, 90, 160).h), (90, 160));
+    }
 
     /// Mit LUCENT_MACICON=datei.png: Symbol der Mac-App zeichnen (1024 px, macOS-Raster)
     #[test]

@@ -235,7 +235,11 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
             if !matches!(&r, Err(e) if e.starts_with("fehler")) {
                 sup.restart("net");
             }
-            Some(r.err().unwrap_or_else(|| "ok".into()))
+            Some(match r {
+                Ok(None) => "ok".into(),
+                Ok(Some(why)) => format!("ok nur-netzschalter {why}"),
+                Err(e) => e,
+            })
         } else {
             answer.map(String::from)
         };

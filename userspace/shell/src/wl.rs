@@ -1515,6 +1515,8 @@ impl Server {
                     }
                     if want_full {
                         desk.set_full(w, true);
+                    } else {
+                        desk.game_opened(w, now);
                     }
                     self.set_keyboard_focus(Some(w));
                 }
@@ -1836,6 +1838,12 @@ impl Server {
                         desk.set_title(w, &t);
                     }
                 }
+                XEvent::Icon(xid) => {
+                    let icon = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).and_then(|xw| xw.icon.clone());
+                    if let (Some(w), Some(i)) = (self.x_desk(xid), icon) {
+                        desk.set_icon(w, i);
+                    }
+                }
                 XEvent::Moved(xid) => {
                     let pos = self.x.wm.as_ref().and_then(|wm| wm.windows.get(&xid)).map(|xw| (xw.x, xw.y));
                     if let (Some(w), Some((x, y))) = (self.x_desk(xid), pos) {
@@ -1910,8 +1918,13 @@ impl Server {
             desk.set_content(w, img);
             w
         };
+        if let Some(i) = xw.icon.clone() {
+            desk.set_icon(w, i);
+        }
         if full {
             desk.set_full(w, true);
+        } else if matches!(xw.kind, crate::xwm::Kind::Normal) && xw.transient_for == 0 && !xw.override_redirect {
+            desk.game_opened(w, now);
         }
         let c = &mut self.clients[ci];
         if let Some(s) = c.surf_mut(sid) {

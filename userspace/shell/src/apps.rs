@@ -16,6 +16,8 @@ pub struct App {
     pub icon: String,
     pub keywords: String,
     pub pinned: bool,
+    /// Fensterklasse laut .desktop-Datei (StartupWMClass), falls sie anders heißt als die App
+    pub wmclass: String,
     /// Echtes Symbol (PNG), falls `icon` ein Pfad ist – sonst eigenes Vektorsymbol
     pub image: Option<std::rc::Rc<Image>>,
 }
@@ -24,11 +26,17 @@ impl App {
     /// Gehört ein Fenster (Wayland-app_id) zu dieser App?
     pub fn matches(&self, app_id: &str) -> bool {
         let id = self.id.strip_prefix("box-").unwrap_or(&self.id);
-        id.eq_ignore_ascii_case(app_id) || self.id == app_id
+        if app_id.is_empty() {
+            return false;
+        }
+        // „org.gimp.GIMP“ meldet sich oft nur als „gimp“
+        let short = id.rsplit('.').next().unwrap_or(id);
+        id.eq_ignore_ascii_case(app_id) || self.id == app_id || self.wmclass.eq_ignore_ascii_case(app_id) || short.len() > 2 && short.eq_ignore_ascii_case(app_id)
     }
 }
 
-use lucent_ui::canvas::{Canvas, Image, Rect};
+use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
+use lucent_ui::font::Fonts;
 use lucent_ui::icons::AppIcon;
 
 /// Große Symbole vorab halbieren (2×2-Mittel), damit sie klein sauber aussehen
@@ -49,12 +57,42 @@ fn shrink(mut img: Image, max: i32) -> Image {
     img
 }
 
-/// Symbol einer App zeichnen: echtes Bild oder eigenes Vektorsymbol
-pub fn draw_icon(cv: &mut Canvas, icon: &str, image: Option<&Image>, x: i32, y: i32, sz: i32) {
-    match image {
-        Some(img) => cv.draw_image_scaled(img, Rect::new(x, y, sz, sz), 1.0),
-        None => AppIcon::for_app(icon).draw(cv, x, y, sz),
+/// Symbol einer App zeichnen: echtes Bild, eigenes Vektorsymbol oder – wenn es beides nicht
+/// gibt – eine farbige Kachel mit dem Anfangsbuchstaben. Ganz ohne Symbol ist nie etwas.
+pub fn draw_icon(cv: &mut Canvas, fonts: &Fonts, icon: &str, name: &str, image: Option<&Image>, x: i32, y: i32, sz: i32) {
+    if let Some(img) = image {
+        // Seitenverhältnis behalten (manche Symbole sind nicht quadratisch)
+        let k = sz as f32 / img.w.max(img.h).max(1) as f32;
+        let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
+        return cv.draw_image_scaled(img, Rect::new(x + (sz - w) / 2, y + (sz - h) / 2, w, h), 1.0);
     }
+    let known = AppIcon::for_app(icon);
+    let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
+    let (Some(letter), Some(f)) = (letter.filter(|_| known == AppIcon::Generic), fonts.bold()) else {
+        return known.draw(cv, x, y, sz);
+    };
+    const TILES: [(u32, u32); 8] = [(0x5E9BFF, 0x2F6BEA), (0xB07CFF, 0x7A45E0), (0xFF7AA8, 0xE0407A), (0xFF8A65, 0xE2522F), (0xFFC04D, 0xE88F0C), (0x5DD68A, 0x2BA55B), (0x4CCBD8, 0x1C97A8), (0x8D93A6, 0x5B6176)];
+    let pick = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize % TILES.len();
+    let rgb = |v: u32| Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let (a, b) = TILES[pick];
+    cv.fill_rrect(Rect::new(x, y, sz, sz), sz as f32 * 0.233, &Paint::VGradient(vec![(0.0, rgb(a)), (1.0, rgb(b))]), true);
+    let px = sz as f32 * 0.56;
+    let w = f.measure(&letter, px);
+    f.draw(cv, x as f32 + (sz as f32 - w) / 2.0, y as f32 + sz as f32 / 2.0 + f.ascent(px) * 0.37, &letter, px, Color::WHITE);
+}
+
+/// Ist dieses Fenster ein Spiel? Proton nennt sie „steam_app_…“, Wine nach der Programmdatei.
+pub fn is_game(app_id: &str) -> bool {
+    let id = app_id.to_lowercase();
+    if id.starts_with("steam_app_") {
+        return id != "steam_app_0";
+    }
+    if id.starts_with("minecraft") || id.starts_with("net.minecraft") {
+        return true;
+    }
+    // Startprogramme, Einrichtung und Windows-Werkzeuge sind keine Spiele
+    const NOT: [&str; 22] = ["launcher", "setup", "install", "update", "explorer", "winecfg", "regedit", "control", "notepad", "cmd.", "battle.net", "steam", "crash", "helper", "service", "webview", "cef", "redist", "eadesktop", "ubisoft", "upc.", "gog"];
+    id.ends_with(".exe") && !NOT.iter().any(|n| id.contains(n))
 }
 
 pub const APP_DIR: &str = "/usr/share/lucent/apps";
@@ -98,7 +136,7 @@ pub fn load() -> Vec<App> {
 }
 
 fn parse(id: &str, text: &str) -> Option<App> {
-    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, image: None };
+    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None };
     for l in text.lines() {
         if let Some((k, v)) = l.split_once('=') {
             let v = v.trim().to_string();
@@ -108,12 +146,13 @@ fn parse(id: &str, text: &str) -> Option<App> {
                 "icon" => a.icon = v,
                 "keywords" => a.keywords = v,
                 "pinned" => a.pinned = v == "true",
+                "wmclass" => a.wmclass = v,
                 _ => {}
             }
         }
     }
     if a.icon.starts_with('/') && a.icon.ends_with(".png") {
-        a.image = std::fs::read(&a.icon).ok().and_then(|d| lucent_ui::png::decode(&d)).map(|i| std::rc::Rc::new(shrink(i, 96)));
+        a.image = std::fs::read(&a.icon).ok().and_then(|d| lucent_ui::png::decode(&d)).map(|i| std::rc::Rc::new(shrink(i, 128)));
     }
     if a.name.is_empty() || a.exec.is_empty() {
         None
@@ -131,6 +170,7 @@ pub fn builtin() -> Vec<App> {
         icon: id.into(),
         keywords: kw.into(),
         pinned,
+        wmclass: String::new(),
         image: None,
     };
     vec![
@@ -176,5 +216,29 @@ pub fn launch(exec: &str) {
     }
     if let Err(e) = c.spawn() {
         eprintln!("lucent-shell: {exec} lässt sich nicht starten: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spiele_erkennen() {
+        for g in ["steam_app_252950", "rocketleague.exe", "Minecraft* 1.21", "eldenring.exe"] {
+            assert!(is_game(g), "{g}");
+        }
+        for n in ["steam", "EpicGamesLauncher.exe", "battle.net.exe", "setup.exe", "explorer.exe", "firefox", "steam_app_0", ""] {
+            assert!(!is_game(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn fenster_gehoert_zur_app() {
+        let a = parse("box-com.heroicgameslauncher.hgl", "name = Heroic\nexec = x\nwmclass = heroic\n").unwrap();
+        assert!(a.matches("heroic") && a.matches("com.heroicgameslauncher.hgl") && a.matches("hgl"));
+        assert!(!a.matches("") && !a.matches("steam"));
+        let b = parse("box-vlc", "name = VLC\nexec = x\n").unwrap();
+        assert!(b.matches("VLC") && !b.matches(""));
     }
 }

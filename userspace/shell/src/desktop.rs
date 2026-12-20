@@ -27,6 +27,8 @@ pub use control::Media;
 mod clip;
 #[path = "shot.rs"]
 mod shot;
+#[path = "splash.rs"]
+mod splash;
 pub use quick::{News, QuickKind};
 
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
@@ -93,7 +95,7 @@ pub enum Tile {
     Full,
 }
 
-pub const WORKSPACES: u8 = 4;
+pub const WORKSPACES: u8 = 5;
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 200;
 
@@ -139,6 +141,8 @@ pub struct Window {
     shown: Option<Rect>,
     /// `open` lief im letzten Bild noch
     moving: bool,
+    /// Symbol, das die App selbst mitbringt (X11: _NET_WM_ICON)
+    icon: Option<Rc<Image>>,
 }
 
 impl Window {
@@ -192,7 +196,8 @@ struct Hit {
 
 #[derive(Clone)]
 enum HitIcon {
-    App(String, Option<std::rc::Rc<Image>>),
+    /// Symbolname, Name der App, Bild
+    App(String, String, Option<std::rc::Rc<Image>>),
     Sym(Icon),
     Calc,
 }
@@ -293,6 +298,10 @@ pub struct Desktop {
     mode_confirm: Option<(String, u64)>,
     /// Fenster „VitreOS wurde aktualisiert“
     news: Option<quick::News>,
+    news_scroll: anim::Scroller,
+    splash: Option<splash::Splash>,
+    /// Spiel, das gerade von selbst ins Vollbild ging: (Fenster, Frist zum Mitmachen)
+    auto_full: Option<(u32, u64)>,
     net: NetInfo,
     next_id: u32,
     pub lock: Option<Lock>,
@@ -409,6 +418,9 @@ impl Desktop {
             shot_done: None,
             mode_confirm: None,
             news: None,
+            news_scroll: Default::default(),
+            splash: None,
+            auto_full: None,
             net: NetInfo::default(),
             next_id: 1,
             lock: None,
@@ -706,7 +718,7 @@ impl Desktop {
         for m in lucent_ui::settings::bar_modules(&self.settings) {
             match m.as_str() {
                 "logo" => kinds.push((BarKind::Logo, self.bpx(40.0, k))),
-                "workspaces" => kinds.push((BarKind::Workspaces, self.bpx(64.0, k))),
+                "workspaces" => kinds.push((BarKind::Workspaces, self.bpx(78.0, k))),
                 "apps" => {
                     for i in self.bar_apps() {
                         kinds.push((BarKind::App(i), self.bpx(34.0, k)));
@@ -850,7 +862,7 @@ impl Desktop {
                     // Symbol unter dem Zeiger wird etwas größer (federnd)
                     let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
                     let sz = self.bpx(20.0 + 4.0 * lift, k);
-                    apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
+                    apps::draw_icon(cv, &self.fonts, &self.apps[a].icon, &self.apps[a].name, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(2.0, k)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
@@ -1008,7 +1020,7 @@ impl Desktop {
         if q.is_empty() {
             if *all {
                 for a in &self.apps {
-                    hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
+                    hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.name.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
                 }
             }
             return;
@@ -1019,7 +1031,7 @@ impl Desktop {
         let mut scored: Vec<(u32, &App)> = self.apps.iter().filter_map(|a| apps::score(a, q).map(|s| (s, a))).collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
         for (_, a) in scored {
-            hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
+            hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.name.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
         let sys: [(&str, &str, Icon, Action); 5] = [
@@ -1073,7 +1085,7 @@ impl Desktop {
             let ix = row.x + self.px(10.0);
             let iy = row.y + (rowh - isz) / 2;
             match &hit.icon {
-                HitIcon::App(name, img) => apps::draw_icon(cv, name, img.as_deref(), ix, iy, isz),
+                HitIcon::App(icon, name, img) => apps::draw_icon(cv, &self.fonts, icon, name, img.as_deref(), ix, iy, isz),
                 HitIcon::Sym(ic) => {
                     cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(self.pal.fg.with_alpha(0.12 * opacity)), true);
                     let ss = self.px(16.0);
@@ -1413,10 +1425,7 @@ impl Desktop {
                 cv.stroke_rrect(r.inset(-self.px(3.0)), d / 2.0 + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
             }
             let isz = (d * 0.56) as i32;
-            match app {
-                Some(a) => apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), px as i32 - isz / 2, py as i32 - isz / 2, isz),
-                None => self.icons.draw(cv, Icon::Logo, px as i32 - isz / 2, py as i32 - isz / 2, isz, Color::WHITE.mul_alpha(op)),
-            }
+            self.draw_window_icon(cv, ids[i], app, px as i32 - isz / 2, py as i32 - isz / 2, isz);
         }
         // Titel unter dem Ring
         let title = self.windows.iter().find(|w| w.id == sel_id).map(|w| w.title.clone()).unwrap_or_default();
@@ -1428,6 +1437,46 @@ impl Desktop {
             let pill = Rect::new((cx - tw / 2.0) as i32 - self.px(14.0), (ty - fs) as i32 - self.px(6.0), tw as i32 + self.px(28.0), (fs * 1.4) as i32 + self.px(10.0));
             glass::panel(cv, pill, pill.h as f32 / 2.0, &self.pal, true);
             f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text.mul_alpha(op));
+        }
+    }
+
+    /// Symbol zu einem Fenster: das der App aus dem Startmenü, sonst das vom Fenster selbst
+    fn draw_window_icon(&self, cv: &mut Canvas, id: u32, app: Option<usize>, x: i32, y: i32, sz: i32) {
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
+        let a = app.map(|i| &self.apps[i]);
+        let image = a.and_then(|a| a.image.clone()).or_else(|| w.icon.clone());
+        let name = a.map(|a| a.name.as_str()).unwrap_or(if w.title.is_empty() { &w.app_id } else { &w.title });
+        apps::draw_icon(cv, &self.fonts, a.map(|a| a.icon.as_str()).unwrap_or(&w.app_id), name, image.as_deref(), x, y, sz);
+    }
+
+    pub fn set_icon(&mut self, id: u32, img: Rc<Image>) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.icon = Some(img);
+        }
+    }
+
+    /// Ein Spiel öffnet sich: gleich im Vollbild. Macht es nicht mit (feste Fenstergröße), geht
+    /// es nach ein paar Sekunden zurück, damit es nicht klein in einer Ecke klebt.
+    pub fn game_opened(&mut self, id: u32, now: u64) {
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
+        if !self.settings.bool("games.fullscreen") || w.tile == Tile::Full || w.popup.is_some() || !apps::is_game(&w.app_id) {
+            return;
+        }
+        self.set_full(id, true);
+        self.auto_full = Some((id, now + 4000));
+    }
+
+    fn check_auto_full(&mut self, now: u64) {
+        let Some((id, due)) = self.auto_full else { return };
+        let Some(w) = self.windows.iter().find(|w| w.id == id && w.tile == Tile::Full) else {
+            self.auto_full = None;
+            return;
+        };
+        if w.content.as_ref().is_some_and(|c| c.w >= self.w && c.h >= self.h) {
+            self.auto_full = None;
+        } else if now >= due {
+            self.auto_full = None;
+            self.set_full(id, false);
         }
     }
 
@@ -1456,6 +1505,7 @@ impl Desktop {
             off: [Anim::fixed(0.0); 4],
             shown: None,
             moving: false,
+            icon: None,
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
@@ -1490,6 +1540,7 @@ impl Desktop {
             off: [Anim::fixed(0.0); 4],
             shown: None,
             moving: false,
+            icon: None,
             closing: false,
             ws,
             tile: Tile::Free,
@@ -2011,6 +2062,7 @@ impl Desktop {
 
     pub fn tick(&mut self, now: u64) {
         self.clock = self.clock.max(now);
+        self.check_auto_full(now);
     }
 
     /// Super+T: Tiling an/aus (gespeichert)
@@ -2557,7 +2609,8 @@ impl Desktop {
 
     fn render_in(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         cv.set_clip(damage);
-        let covered = self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
+        let hidden = self.splash.as_ref().is_some_and(|s| s.covers(now));
+        let covered = hidden || self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
         let full = self.covering(now).map(|w| w.id);
         if !covered {
@@ -2614,10 +2667,13 @@ impl Desktop {
         if dim > 0.001 {
             cv.fill_rect(damage, Color::BLACK.with_alpha(0.55 * dim));
         }
-        if let Some(l) = &self.lock {
+        if let Some(l) = self.lock.as_ref().filter(|_| !hidden) {
             let t = now_unix();
             let local = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
             l.draw(cv, &self.fonts, &mut self.icons, self.pal.accent, self.s, &local, now);
+        }
+        if let Some(sp) = &self.splash {
+            sp.draw(cv, &self.fonts, self.s, now);
         }
         if self.sw_cursor {
             if let Some(img) = &self.cursor_img {
@@ -2643,6 +2699,17 @@ impl Desktop {
             let a = self.notes_geo().area();
             self.add_damage(a);
             any |= self.notes.animating(now);
+        }
+        if let Some(sp) = &self.splash {
+            if sp.finished(now) {
+                self.splash = None;
+            }
+            self.damage_all();
+            any = true;
+        }
+        if self.news_scroll.running(now) {
+            self.damage_all();
+            any = true;
         }
         if self.dim.running(now) {
             self.damage_all();
@@ -3112,6 +3179,10 @@ impl Desktop {
         if self.lock.is_some() || self.shot.is_some() {
             return;
         }
+        if self.news.is_some() {
+            self.news_wheel(dy);
+            return;
+        }
         let (x, y) = self.pointer;
         if dy != 0.0 && self.control_wheel(x, y, dy < 0.0) {
             return;
@@ -3451,13 +3522,32 @@ impl Desktop {
                 }
                 _ => {}
             }
-            // Super+1…4: Arbeitsfläche, mit Umschalt: Fenster dorthin schieben (Tasten 1–4 = Code 2–5)
+            // Super+1…5: Arbeitsfläche, mit Umschalt: Fenster dorthin schieben (Tasten 1–5 = Code 2–6)
             if (2..2 + WORKSPACES as u16).contains(&code) {
                 let n = (code - 2) as u8;
                 if self.mods.shift {
                     self.move_to_ws(n);
                 } else {
                     self.switch_ws(n);
+                }
+                return true;
+            }
+        }
+        // Alt+R: Suche, Alt+1…5: Arbeitsfläche, mit Umschalt: Fenster dorthin
+        if pressed && self.mods.alt && !self.mods.ctrl && !self.mods.logo && !self.settings.bool("input.mac") {
+            if matches!(key, Key::Char('r') | Key::Char('R')) {
+                if matches!(self.overlay, Overlay::Search { .. }) && !self.ov_closing {
+                    self.close_overlay(now);
+                } else {
+                    self.open_search(now);
+                }
+                return true;
+            }
+            if (2..2 + WORKSPACES as u16).contains(&code) {
+                if self.mods.shift {
+                    self.move_to_ws((code - 2) as u8);
+                } else {
+                    self.switch_ws((code - 2) as u8);
                 }
                 return true;
             }
@@ -3550,7 +3640,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline()].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand
@@ -3613,6 +3703,18 @@ impl Desktop {
     // ------------------------------------------------------------------ Sperrbildschirm
 
     /// Bildschirm sperren. `has_pw`: ob ein Passwort gesetzt ist.
+    /// Schriftzug beim Laden des Desktops
+    pub fn start_splash(&mut self, now: u64) {
+        if self.settings.bool("anim.enabled") {
+            self.splash = Some(splash::Splash::new(self.w, self.h, self.pal.accent, now));
+            self.damage_all();
+        }
+    }
+
+    pub fn splash_open(&self) -> bool {
+        self.splash.is_some()
+    }
+
     pub fn lock(&mut self, has_pw: bool, now: u64, animate: bool) {
         if self.lock.as_ref().map(|l| !l.leaving).unwrap_or(false) {
             return;

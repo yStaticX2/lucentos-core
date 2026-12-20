@@ -9,3 +9,4 @@ lsys = { path = "../sys" }
 lucent-crypto = { path = "../crypto" }
 lucent-fetch = { path = "../fetch" }
 lucent-pack = { path = "../pack" }
+lucent-ui = { path = "../ui" }
