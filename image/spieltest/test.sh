@@ -22,6 +22,12 @@ lucent-box flathub installieren com.heroicgameslauncher.hgl > "$OUT/heroic-inst.
 zeit "Heroic installiert"
 lucent-box run flatpak --user list
 
+# Nur Symbole prüfen
+for i in com.discordapp.Discord com.spotify.Client com.valvesoftware.Steam org.vinegarhq.Sober org.mozilla.firefox; do lucent-box flathub installieren $i > "$OUT/$i.log" 2>&1 || { echo "nicht installiert: $i"; tail -5 "$OUT/$i.log"; }; done
+for f in /data/box/apps/*.app; do echo "== $f"; cat "$f"; I="$(sed -n 's/^icon = //p' "$f")"; file -L "$I"; ls -l "$I"; done
+echo "---- Ausgelieferte Symbole"; find -L "$HOME/.local/share/flatpak/exports/share/icons" -type f | xargs file | sed "s|$HOME||"
+ls -ld "$HOME" "$HOME/.local" "$HOME/.local/share" "$HOME/.local/share/flatpak"; namei -l "$(find "$HOME/.local/share/flatpak/exports/share/icons" -name '*heroic*' | head -1)"
+tail -5 "$OUT"/heroic-inst.log
 FIFO="$XDG_RUNTIME_DIR/cmd"; mkfifo "$FIFO"
 LUCENT_XDEBUG=1 LUCENT_XWAYLAND="/usr/local/bin/lucent-box run Xwayland" "$BIN/lucent-shell" --headless 1280x800 "$OUT" "$ROOT/work/fonts" < "$FIFO" > "$OUT/shell.log" 2>&1 &
 exec 3> "$FIFO"; cmd() { echo "$*" >&3; }
@@ -29,6 +35,7 @@ sleep 2
 export DISPLAY="$(grep -o 'X11 bereit auf :[0-9]*' "$OUT/shell.log" | grep -o ':[0-9]*' | head -1)"
 echo "DISPLAY=$DISPLAY"
 
+cmd "key 125 1"; cmd "key 57 1"; cmd "key 57 0"; cmd "key 125 0"; sleep 2; cmd shot symbole; sleep 2; ls -l "$OUT"; exit $FEHLER
 ID=com.heroicgameslauncher.hgl
 HC="$HOME/.var/app/$ID/config/heroic"; V="$HC/tools"; E="$V/ergebnis.txt"
 mkdir -p "$V/proton" "$V/umu" "$HC/sideload_apps" "$HC/GamesConfig"
