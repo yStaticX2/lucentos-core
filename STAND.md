@@ -1,15 +1,17 @@
-# Beta v0.6.2: Code fertig, Test in CI (20.12.2026 abends)
+# Beta v0.6.2: zur Veröffentlichung freigegeben (20.12.2026 abends)
 
-Veröffentlicht ist **Beta v0.6.1** (origin/main = 424361c). 0.6.2 ist committet (Zweig `spieltest`)
-und liegt auf GitHub im Testzweig `beta-0.6`. **Nach `main` erst, wenn der Nutzer zustimmt** – jeder
-Push dorthin ist sofort ein echtes Update bei ihm.
+Der Nutzer hat am 20.12.2026 zugestimmt: 0.6.2 geht nach `main`, sobald Build und Systemtest auf
+`beta-0.6` grün sind. Ob sie schon draußen ist, zeigt `git log origin/main`. Für jede weitere Version
+gilt wieder: erst fragen, denn jeder Push nach `main` ist sofort ein echtes Update bei ihm.
 
 ## Die 14 Wünsche: alle umgesetzt
 1. Echte Symbole für Flatpaks. 2. Animationen überall (Shell, Neuigkeiten-Fenster, Einstellungen,
 Dateien, Notizen, Kalender, Aufgabenmanager, Text, Verlauf im Terminal; Mail und Store hatten schon
 welche; das Terminal hat keine Tabs). 3./4. Abschnitte USB-Update und Arch-Apps weg. 5. Menüleiste anpassbar.
 6. Ladebalken (sichtbar erst beim Update NACH 0.6.2). 7. Suche nur mit Alt+R. 8. Start-Animation.
-9. pacman ohne Netz. 10. Alt+Tab flüssig. 11. Wunderlampe. 12. WLAN bleibt auf 5 GHz.
+9. pacman ohne Netz. 10. Alt+Tab flüssig. 11. Wunderlampe. 12. WLAN bleibt auf 5 GHz
+(fällt der Zugangspunkt aus: nach 11 s auf 2,4 GHz, nach gut 2 min zurück; `setback` in `net/src/wifi/dev.rs`;
+WLAN-Test grün, aber nur mit simulierten Geräten).
 13. Alt+Tab nur aktuelle Arbeitsfläche. 14. Rechtsklick auf Hintergrund-Apps (Menüleiste und Liste
 hinter dem Pfeil der klassischen Leiste); Beenden macht der Dateidienst: `!ende SCHLÜSSEL` an
 `lucent-tray/klick`, Flatpaks über ihre Instanz (`files/src/tray.rs` `end`).
@@ -26,8 +28,8 @@ Alt+Tab öffnen 14,6 ms, Mission Control 8,1 ms.
 - Beenden einer echten Flatpak-App (Discord) ist nur über die Teilfunktionen getestet, in CI mit einem normalen Programm.
 
 ## Was als Nächstes kommt
-1. CI-Läufe auf `beta-0.6` ansehen (build.yml, wlan.yml, danach spiele.yml über `wache.sh`), auch die Bilder.
-2. Ist alles grün: Nutzer fragen, dann nach `main`.
+1. Nach der Veröffentlichung: Rückmeldung des Nutzers zu WLAN, Rocket League und dem Start abwarten.
+2. Kleinigkeit: Einstellungen → Darstellung → Kommandozeile, die Beschreibung läuft unter die Auswahl „Arch“.
 
 ## Werkzeug
 - `work/werkzeug/pruefen.sh` (Tests + Linux + Web, am besten mit `CARGO_BUILD_JOBS=3`) und `wache.sh` (CI abwarten);
