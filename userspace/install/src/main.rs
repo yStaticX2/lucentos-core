@@ -62,6 +62,20 @@ pub(crate) fn step(msg: &str) {
     klog(msg);
 }
 
+/// Fortschritt beim Herunterladen für die Einstellungen: „laden=BYTES/GESAMT;“, höchstens zehnmal je Sekunde
+pub(crate) fn progress() -> impl FnMut(u64, Option<u64>) {
+    let mut last: Option<std::time::Instant> = None;
+    move |done, total| {
+        let Some(total) = total.filter(|t| *t > 1 << 20) else { return };
+        if done < total && last.is_some_and(|l| l.elapsed().as_millis() < 100) {
+            return;
+        }
+        last = Some(std::time::Instant::now());
+        println!("laden={done}/{total};");
+        let _ = std::io::stdout().flush();
+    }
+}
+
 pub(crate) fn read_trim(p: impl AsRef<Path>) -> String {
     std::fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
 }

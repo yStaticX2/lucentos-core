@@ -83,6 +83,12 @@ fn preview(args: &[String]) {
     let fonts = args.get(3).map(|s| s.as_str()).unwrap_or(desktop::FONT_DIR);
     let mut d = Desktop::new(w, h, fonts);
     match scene {
+        // Rechtsklick auf eine App im Infobereich, oben in der Menüleiste und in der klassischen Liste
+        "infobereich" | "infobereich-klassisch" => {
+            let app = |k: &str, n: &str| desktop::TrayApp { key: k.into(), id: n.into(), name: n.into(), image: None };
+            d.set_tray(vec![app("a", "Discord"), app("b", "Steam")]);
+            d.preview_context(scene != "infobereich");
+        }
         "search" => {
             d.open_search(0);
             d.preview_query("te");
@@ -131,8 +137,30 @@ fn preview(args: &[String]) {
                 d.show_news(n);
             }
         }
+        // „neuig-150“ = 150 ms nach dem Öffnen des Fensters
+        s if s.starts_with("neuig-") => {
+            d.animating(10_000u64.saturating_sub(s[6..].parse().unwrap_or(0)));
+            d.show_news(desktop::News::parse("1", "0.6.2", "## 20.12.2026\n- Erster Punkt\n- Zweiter Punkt\n- Dritter Punkt\n").unwrap());
+        }
         // „start-900“ = 900 ms nach Beginn der Start-Animation
         s if s.starts_with("start-") => d.start_splash(10_000u64.saturating_sub(s[6..].parse().unwrap_or(0))),
+        // „hinein-900“ = 900 ms nach dem Anmelden
+        s if s.starts_with("hinein-") => d.preview_enter(10_000u64.saturating_sub(s[7..].parse().unwrap_or(0))),
+        // „lampe-200“ = 200 ms nach dem Öffnen, „weg-200“ nach dem Schließen, „dock-100“ = eine App kommt ins Dock
+        s if s.starts_with("lampe-") || s.starts_with("weg-") || s.starts_with("dock-") => {
+            let (what, ms) = s.split_once('-').unwrap();
+            let at = 10_000u64.saturating_sub(ms.parse().unwrap_or(0));
+            let id = d.add_window("Dateien – Downloads", "files", 900, 560, true, 0);
+            d.set_content(id, lucent_ui::wallpaper::builtin("lagune", 900, 560));
+            d.finish_animations();
+            d.animating(at);
+            let (app, bg) = if what == "dock" { ("monitor", "nebel") } else { ("terminal", "ozean") };
+            let id = d.add_window("Terminal", app, 1000, 600, true, if what == "weg" { 0 } else { at });
+            d.set_content(id, lucent_ui::wallpaper::builtin(bg, 1000, 600));
+            if what == "weg" {
+                d.remove_window(id, at);
+            }
+        }
         // Aufbau mit Menüleiste und Dock
         "desk" | "mission" | "vorschau" | "zentrale" | "menue" | "mission-200" | "klassisch" => {
             if scene == "klassisch" {
@@ -216,7 +244,7 @@ fn preview(args: &[String]) {
         }
         _ => {}
     }
-    if !["auf-", "wlan-", "zurueck-", "mission-"].iter().any(|p| scene.starts_with(p)) {
+    if !["auf-", "wlan-", "zurueck-", "mission-", "hinein-", "lampe-", "weg-", "dock-", "neuig-"].iter().any(|p| scene.starts_with(p)) {
         d.finish_animations();
     }
     let mut img = Image::new(w, h);
@@ -312,6 +340,7 @@ fn run() -> Result<(), String> {
         desk.start_splash(now_ms());
     }
     let mut autostart = true;
+    let mut on_screen = false;
     // Zeigerform: (Form, Stil, Größe) des gerade gezeigten Bildes
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
@@ -325,7 +354,7 @@ fn run() -> Result<(), String> {
         let now = now_ms();
         let animating = desk.animating(now);
         // Angemeldet und der Schriftzug ist weg: gewählte Apps starten, einmal je Einschalten
-        if autostart && desk.lock.is_none() && !desk.splash_open() {
+        if autostart && desk.lock.is_none() && !desk.splash_open() && !desk.entering() {
             autostart = false;
             run_autostart(&desk);
         }
@@ -396,8 +425,8 @@ fn run() -> Result<(), String> {
         let now = now_ms();
         desk.tick(now);
 
-        if fds[0].readable() {
-            drm.handle_events();
+        if fds[0].readable() && drm.handle_events() && !std::mem::replace(&mut on_screen, true) {
+            desk.splash_visible(now);
         }
         if fds[1].readable() {
             input.device_hotplug();
@@ -530,6 +559,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Action::Tray(key) => tray_click(&key),
+            Action::TrayQuit(key) => tray_click(&format!("!ende {key}")),
             Action::Bt(cmd) => {
                 if let Some(s) = &system {
                     s.bt(&cmd);
@@ -1146,6 +1176,14 @@ fn bench(args: &[String]) {
     d.bench_input(now);
     d.preview_overview(now);
     run(&mut d, &mut now, "Mission Control schließen");
+    d.preview_enter(now);
+    run(&mut d, &mut now, "Anmelden");
+    for (name, what) in [("Alt+Tab öffnen", "auf"), ("Alt+Tab weiter", "weiter"), ("Alt+Tab zurück", "weiter"), ("Alt+Tab schließen", "zu")] {
+        d.bench_input(now);
+        d.bench_switcher(what, now);
+        run(&mut d, &mut now, name);
+    }
+    d.focus(id);
     // Spiel im Vollbild: ganzer Desktop gezeichnet gegen den direkten Weg
     d.set_full(id, true);
     d.finish_animations();

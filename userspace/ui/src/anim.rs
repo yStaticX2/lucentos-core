@@ -135,6 +135,43 @@ impl Anim {
     }
 }
 
+/// Viele benannte Werte, die zu ihrem Ziel federn (Regler, Markierungen, Zeilen einer Liste)
+#[derive(Default)]
+pub struct Springs(std::collections::HashMap<String, Anim>);
+
+impl Springs {
+    /// Wert zu `key`: beim ersten Mal gleich `goal`, danach federnd dorthin
+    pub fn to(&mut self, key: &str, goal: f32, now: u64, ms: u64, spring: Spring) -> f32 {
+        if let Some(a) = self.0.get_mut(key) {
+            if a.to != goal {
+                a.go(goal, now, ms, spring);
+            }
+            return a.value(now);
+        }
+        self.0.insert(key.to_string(), Anim::fixed(goal));
+        goal
+    }
+
+    /// Von `from` aus neu beginnen
+    pub fn start(&mut self, key: &str, from: f32, to: f32, now: u64, ms: u64, spring: Spring) {
+        self.0.insert(key.to_string(), Anim::new(from, to, 0.0, now, ms, spring));
+    }
+
+    /// Wert, ohne ihn anzulegen
+    pub fn get(&self, key: &str, now: u64) -> Option<f32> {
+        self.0.get(key).map(|a| a.value(now))
+    }
+
+    /// Alles vergessen, was mit `prefix` anfängt (andere Seite, anderer Ordner)
+    pub fn forget(&mut self, prefix: &str) {
+        self.0.retain(|k, _| !k.starts_with(prefix));
+    }
+
+    pub fn running(&self, now: u64) -> bool {
+        self.0.values().any(|a| a.running(now))
+    }
+}
+
 /// Gummiband: gibt immer weniger nach, höchstens um `max`
 pub fn rubber(over: f32, max: f32) -> f32 {
     max * (1.0 - 1.0 / (over.abs() * 0.55 / max + 1.0)).copysign(over)

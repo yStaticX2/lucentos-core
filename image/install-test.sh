@@ -82,7 +82,7 @@ start "$DIR/serial-1.log" "$LIVE" "$ZIEL"
 shot 1-live
 # Terminal öffnen (Super, „te“, Eingabe)
 mon "sendkey ret"; sleep 3; mon "sendkey ret"; sleep 2  # anmelden, dann Fenster „wurde aktualisiert“ schließen
-mon "sendkey meta_l"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
+mon "sendkey alt-r"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
 # lucent-install liste und lucent-install auf vdb --ja  (deutsche Belegung: „-“ liegt auf „slash“)
 tippe l u c e n t slash i n s t a l l spc l i s t e ret
 sleep 2
@@ -141,7 +141,7 @@ grep -q "lucent-init: LucentOS Core startet" "$DIR/serial-2.log" || { cat "$DIR/
 grep -q "Datenpartition laut Starteintrag gewählt" "$DIR/serial-2.log" || fail "nicht über den eigenen Starteintrag gestartet"
 grep -q "Datenpartition /dev/vda2 eingehängt (Start Nr. 1)" "$DIR/serial-2.log" || fail "Datenpartition fehlt"
 mon "sendkey ret"; sleep 3; mon "sendkey ret"; sleep 2  # anmelden, dann Fenster „wurde aktualisiert“ schließen
-mon "sendkey meta_l"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
+mon "sendkey alt-r"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
 text "lucent-install aktualisieren http://10.0.2.2:8002/kaputt.efi"
 sleep 15
 warte_auf() { for _ in $(seq 1 "$2"); do sleep 1; [ "$(grep -ac "$1" "$DIR/serial-2.log")" -ge "${3:-1}" ] && return 0; done; return 1; }

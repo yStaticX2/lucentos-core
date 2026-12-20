@@ -14,6 +14,7 @@ const SEARCH: u32 = 3;
 const DELETE: u32 = 4;
 const LIST: u32 = 5;
 const MARK: u32 = 900;
+const PAGE: u32 = 901;
 const ROW: u32 = 1000;
 const SIDE: f32 = 250.0;
 const ROW_H: f32 = 62.0;
@@ -35,6 +36,8 @@ pub struct Notes {
     dir: PathBuf,
     notes: Vec<Note>,
     open: Option<PathBuf>,
+    /// Zuletzt gezeichnete Notiz
+    shown: Option<PathBuf>,
     ed: Editor,
     search: Field,
     typing_search: bool,
@@ -49,7 +52,7 @@ impl Notes {
         let mut ed = Editor::new(EDIT);
         ed.markdown = true;
         ed.size = 15.0;
-        let mut n = Notes { dir, notes: Vec::new(), open: None, ed, search: Field::default(), typing_search: false, changed: None, error: None, zone: Zone::load() };
+        let mut n = Notes { dir, notes: Vec::new(), open: None, shown: None, ed, search: Field::default(), typing_search: false, changed: None, error: None, zone: Zone::load() };
         n.reload();
         n.show(n.notes.first().map(|x| x.path.clone()));
         n
@@ -188,7 +191,12 @@ impl App for Notes {
         let now = now_unix();
         let day = |t: i64| (t + self.zone.offset_at(t) as i64).div_euclid(86400);
         for (n, &i) in show.iter().enumerate() {
-            let y = 50.0 - off + n as f32 * ROW_H;
+            let at = n as f32 * ROW_H;
+            if (at - off) > h || at - off < -2.0 * ROW_H {
+                continue;
+            }
+            // Neue und gelöschte Notizen: die anderen rücken weich nach
+            let y = 50.0 - off + ui.place(&self.notes[i].path.to_string_lossy(), at);
             let r = rect(8.0, y, SIDE - 16.0, ROW_H - 4.0);
             if !r.overlaps(&list) {
                 continue;
@@ -218,6 +226,13 @@ impl App for Notes {
             ui.label(cv, F::Ui, rect(12.0, 80.0, SIDE - 24.0, 24.0), if self.notes.is_empty() { "Noch keine Notizen" } else { "Nichts gefunden" }, 13.0, pal.text_dim, 1);
         }
 
+        if self.shown != self.open {
+            if self.shown.is_some() {
+                ui.kick(PAGE, 1.0);
+            }
+            self.shown = self.open.clone();
+        }
+        let (dy, arrival) = ui.arrive(cv, PAGE, rect(SIDE + 1.0, 0.0, w - SIDE - 1.0, h), 16.0);
         if self.open.is_some() {
             let status = match &self.error {
                 Some(e) => e.clone(),
@@ -226,12 +241,13 @@ impl App for Notes {
             };
             ui.label(cv, F::Ui, rect(SIDE + 20.0, 10.0, w - SIDE - 80.0, 30.0), &status, 12.0, if self.error.is_some() { RED } else { pal.text_dim }, 0);
             ui.tool(cv, w - 42.0, 10.0, Icon::Trash, DELETE, false);
-            self.ed.draw(ui, cv, rect(SIDE + 6.0, 46.0, w - SIDE - 6.0, h - 46.0), !self.typing_search, "Erste Zeile wird der Titel");
+            self.ed.draw(ui, cv, rect(SIDE + 6.0, 46.0 + dy, w - SIDE - 6.0, h - 46.0), !self.typing_search, "Erste Zeile wird der Titel");
         } else {
             let r = rect(SIDE, h / 2.0 - 50.0, w - SIDE, 30.0);
             ui.label(cv, F::Ui, r, "Schreib deine erste Notiz", 15.0, pal.text_dim, 1);
             ui.button(cv, rect(SIDE + (w - SIDE) / 2.0 - 65.0, h / 2.0 - 10.0, 130.0, 34.0), "Neue Notiz", NEW, true);
         }
+        arrival.settle(cv);
     }
 
     fn press(&mut self, ui: &mut Ui, id: u32) {

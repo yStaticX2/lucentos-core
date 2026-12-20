@@ -128,7 +128,7 @@ text "reboot"; N=$(grep -ac 'lucent-net: eth0: 10' "$OUT/serial.log")
 for _ in $(seq 90); do [ "$(grep -ac 'lucent-net: eth0: 10' "$OUT/serial.log")" -gt "$N" ] && break; sleep 1; done
 sleep 6; mon "sendkey ret"; sleep 3
 # Heroic wie ein Benutzer über die Suche im Startmenü öffnen
-mon "sendkey meta_l"; sleep 2; for k in h e r o i c; do mon "sendkey $k"; sleep 0.2; done; sleep 2; shot suche; mon "sendkey ret"
+mon "sendkey alt-r"; sleep 2; for k in h e r o i c; do mon "sendkey $k"; sleep 0.2; done; sleep 2; shot suche; mon "sendkey ret"
 sleep 15; shot heroic
 mon "sendkey meta_l-ret"; sleep 4; text "lucent-box bt dienste; lucent-box run bash b"
 datei b.txt 300; zeit "$(cat "$OUT/b.txt" 2>/dev/null)"; shot spiel

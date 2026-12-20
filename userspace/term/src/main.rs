@@ -5,6 +5,8 @@
 
 mod vt;
 
+use lucent_ui::anim::{self, Anim};
+use lucent_ui::time::ticks;
 use lucent_ui::canvas::{Canvas, Color, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::keymap::{self, Key, Layout, Mods};
@@ -124,6 +126,9 @@ struct App {
     layout: Layout,
     focused: bool,
     view_offset: usize, // Zeilen nach oben gescrollt
+    /// Gezeigte Stelle im Verlauf, gleitet zu `view_offset` (in Zeilen)
+    glide: Anim,
+    animate: bool,
     repeat: Option<(u16, Instant)>,
     pointer: (f32, f32),
     /// Markierung: (Anker, Ende) als (absolute Zeile, Spalte); absolute Zeile zählt ab dem
@@ -289,8 +294,16 @@ impl App {
         let t = &self.term;
         let asc = font.ascent(self.size);
         let sb = t.scrollback.len();
-        let off = self.view_offset.min(sb);
-        for row in 0..t.rows {
+        // Blättern gleitet: angebrochene Zeilen oben und unten
+        let now = ticks();
+        if self.glide.to != self.view_offset as f32 {
+            self.glide.go(self.view_offset as f32, now, if self.animate { 170 } else { 0 }, anim::FLUID);
+        }
+        let pos = self.glide.value(now).clamp(0.0, sb as f32);
+        let moving = self.glide.running(now);
+        let off = (pos.ceil() as usize).min(sb);
+        let part = ((off as f32 - pos) * self.ch).round();
+        for row in 0..(t.rows + (part > 0.0) as usize).min(t.rows + off) {
             // Bei zurückgescrollter Ansicht stammen die oberen Zeilen aus dem Verlauf.
             let line: &[vt::Cell] = if row < off {
                 let r = &t.scrollback[sb - off + row];
@@ -299,7 +312,7 @@ impl App {
                 let y = row - off;
                 &t.cells[y * t.cols..(y + 1) * t.cols]
             };
-            let y = self.pad + row as f32 * self.ch;
+            let y = self.pad + row as f32 * self.ch - part;
             // Markierung dieser Zeile hinterlegen
             if let Some(((l0, c0), (l1, c1))) = sel {
                 let abs = sb - off + row;
@@ -337,6 +350,8 @@ impl App {
             }
         }
         // Cursor
+        self.term.dirty |= moving;
+        let t = &self.term;
         if t.cursor_visible && off == 0 {
             let x = (self.pad + t.cx as f32 * self.cw) as i32;
             let y = (self.pad + t.cy as f32 * self.ch) as i32;
@@ -495,6 +510,8 @@ fn run() -> Result<(), String> {
         layout: Layout::parse(settings.get("input.keyboard")),
         focused: true,
         view_offset: 0,
+        glide: Anim::fixed(0.0),
+        animate: settings.bool("anim.enabled"),
         repeat: None,
         pointer: (0.0, 0.0),
         sel: None,

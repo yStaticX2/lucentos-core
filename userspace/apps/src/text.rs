@@ -312,9 +312,9 @@ impl App for Text {
         }
 
         if self.ask.is_some() {
+            let (off, arrival) = ui.arrive(cv, SLIDE, rect(0.0, 0.0, w, h), 1.0);
             ui.fill(cv, rect(0.0, 0.0, w, h), lucent_ui::Color::BLACK.with_alpha(0.35));
             ui.hit(rect(0.0, 0.0, w, h), 0);
-            let off = ui.glide(SLIDE, 0.0);
             let r = rect((w - 400.0) / 2.0, (h - 150.0) / 2.0 - 40.0 * off, 400.0, 150.0);
             ui.round(cv, r, 16.0, pal.window_solid);
             ui.ring(cv, r, 16.0, 1.0, pal.border);
@@ -324,6 +324,7 @@ impl App for Text {
             ui.button(cv, rect(x + 20.0, y + 102.0, 100.0, 32.0), "Verwerfen", ASK_DROP, false);
             ui.button(cv, rect(x + 170.0, y + 102.0, 100.0, 32.0), "Abbrechen", ASK_STAY, false);
             ui.button(cv, rect(x + 280.0, y + 102.0, 100.0, 32.0), "Sichern", ASK_SAVE, true);
+            arrival.settle(cv);
         }
     }
 

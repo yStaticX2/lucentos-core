@@ -2,7 +2,7 @@
 //!
 //! Alle Maße sind logische Pixel; `k` ist die Bildschirmskalierung.
 
-use lucent_ui::anim::{self, Anim, Scroller};
+use lucent_ui::anim::{self, Anim, Scroller, Springs};
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::icons::{Icon, IconCache};
@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 pub const RED: Color = Color::rgb(0xFF, 0x45, 0x3A);
 pub const GREEN: Color = Color::rgb(0x30, 0xD1, 0x58);
 pub const ORANGE: Color = Color::rgb(0xFF, 0x9F, 0x0A);
+
+/// Ab hier merkt sich der Baukasten selbst Werte zu Knöpfen und Feldern
+const STATE: u32 = 1 << 30;
 
 /// Was eine App können muss. `id` ist die Nummer, unter der sie eine Fläche angemeldet hat.
 pub trait App {
@@ -62,9 +65,26 @@ pub struct Ui {
     pub quit: bool,
     /// Bewegliche Markierungen und Schalter, nach Namen
     moves: HashMap<u32, Anim>,
+    /// Plätze von Zeilen, nach Namen
+    places: Springs,
     pub scrolls: HashMap<u32, Scroller>,
     /// Rollbereiche des letzten Bildes: Fläche, Nummer, größter Wert
     areas: Vec<(Rect, u32, f32)>,
+}
+
+/// Angefangene Überblendung, siehe `Ui::arrive`
+pub struct Arrival {
+    before: Option<Image>,
+    area: Rect,
+    t: f32,
+}
+
+impl Arrival {
+    pub fn settle(self, cv: &mut Canvas) {
+        if let Some(b) = &self.before {
+            cv.reveal(b, self.area, self.t);
+        }
+    }
 }
 
 /// Schriftart
@@ -101,6 +121,7 @@ impl Ui {
             want_paste: false,
             quit: false,
             moves: HashMap::new(),
+            places: Springs::default(),
             scrolls: HashMap::new(),
             areas: Vec::new(),
         }
@@ -204,6 +225,27 @@ impl Ui {
         v
     }
 
+    /// Platz einer Zeile: Verschiebt sie sich, gleitet sie dorthin (neue stehen sofort da)
+    pub fn place(&mut self, key: &str, to: f32) -> f32 {
+        let (now, ms) = (ticks(), self.ms(340));
+        let v = self.places.to(key, to, now, ms, anim::SOFT);
+        self.dirty |= self.places.running(now);
+        v
+    }
+
+    /// Alle Plätze vergessen, die mit `prefix` anfangen (andere Liste)
+    pub fn forget(&mut self, prefix: &str) {
+        self.places.forget(prefix);
+    }
+
+    /// Neuer Inhalt in `r`: kommt `id` gerade (siehe `kick`), blendet er über den jetzigen
+    /// Stand ein. Antwort: Versatz in Pixeln und was `settle` danach braucht.
+    pub fn arrive(&mut self, cv: &Canvas, id: u32, r: Rect, px: f32) -> (f32, Arrival) {
+        let t = 1.0 - self.glide(id, 0.0).abs().clamp(0.0, 1.0);
+        let area = self.px(r).intersect(&Rect::new(0, 0, cv.w, cv.h));
+        (px * (1.0 - t), Arrival { before: (t < 1.0).then(|| cv.snapshot(area)), area, t })
+    }
+
     /// Bewegung von 1 nach 0 anstoßen; `glide(id, 0)` liefert den Verlauf
     pub fn kick(&mut self, id: u32, from: f32) {
         self.moves.insert(id, Anim::fixed(from));
@@ -246,8 +288,9 @@ impl Ui {
     pub fn tool(&mut self, cv: &mut Canvas, x: f32, y: f32, icon: Icon, id: u32, on: bool) {
         let g = self.glow(id);
         let r = rect(x, y, 30.0, 30.0);
-        self.round(cv, r, 8.0, if on { self.pal.accent.with_alpha(0.30) } else { self.pal.fg.with_alpha(0.12 * g) });
-        let c = if on { self.pal.accent } else { self.pal.text };
+        let a = self.glide(STATE + id, on as u8 as f32).clamp(0.0, 1.0);
+        self.round(cv, r, 8.0, self.pal.fg.with_alpha(0.12 * g).mix(self.pal.accent.with_alpha(0.30), a));
+        let c = self.pal.text.mix(self.pal.accent, a);
         self.icon(cv, icon, x + 7.0, y + 7.0, 16.0, c);
         self.hit(r, id);
     }
@@ -306,9 +349,10 @@ impl Field {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, ui: &mut Ui, cv: &mut Canvas, r: Rect, hint: &str, icon: Option<Icon>, id: u32, focus: bool) {
         self.caret.fix(&self.text);
-        ui.round(cv, r, 8.0, ui.pal.fg.with_alpha(if focus { 0.12 } else { 0.08 }));
-        if focus {
-            ui.ring(cv, r, 8.0, 1.5, ui.pal.accent);
+        let f = ui.glide(STATE + id, focus as u8 as f32).clamp(0.0, 1.0);
+        ui.round(cv, r, 8.0, ui.pal.fg.with_alpha(0.08 + 0.04 * f));
+        if f > 0.01 {
+            ui.ring(cv, r, 8.0, 1.5, ui.pal.accent.mul_alpha(f));
         }
         let mut x = r.x as f32 + 10.0;
         if let Some(i) = icon {

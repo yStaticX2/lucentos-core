@@ -86,7 +86,7 @@ fn get_text_once(url: &str) -> Result<String, String> {
 fn get_asset(url: &str, path: &str) -> Result<u64, String> {
     let h = headers("application/octet-stream");
     let hr: Vec<(&str, &str)> = h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    lucent_fetch::download_with(url, path, &roots(), &hr, |_, _| {})
+    lucent_fetch::download_with(url, path, &roots(), &hr, crate::progress())
 }
 
 /// Dateien der Vorabversion: (Name, API-Adresse zum Herunterladen)

@@ -46,7 +46,7 @@ Alternativ ohne Terminal: balenaEtcher, Image wählen, Stick wählen, „Flash�
 2. Bildschirm: richtige Auflösung, scharf, flüssig? Mehrere Monitore?
 3. Maus, Tastatur, deutsche Tasten (ä ö ü ß, @ mit AltGr+Q)
 4. Netzwerk: Kabel, dann WLAN (Klick aufs Symbol oben rechts)
-5. Terminal öffnen (Super-Taste, „te“, Enter), `fetch` eingeben
+5. Terminal öffnen (Alt+R, „te“, Enter), `fetch` eingeben
 6. Einstellungen → Über VitreOS: Prozessor und Speicher richtig erkannt?
 7. Ton (noch ungetestet auf echter Hardware)
 8. Ausschalten und Neustart über das Menü

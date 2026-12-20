@@ -1,3 +1,51 @@
+# Beta v0.6.2: zur Veröffentlichung freigegeben (20.12.2026 abends)
+
+Der Nutzer hat am 20.12.2026 zugestimmt: 0.6.2 geht nach `main`, sobald Build und Systemtest auf
+`beta-0.6` grün sind. Ob sie schon draußen ist, zeigt `git log origin/main`. Für jede weitere Version
+gilt wieder: erst fragen, denn jeder Push nach `main` ist sofort ein echtes Update bei ihm.
+
+## Die 14 Wünsche: alle umgesetzt
+1. Echte Symbole für Flatpaks. 2. Animationen überall (Shell, Neuigkeiten-Fenster, Einstellungen,
+Dateien, Notizen, Kalender, Aufgabenmanager, Text, Verlauf im Terminal; Mail und Store hatten schon
+welche; das Terminal hat keine Tabs). 3./4. Abschnitte USB-Update und Arch-Apps weg. 5. Menüleiste anpassbar.
+6. Ladebalken (sichtbar erst beim Update NACH 0.6.2). 7. Suche nur mit Alt+R. 8. Start-Animation.
+9. pacman ohne Netz. 10. Alt+Tab flüssig. 11. Wunderlampe. 12. WLAN bleibt auf 5 GHz
+(fällt der Zugangspunkt aus: nach 11 s auf 2,4 GHz, nach gut 2 min zurück; `setback` in `net/src/wifi/dev.rs`;
+WLAN-Test grün, aber nur mit simulierten Geräten).
+13. Alt+Tab nur aktuelle Arbeitsfläche. 14. Rechtsklick auf Hintergrund-Apps (Menüleiste und Liste
+hinter dem Pfeil der klassischen Leiste); Beenden macht der Dateidienst: `!ende SCHLÜSSEL` an
+`lucent-tray/klick`, Flatpaks über ihre Instanz (`files/src/tray.rs` `end`).
+
+## Geprüft auf dem Mac
+Alle Tests, Linux- und Web-Prüfung grün; Vorschaubilder angesehen. Bildzeiten 1080p „glas“: Wunderlampe
+höchstens 3,5 ms, Anmelden 3,5 ms (Grenze 6,1 ms). Einzelne erste Bilder liegen darüber:
+Alt+Tab öffnen 14,6 ms, Mission Control 8,1 ms.
+
+## Noch unbewiesen
+- Rocket League: Ursache der Internetprobleme ist beim Nutzer nicht bewiesen. Hilft 0.6.2 nicht: nach Band,
+  Signal und Abbrüchen unter Einstellungen → Netzwerk fragen.
+- Start-Schriftzug vor der Anmeldung: dass der Monitor noch schwarz war, ist eine Vermutung.
+- Beenden einer echten Flatpak-App (Discord) ist nur über die Teilfunktionen getestet, in CI mit einem normalen Programm.
+
+## Was als Nächstes kommt
+1. Nach der Veröffentlichung: Rückmeldung des Nutzers zu WLAN, Rocket League und dem Start abwarten.
+2. Kleinigkeit: Einstellungen → Darstellung → Kommandozeile, die Beschreibung läuft unter die Auswahl „Arch“.
+
+## Werkzeug
+- `work/werkzeug/pruefen.sh` (Tests + Linux + Web, am besten mit `CARGO_BUILD_JOBS=3`) und `wache.sh` (CI abwarten);
+  `work/` ist nicht im Repo. Beide schreiben nach `T=…/scratchpad` – im neuen Chat den Pfad oben im Skript anpassen.
+- Vorschau aus `userspace/`: `target/release/lucent-shell --preview bild.png 1920x1080 SZENE ../work/fonts`
+  (neu: `infobereich`, `infobereich-klassisch`, `neuig-N`),
+  `target/release/lucent-settings --preview bild.png SEITE ../work/fonts` (`LUCENT_LADEN=18200000/30800000` zeigt den Ladebalken).
+- Messen, wenn sonst nichts läuft: `target/release/lucent-shell --bench 1920x1080 ../work/fonts glas`.
+- Mac-Builds bleiben pausiert.
+
+## Später (nicht bestellt)
+Maussperre für Shooter, FreeSync, Spielmodus mit FPS-Anzeige, Nachtlicht. Beim Nutzer noch zu prüfen:
+Ruhemodus und Aufwecken, DualSense, GPU-Werte, Mail mit echtem Konto.
+
+---
+
 # Stand der Arbeit (16.12.2026)
 
 ## Fertig (kompiliert fehlerfrei für x86_64-unknown-linux-musl)

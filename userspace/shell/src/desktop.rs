@@ -32,6 +32,13 @@ mod shot;
 mod splash;
 #[path = "dock.rs"]
 mod dock;
+#[path = "genie.rs"]
+mod genie;
+#[path = "enter.rs"]
+mod enter;
+#[path = "slide.rs"]
+mod slide;
+use slide::{Ghost, Slide};
 pub use dock::TrayApp;
 #[path = "overview.rs"]
 mod overview;
@@ -79,6 +86,8 @@ pub enum Action {
     Bt(String),
     /// App aus dem Infobereich bitten, sich zu zeigen
     Tray(String),
+    /// App im Infobereich beenden
+    TrayQuit(String),
     /// Ausgabegerät für den Ton wählen
     Output(u32),
     /// Befehl an das Programm, das gerade spielt
@@ -119,6 +128,10 @@ enum Drag {
     Resize { id: u32, edges: u8, sx: f32, sy: f32, start: Rect },
 }
 
+/// Wunderlampe: Dauer beim Öffnen und beim Schließen
+const OPEN_MS: u64 = 560;
+const CLOSE_MS: u64 = 480;
+
 pub struct Window {
     pub id: u32,
     pub title: String,
@@ -155,6 +168,8 @@ pub struct Window {
     moving: bool,
     /// Symbol, das die App selbst mitbringt (X11: _NET_WM_ICON)
     icon: Option<Rc<Image>>,
+    /// Bild des Fensters, solange es aus dem Dock wächst oder hineingesaugt wird
+    genie: Option<Box<genie::Genie>>,
 }
 
 impl Window {
@@ -183,6 +198,8 @@ impl Window {
 enum BarKind {
     Logo,
     Sep,
+    /// Abstandhalter: nimmt nur Platz ein
+    Space,
     App(usize),
     Workspaces,
     Tray,
@@ -230,6 +247,21 @@ struct Switcher {
     /// Drehung des Rings zur Auswahl hin (Bruchteil eines Schritts)
     turn: Anim,
     closing: bool,
+    /// Vorbereitete Bilder (beim ersten Zeichnen), damit jedes weitere Bild nur noch kopiert
+    stage: Option<Stage>,
+}
+
+/// Alles am Wechsler, was sich nicht ändert, solange er offen ist
+struct Stage {
+    /// Desktop dahinter, hell und abgedunkelt
+    scene: Image,
+    dark: Image,
+    /// Glasscheibe mit Schatten und Kreisbahn, ringsum durchsichtig; Rand um die Scheibe
+    disc: Image,
+    margin: i32,
+    /// Je Fenster: Knopf mit Symbol in Ruhe und gewählt, dazu die große Vorschau
+    chips: Vec<(Image, Image)>,
+    thumbs: Vec<Option<Image>>,
 }
 
 enum Overlay {
@@ -263,6 +295,10 @@ pub struct Desktop {
     pub sw_cursor: bool,
     cursor_img: Option<Image>,
     bar_hover: Option<usize>,
+    /// Symbole in Leiste und Dock auf dem Weg an ihren Platz
+    slide_bar: Slide,
+    slide_dock: Slide,
+    slide_moving: bool,
     /// Knopf der Titelzeile unter dem Zeiger: (Fenster, 0 schließen / 1 maximieren / 2 minimieren)
     close_hover: Option<(u32, u8)>,
     overlay: Overlay,
@@ -286,7 +322,6 @@ pub struct Desktop {
     title_click: (u32, u64),
     pub mods: Mods,
     layout: Layout,
-    super_alone: bool,
     /// Mac-Bedienung (input.mac): ⌘ und ⌥ gehören dem Compositor, er übersetzt sie
     mac_cmd: bool,
     mac_opt: bool,
@@ -313,9 +348,17 @@ pub struct Desktop {
     /// Fenster „VitreOS wurde aktualisiert“
     news: Option<quick::News>,
     news_scroll: anim::Scroller,
+    /// Fenster „Neuigkeiten“: 0 = weg, 1 = da; beim Schließen läuft es zurück
+    news_anim: Anim,
+    news_leaving: bool,
     splash: Option<splash::Splash>,
+    /// Weg in den Desktop nach dem Anmelden; `entered`: die große Fassung lief schon
+    enter: Option<enter::Enter>,
+    entered: bool,
     /// Apps mit Symbol im Infobereich
     tray: Vec<TrayApp>,
+    /// Rechtsklick-Menü einer Hintergrund-App: welche und an welcher Stelle
+    ctx: Option<(dock::Ctx, i32, i32)>,
     battery: Option<(u8, bool)>,
     trash_full: bool,
     overview: Option<overview::Overview>,
@@ -408,6 +451,9 @@ impl Desktop {
             sw_cursor: false,
             cursor_img: None,
             bar_hover: None,
+            slide_bar: Slide::default(),
+            slide_dock: Slide::default(),
+            slide_moving: false,
             close_hover: None,
             overlay: Overlay::None,
             ov_anim: Anim::fixed(0.0),
@@ -424,7 +470,6 @@ impl Desktop {
             snap: None,
             title_click: (0, 0),
             mods: Mods::default(),
-            super_alone: false,
             mac_cmd: false,
             mac_opt: false,
             mac_held: Vec::new(),
@@ -445,8 +490,13 @@ impl Desktop {
             mode_confirm: None,
             news: None,
             news_scroll: Default::default(),
+            news_anim: Anim::fixed(1.0),
+            news_leaving: false,
             splash: None,
+            enter: None,
+            entered: false,
             tray: Vec::new(),
+            ctx: None,
             battery: None,
             trash_full: false,
             overview: None,
@@ -786,7 +836,11 @@ impl Desktop {
                 "clock" => kinds.push((BarKind::Clock, clock_w)),
                 "search" => kinds.push((BarKind::Search, self.bpx(34.0, k))),
                 "power" => kinds.push((BarKind::Power, self.bpx(34.0, k))),
-                _ => {}
+                m => {
+                    if let Some(w) = lucent_ui::settings::spacer(m) {
+                        kinds.push((BarKind::Space, self.bpx(w as f32, k)));
+                    }
+                }
             }
         }
         // Trennstriche nicht doppelt und nicht am Rand
@@ -841,7 +895,7 @@ impl Desktop {
             let mut rgt = Vec::new();
             let mut last_right = false;
             for k in kinds {
-                let is_r = if k.0 == BarKind::Sep { last_right } else { right(&k.0) };
+                let is_r = if matches!(k.0, BarKind::Sep | BarKind::Space) { last_right } else { right(&k.0) };
                 last_right = is_r;
                 if is_r {
                     rgt.push(k);
@@ -882,7 +936,14 @@ impl Desktop {
             self.draw_menubar(cv);
             return self.draw_dock(cv);
         }
-        let bar = self.bar_rect();
+        self.sync_bars(self.frame_now);
+        let rise = self.enter_rise(self.bar_bottom());
+        let mut bar = self.bar_rect().translate(0, rise);
+        if !self.bar_full() {
+            // Die Insel wird weich breiter und schmaler
+            let (a, b) = (self.slide_bar.get("<", self.frame_now).0, self.slide_bar.get(">", self.frame_now).0);
+            bar = Rect::new(bar.x + a, bar.y, (bar.w + b - a).max(bar.h), bar.h);
+        }
         if !bar.overlaps(&cv.clip()) {
             return;
         }
@@ -898,8 +959,12 @@ impl Desktop {
         }
         let items = self.bar_items();
         let focused_app = self.focused().and_then(|id| self.windows.iter().find(|w| w.id == id)).map(|w| w.app_id.clone());
+        for (r, t, g) in self.slide_bar.ghosts(self.frame_now) {
+            self.draw_ghost(cv, r.translate(0, rise), t, &g, self.bpx(20.0, k), self.pal.text);
+        }
         for (i, it) in items.iter().enumerate() {
-            let r = it.rect;
+            let (dx, grow) = self.slide_bar.get(&self.bar_key(it.kind, i), self.frame_now);
+            let r = it.rect.translate(dx, rise);
             let hovered = self.bar_hover == Some(i) && it.kind != BarKind::Sep;
             let active = matches!(it.kind, BarKind::App(a) if focused_app.as_ref().is_some_and(|f| self.apps[a].matches(f)));
             if active {
@@ -925,7 +990,7 @@ impl Desktop {
                 BarKind::App(a) => {
                     // Symbol unter dem Zeiger wird etwas größer (federnd)
                     let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
-                    let sz = self.bpx(20.0 + 4.0 * lift, k);
+                    let sz = self.bpx((20.0 + 4.0 * lift) * grow, k).max(1);
                     apps::draw_icon(cv, &self.fonts, &self.apps[a].icon, &self.apps[a].name, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
@@ -1005,6 +1070,11 @@ impl Desktop {
         let bar = self.bar_rect();
         let entries = self.open_menu_entries();
         let h: i32 = entries.iter().map(|e| if e.act.is_some() { self.px(34.0) } else { self.px(9.0) }).sum::<i32>() + self.px(6.0) * 2;
+        if let (Overlay::Menu { which: dock::CTX, .. }, Some((_, x, y))) = (&self.overlay, &self.ctx) {
+            // Am Symbol bzw. am Zeiger, immer ganz auf dem Bildschirm
+            let (w, m) = (self.px(230.0), self.px(8.0));
+            return Rect::new((*x).clamp(m, (self.w - w - m).max(m)), (*y).clamp(m, (self.h - h - m).max(m)), w, h);
+        }
         let w = self.px(if self.classic() { 250.0 } else { 290.0 });
         let y = if self.bar_bottom() { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
         let x = match self.overlay {
@@ -1313,21 +1383,14 @@ impl Desktop {
     /// Alt+Tab / ⌘Tab: Wechsler öffnen bzw. eins weiter (rückwärts mit Umschalt)
     fn switcher_step(&mut self, back: bool, now: u64) {
         if !self.switcher_open() {
-            // Zuletzt benutzte zuerst: aktuelle Arbeitsfläche, dann die anderen
-            let mut ids: Vec<u32> = Vec::new();
-            for cur in [true, false] {
-                for w in self.windows.iter().rev() {
-                    if !w.closing && w.popup.is_none() && (w.ws == self.ws) == cur {
-                        ids.push(w.id);
-                    }
-                }
-            }
+            // Nur die aktuelle Arbeitsfläche, zuletzt benutzte zuerst
+            let ids: Vec<u32> = self.windows.iter().rev().filter(|w| !w.closing && w.popup.is_none() && w.ws == self.ws).map(|w| w.id).collect();
             if ids.is_empty() {
                 return;
             }
             let sel = if ids.len() > 1 { if back { ids.len() - 1 } else { 1 } } else { 0 };
             let open = Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(340), anim::SPRING);
-            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim::fixed(0.0), closing: false });
+            self.switcher = Some(Switcher { ids, sel, anim: open, turn: Anim::fixed(0.0), closing: false, stage: None });
             self.damage_all();
             return;
         }
@@ -1389,6 +1452,14 @@ impl Desktop {
         self.focus(id);
     }
 
+    /// Für Messungen: Wechsler öffnen („auf“), weiterdrehen („weiter“) oder Auswahl übernehmen
+    pub fn bench_switcher(&mut self, what: &str, now: u64) {
+        match what {
+            "zu" => self.switcher_commit(now),
+            _ => self.switcher_step(false, now),
+        }
+    }
+
     /// Mitte, Ringradius und Kreisgröße
     fn switcher_geo(&self, n: usize) -> (f32, f32, f32, f32) {
         let s = self.s;
@@ -1438,6 +1509,12 @@ impl Desktop {
     /// Bild kreisrund ausschneiden (Kantenglättung über den Abstand zum Rand)
     fn circle_image(src: &Image, d: i32) -> Image {
         let mut img = lucent_ui::wallpaper::cover(src, d, d);
+        Self::round_edge(&mut img);
+        img
+    }
+
+    fn round_edge(img: &mut Image) {
+        let d = img.w;
         let r = d as f32 / 2.0;
         for y in 0..d {
             for x in 0..d {
@@ -1449,74 +1526,166 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    /// Einmal alles Aufwendige zeichnen: `cv` zeigt gerade den Desktop ohne den Wechsler
+    fn switcher_stage(&self, cv: &Canvas, ids: &[u32]) -> Stage {
+        let s = self.s;
+        let (cx, cy, ring, disc_d) = self.switcher_geo(ids.len());
+        let scene = cv.snapshot(Rect::new(0, 0, self.w, self.h));
+        let mut dark = scene.clone();
+        dark.canvas().fill_rect(Rect::new(0, 0, self.w, self.h), Color::BLACK.with_alpha(0.32));
+        // Scheibe auf dem abgedunkelten Desktop zeichnen, dann kreisrund ausschneiden
+        let rad = (ring + disc_d * 0.75) as i32;
+        let margin = self.px(56.0);
+        let size = 2 * (rad + margin);
+        let (ox, oy) = (cx as i32 - rad - margin, cy as i32 - rad - margin);
+        let mut full = dark.clone();
+        {
+            let mut c = full.canvas();
+            let r = Rect::new(cx as i32 - rad, cy as i32 - rad, 2 * rad, 2 * rad);
+            c.shadow(r, rad as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
+            glass::circle(&mut c, cx as i32 as f32, cy as i32 as f32, rad as f32, &self.pal, false);
+            let rr = ring as i32;
+            c.stroke_rrect(Rect::new(cx as i32 - rr, cy as i32 - rr, 2 * rr, 2 * rr), rr as f32, 1.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.10)), false);
+        }
+        let mut disc = Image::new(size, size);
+        disc.canvas().shadow(Rect::new(margin, margin, 2 * rad, 2 * rad), rad as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
+        let cut = Self::round_cut(&full, ox + margin, oy + margin, 2 * rad);
+        disc.canvas().draw_image(&cut, margin, margin, 1.0);
+        // Knöpfe auf dem Ring: Glas, Schatten, Symbol. Der gewählte ist größer und farbig.
+        let chips = ids.iter().map(|&id| (self.switcher_chip(id, disc_d, false, &full), self.switcher_chip(id, disc_d * 1.24, true, &full))).collect();
+        Stage { scene, dark, disc, margin, chips, thumbs: ids.iter().map(|_| None).collect() }
+    }
+
+    /// Kreis mit dem Durchmesser `d` aus einem deckenden Bild
+    fn round_cut(src: &Image, x: i32, y: i32, d: i32) -> Image {
+        let mut img = Image::new(d, d);
+        img.canvas().copy_image(src, -x, -y);
+        Self::round_edge(&mut img);
         img
     }
 
+    fn switcher_chip(&self, id: u32, d: f32, chosen: bool, full: &Image) -> Image {
+        let s = self.s;
+        let d = d as i32;
+        let m = self.px(16.0);
+        let mut img = Image::new(d + 2 * m, d + 2 * m);
+        let r = Rect::new(m, m, d, d);
+        let rad = d as f32 / 2.0;
+        // Glas, wie es oben auf dem Ring aussieht
+        let (cx, cy, ring, _) = self.switcher_geo(1);
+        let (gx, gy) = (cx as i32 - d / 2, (cy - ring) as i32 - d / 2);
+        let pad = self.px(50.0);
+        let mut part = full.crop(Rect::new(gx - pad, gy - pad, d + 2 * pad, d + 2 * pad).intersect(&Rect::new(0, 0, full.w, full.h)));
+        let (px, py) = (gx - (gx - pad).max(0), gy - (gy - pad).max(0));
+        glass::circle(&mut part.canvas(), px as f32 + rad, py as f32 + rad, rad, &self.pal, true);
+        let glas = Self::round_cut(&part, px, py, d);
+        let mut c = img.canvas();
+        c.shadow(r, rad, 10.0 * s, 3.0 * s, Color::BLACK.with_alpha(0.35));
+        c.draw_image(&glas, m, m, 1.0);
+        if chosen {
+            c.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.85)), false);
+            c.stroke_rrect(r.inset(-self.px(3.0)), rad + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent), false);
+        }
+        let app = self.windows.iter().find(|w| w.id == id).and_then(|w| self.apps.iter().position(|a| a.matches(&w.app_id)));
+        let isz = (d as f32 * 0.56) as i32;
+        self.draw_window_icon(&mut c, id, app, m + (d - isz) / 2, m + (d - isz) / 2, isz);
+        img
+    }
+
+    /// Steht der Wechsler offen und ist sein Hintergrund fertig? Dann braucht darunter nichts gezeichnet zu werden.
+    fn switcher_covers(&self) -> bool {
+        self.switcher.as_ref().is_some_and(|s| !s.closing && s.stage.as_ref().is_some_and(|b| (b.scene.w, b.scene.h) == (self.w, self.h)))
+    }
+
     fn draw_switcher(&mut self, cv: &mut Canvas, now: u64) {
-        let Some(sw) = &self.switcher else { return };
-        let (ids, sel, t, turn) = (sw.ids.clone(), sw.sel, sw.anim.value(now), sw.turn.value(now));
+        let Some(mut sw) = self.switcher.take() else { return };
+        if sw.stage.as_ref().is_none_or(|b| (b.scene.w, b.scene.h) != (self.w, self.h)) {
+            sw.stage = Some(self.switcher_stage(cv, &sw.ids));
+        }
+        if let Some(stage) = &mut sw.stage {
+            self.paint_switcher(cv, now, (&sw.ids, sw.sel, sw.anim.value(now), sw.turn.value(now), sw.closing), stage);
+        }
+        self.switcher = Some(sw);
+    }
+
+    fn paint_switcher(&self, cv: &mut Canvas, now: u64, (ids, sel, t, turn, closing): (&[u32], usize, f32, f32, bool), stage: &mut Stage) {
+        let _ = now;
         let n = ids.len();
         let s = self.s;
         let (cx, cy, ring, disc) = self.switcher_geo(n);
         let op = t.clamp(0.0, 1.0);
-        // Bildschirm leicht abdunkeln, damit der Ring hervortritt
-        cv.fill_rect(cv.clip(), Color::BLACK.with_alpha(0.32 * op));
-        // Glasscheibe hinter dem Ring
+        let clip = cv.clip();
+        // Bildschirm leicht abdunkeln, damit der Ring hervortritt. Beim Schließen lebt der Desktop schon wieder.
+        if closing {
+            cv.fill_rect(clip, Color::BLACK.with_alpha(0.32 * op));
+        } else if op >= 1.0 {
+            cv.copy_image(&stage.dark, 0, 0);
+        } else {
+            for y in clip.y..clip.bottom() {
+                let (a, b) = ((y * self.w + clip.x) as usize, (y * cv.stride + clip.x) as usize);
+                let n = clip.w as usize;
+                lucent_ui::rows::mix(&mut cv.px[b..b + n], &stage.scene.px[a..a + n], &stage.dark.px[a..a + n], (op * 256.0) as u32);
+            }
+        }
+        // Glasscheibe hinter dem Ring, wächst beim Öffnen
         let spread = 0.7 + 0.3 * t;
-        let back_r = ((ring + disc * 0.75) * spread) as i32;
-        if back_r > 4 {
-            let br = Rect::new(cx as i32 - back_r, cy as i32 - back_r, 2 * back_r, 2 * back_r);
-            let before = if op < 1.0 { Some(cv.snapshot(br)) } else { None };
-            cv.shadow(br, back_r as f32, 40.0 * s, 10.0 * s, Color::BLACK.with_alpha(0.35));
-            glass::circle(cv, cx, cy, back_r as f32, &self.pal, false);
-            // Kreisbahn, auf der die Fenster liegen
-            let rr = (ring * spread) as i32;
-            let track = Rect::new(cx as i32 - rr, cy as i32 - rr, 2 * rr, 2 * rr);
-            cv.stroke_rrect(track, rr as f32, 1.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.10)), false);
-            if let Some(b) = before {
-                fade_over(cv, &b, br, op);
+        let put = |cv: &mut Canvas, img: &Image, x: f32, y: f32, k: f32, o: f32| {
+            if (k - 1.0).abs() < 0.004 {
+                return cv.draw_image(img, (x - img.w as f32 / 2.0).round() as i32, (y - img.h as f32 / 2.0).round() as i32, o);
+            }
+            let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
+            cv.draw_image_scaled(img, Rect::new((x - w as f32 / 2.0).round() as i32, (y - h as f32 / 2.0).round() as i32, w, h), o);
+        };
+        debug_assert!(stage.margin > 0);
+        put(cv, &stage.disc, cx, cy, spread, op);
+        // Große Vorschau in der Mitte: beim Weiterschalten blendet sie weich über
+        let center_d = (ring * 1.18) as i32;
+        let near = (1.0 - turn.abs()).clamp(0.0, 1.0);
+        let prev = (sel as i32 + if turn < 0.0 { -1 } else { 1 }).rem_euclid(n as i32) as usize;
+        for (i, o) in [(prev, if n > 1 && near < 1.0 { 1.0 } else { 0.0 }), (sel, near)] {
+            if o <= 0.0 {
+                continue;
+            }
+            if stage.thumbs[i].is_none() {
+                stage.thumbs[i] = self.windows.iter().find(|w| w.id == ids[i]).and_then(|w| w.content.as_ref()).map(|c| Self::circle_image(c, center_d));
+            }
+            match &stage.thumbs[i] {
+                Some(img) => put(cv, img, cx, cy, spread, op * o),
+                None => cv.fill_circle(cx, cy, center_d as f32 * spread / 2.0, self.pal.fg.with_alpha(0.08 * op * o)),
             }
         }
-        // Große Vorschau des gewählten Fensters in der Mitte
-        let sel_id = ids[sel];
-        let center_d = (ring * 1.18 * spread) as i32;
-        if center_d > 8 {
-            let thumb = self.windows.iter().find(|w| w.id == sel_id).and_then(|w| w.content.as_ref()).map(|c| Self::circle_image(c, center_d));
-            let (x0, y0) = (cx as i32 - center_d / 2, cy as i32 - center_d / 2);
-            match thumb {
-                Some(img) => cv.draw_image(&img, x0, y0, op),
-                None => cv.fill_circle(cx, cy, center_d as f32 / 2.0, self.pal.fg.with_alpha(0.08 * op)),
-            }
-            let rr = Rect::new(x0, y0, center_d, center_d);
-            cv.stroke_rrect(rr.inset(-self.px(3.0)), center_d as f32 / 2.0 + 3.0 * s, 2.5 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
-        }
-        // Fenster als Kreise auf dem Ring
-        for i in 0..n {
+        let cd = (center_d as f32 * spread) as i32;
+        let rr = Rect::new(cx as i32 - cd / 2, cy as i32 - cd / 2, cd, cd);
+        cv.stroke_rrect(rr.inset(-self.px(3.0)), cd as f32 / 2.0 + 3.0 * s, 2.5 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+        // Fenster als Kreise auf dem Ring; wer oben ankommt, wächst und färbt sich
+        for (i, (calm, chosen)) in stage.chips.iter().enumerate() {
             let (px, py) = self.switcher_pos(i, sel, n, turn, spread);
-            let chosen = i == sel;
-            let d = if chosen { disc * 1.24 } else { disc };
-            let w = self.windows.iter().find(|w| w.id == ids[i]);
-            let app = w.and_then(|w| self.apps.iter().position(|a| a.matches(&w.app_id)));
-            let r = Rect::new((px - d / 2.0) as i32, (py - d / 2.0) as i32, d as i32, d as i32);
-            cv.shadow(r, d / 2.0, 10.0 * s, 3.0 * s, Color::BLACK.with_alpha(0.35 * op));
-            glass::circle(cv, px, py, d / 2.0, &self.pal, true);
-            if chosen {
-                cv.fill_rrect(r, d / 2.0, &Paint::Solid(self.pal.accent.with_alpha(0.85 * op)), false);
-                cv.stroke_rrect(r.inset(-self.px(3.0)), d / 2.0 + 3.0 * s, 2.0 * s, &Paint::Solid(self.pal.accent.mul_alpha(op)), false);
+            let k = (i as f32 - sel as f32 - turn).rem_euclid(n as f32);
+            let top = if n == 1 { 1.0 } else { (1.0 - k.min(n as f32 - k)).clamp(0.0, 1.0) };
+            let size = disc * (1.0 + 0.24 * top);
+            if top < 1.0 {
+                put(cv, calm, px, py, size / disc, op);
             }
-            let isz = (d * 0.56) as i32;
-            self.draw_window_icon(cv, ids[i], app, px as i32 - isz / 2, py as i32 - isz / 2, isz);
+            if top > 0.0 {
+                put(cv, chosen, px, py, size / (disc * 1.24), op * top);
+            }
         }
         // Titel unter dem Ring
-        let title = self.windows.iter().find(|w| w.id == sel_id).map(|w| w.title.clone()).unwrap_or_default();
+        let title = self.windows.iter().find(|w| w.id == ids[sel]).map(|w| w.title.clone()).unwrap_or_default();
         if let Some(f) = self.fonts.bold() {
             let fs = 15.0 * s;
             let t = f.ellipsize(&title, fs, ring * 1.6);
             let tw = f.measure(&t, fs);
             let ty = cy + (ring + disc * 0.75) * spread + 44.0 * s;
             let pill = Rect::new((cx - tw / 2.0) as i32 - self.px(14.0), (ty - fs) as i32 - self.px(6.0), tw as i32 + self.px(28.0), (fs * 1.4) as i32 + self.px(10.0));
+            let before = (op < 1.0).then(|| cv.snapshot(pill));
             glass::panel(cv, pill, pill.h as f32 / 2.0, &self.pal, true);
-            f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text.mul_alpha(op));
+            f.draw(cv, cx - tw / 2.0, ty, &t, fs, self.pal.text);
+            if let Some(b) = before {
+                fade_over(cv, &b, pill, op);
+            }
         }
     }
 
@@ -1578,14 +1747,15 @@ impl Desktop {
             frame: Rect::new(x, y, fw, fh),
             content: None,
             opaque: false,
-            open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(420), anim::SPRING),
+            open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(OPEN_MS), anim::FLUID),
             minimized: false,
             min_target: (0, 0),
-            fly: false,
+            fly: true,
             off: [Anim::fixed(0.0); 4],
             shown: None,
             moving: false,
             icon: None,
+            genie: None,
             closing: false,
             ws: self.ws,
             tile: Tile::Free,
@@ -1595,6 +1765,11 @@ impl Desktop {
             popup: None,
             pending: None,
         });
+        // Das Symbol steht erst jetzt im Dock
+        let spot = self.icon_spot(app_id);
+        if let Some(w) = self.windows.last_mut() {
+            w.min_target = spot;
+        }
         self.damage_window(id);
         self.bar_changed();
         self.retile();
@@ -1621,6 +1796,7 @@ impl Desktop {
             shown: None,
             moving: false,
             icon: None,
+            genie: None,
             closing: false,
             ws,
             tile: Tile::Free,
@@ -1702,7 +1878,8 @@ impl Desktop {
     }
 
     pub fn remove_window(&mut self, id: u32, now: u64) {
-        let dur = self.anim_ms(200);
+        let dur = self.anim_ms(CLOSE_MS);
+        let spot = self.windows.iter().find(|w| w.id == id).map(|w| w.app_id.clone()).map(|a| self.icon_spot(&a));
         let popup_dur = self.anim_ms(90);
         let ids: Vec<u32> = self.windows.iter().filter(|w| w.id == id || w.popup == Some(id)).map(|w| w.id).collect();
         for i in &ids {
@@ -1710,7 +1887,8 @@ impl Desktop {
                 if !w.closing {
                     w.closing = true;
                     let d = if w.popup.is_some() { popup_dur } else { dur };
-                    w.fly = w.minimized;
+                    w.fly = w.popup.is_none();
+                    w.min_target = spot.unwrap_or(w.min_target);
                     w.open.go(0.0, now, d, anim::EXIT);
                 }
             }
@@ -1910,7 +2088,7 @@ impl Desktop {
             && matches!(self.overlay, Overlay::None)
             && self.switcher.is_none()
             && self.mode_confirm.is_none()
-            && self.news.is_none()
+            && !self.news_open()
             && self.notes.list.is_empty()
             && self.snap.is_none()
             && self.dim.value(now) <= 0.001
@@ -2218,7 +2396,7 @@ impl Desktop {
         if self.shot.is_some() {
             return 8; // Fadenkreuz
         }
-        if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news.is_some() || self.mode_confirm.is_some() {
+        if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news_open() || self.mode_confirm.is_some() {
             return 1;
         }
         let by_edges = |e: u8| match e {
@@ -2296,7 +2474,7 @@ impl Desktop {
         }
     }
 
-    fn focus(&mut self, id: u32) {
+    pub fn focus(&mut self, id: u32) {
         if let Some(i) = self.windows.iter().position(|w| w.id == id) {
             if i + 1 != self.windows.len() {
                 let w = self.windows.remove(i);
@@ -2310,7 +2488,8 @@ impl Desktop {
 
     fn damage_window(&mut self, id: u32) {
         if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-            let pad = self.px(48.0);
+            // Unterwegs ist das Bild bis zum Rand deckend: Glas daneben zeigt es weichgezeichnet mit
+            let pad = self.px(if w.fly { 110.0 } else { 48.0 });
             let mut r = w.frame.inset(-pad);
             if w.fly {
                 // Weg bis zum Leisten-Symbol
@@ -2321,6 +2500,7 @@ impl Desktop {
     }
 
     fn bar_changed(&mut self) {
+        self.sync_bars(self.now());
         // Leiste kann breiter/schmaler werden: großzügig neu zeichnen.
         let b = self.bar_rect();
         let r = Rect::new(0, b.y - self.px(20.0), self.w, b.h + self.px(40.0));
@@ -2359,16 +2539,9 @@ impl Desktop {
 
     /// In die Leiste verkleinern
     pub fn minimize(&mut self, id: u32, now: u64) {
-        let target = {
-            let Some(w) = self.windows.iter().find(|w| w.id == id) else { return };
-            let app = w.app_id.clone();
-            self.bar_items()
-                .into_iter()
-                .find(|it| matches!(it.kind, BarKind::App(a) if self.apps[a].matches(&app)))
-                .map(|it| (it.rect.x + it.rect.w / 2, it.rect.y + it.rect.h / 2))
-                .unwrap_or_else(|| { let b = if self.classic() { self.bar_rect() } else { self.dock_rect() }; (b.x + b.w / 2, b.y + b.h / 2) })
-        };
-        let d = self.anim_ms(360);
+        let Some(app) = self.windows.iter().find(|w| w.id == id).map(|w| w.app_id.clone()) else { return };
+        let target = self.icon_spot(&app);
+        let d = self.anim_ms(CLOSE_MS);
         self.damage_window(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             if w.minimized || w.closing {
@@ -2388,11 +2561,14 @@ impl Desktop {
 
     /// Verkleinertes Fenster zurückholen (oder einfach nach vorn)
     pub fn restore(&mut self, id: u32, now: u64) {
-        let d = self.anim_ms(420);
+        let d = self.anim_ms(OPEN_MS);
+        let spot = self.windows.iter().find(|w| w.id == id && w.minimized).map(|w| w.app_id.clone()).map(|a| self.icon_spot(&a));
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             if w.minimized {
                 w.minimized = false;
-                w.open.go(1.0, now, d, anim::SOFT);
+                w.fly = true;
+                w.min_target = spot.unwrap_or(w.min_target);
+                w.open.go(1.0, now, d, anim::FLUID);
             }
         }
         self.focus(id);
@@ -2464,6 +2640,9 @@ impl Desktop {
     }
 
     fn draw_window(&mut self, cv: &mut Canvas, idx: usize, now: u64) {
+        if self.windows[idx].flying(now) && self.windows[idx].popup.is_none() {
+            return self.draw_genie(cv, idx, now);
+        }
         let s = self.s;
         let focused = self.focused();
         let (frame, title, id, open, content_some, decorated, popup) = {
@@ -2473,21 +2652,14 @@ impl Desktop {
             (f, w.title.clone(), w.id, w.open.value(now), w.content.is_some(), w.framed(), w.popup.is_some())
         };
         let active = focused == Some(id);
-        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) && !self.windows[idx].flying(now) {
+        if !frame.inset(-self.px(48.0)).overlaps(&cv.clip()) {
             return;
         }
-        let (minimized, target) = (self.windows[idx].flying(now), self.windows[idx].min_target);
-        // Verkleinern: zum Symbol in der Leiste fliegen und dabei schrumpfen
-        let scale = if minimized { 0.08 + 0.92 * open } else { 0.86 + 0.14 * open };
-        let opacity = if minimized { (open * 1.4).clamp(0.0, 1.0) } else { open.clamp(0.0, 1.0) };
+        let scale = 0.86 + 0.14 * open;
+        let opacity = open.clamp(0.0, 1.0);
         let fw = (frame.w as f32 * scale) as i32;
         let fh = (frame.h as f32 * scale) as i32;
-        let (mut cx, mut cy) = (frame.x + frame.w / 2, frame.y + frame.h / 2);
-        if minimized {
-            let t = 1.0 - open;
-            cx += ((target.0 - cx) as f32 * t) as i32;
-            cy += ((target.1 - cy) as f32 * t) as i32;
-        }
+        let (cx, cy) = (frame.x + frame.w / 2, frame.y + frame.h / 2);
         let r = Rect::new(cx - fw / 2, cy - fh / 2, fw, fh);
         let radius = self.settings.num("windows.radius", 14.0) * s * scale;
         let before = if opacity < 0.999 { Some(cv.snapshot(r.inset(-self.px(48.0)))) } else { None };
@@ -2698,11 +2870,16 @@ impl Desktop {
     fn render_in(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
         cv.set_clip(damage);
         let hidden = self.splash.as_ref().is_some_and(|s| s.covers(now));
-        let covered = hidden || self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
+        let big = self.entering_big();
+        let covered = hidden || !big && self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
         let full = self.covering(now).map(|w| w.id);
-        if !covered {
-            if full.is_none() {
+        if !covered && self.switcher_covers() {
+            self.draw_switcher(cv, now);
+        } else if !covered {
+            if big {
+                self.draw_enter_back(cv, now);
+            } else if full.is_none() {
                 cv.copy_image(&self.wallpaper, 0, 0);
             }
             if let Some((_, r)) = self.snap {
@@ -2744,7 +2921,9 @@ impl Desktop {
             self.draw_overlay(cv, now);
             self.draw_switcher(cv, now);
             self.draw_mode_confirm(cv);
-            self.draw_news(cv);
+            if !big {
+                self.draw_news(cv);
+            }
         }
         if !covered {
             let geo = self.notes_geo();
@@ -2760,7 +2939,10 @@ impl Desktop {
         if let Some(l) = self.lock.as_ref().filter(|_| !hidden) {
             let t = now_unix();
             let local = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
-            l.draw(cv, &self.fonts, &mut self.icons, self.pal.accent, self.s, &local, now);
+            l.draw(cv, &self.fonts, &mut self.icons, self.pal.accent, self.s, &local, big, now);
+        }
+        if big {
+            self.draw_enter_word(cv, now);
         }
         if let Some(sp) = &self.splash {
             sp.draw(cv, &self.fonts, self.s, now);
@@ -2797,12 +2979,17 @@ impl Desktop {
             self.damage_all();
             any = true;
         }
+        any |= self.enter_tick(now);
         any |= self.overview_tick(now);
         if self.center_scroll.running(now) {
             self.overlay_damage();
             any = true;
         }
-        if self.news_scroll.running(now) {
+        if self.news_leaving && !self.news_anim.running(now) {
+            (self.news, self.news_leaving) = (None, false);
+            self.damage_all();
+        }
+        if self.news.is_some() && (self.news_scroll.running(now) || self.news_anim.running(now)) {
             self.damage_all();
             any = true;
         }
@@ -2853,7 +3040,10 @@ impl Desktop {
             self.dock_strip_damage();
             any = true;
         }
-        if self.bar_lift.1.running(now) || self.bar_drop.1.running(now) {
+        self.sync_bars(now);
+        let slide = self.slide_bar.running(now) || self.slide_dock.running(now);
+        // Nach der Bewegung noch ein Bild in Ruhe
+        if std::mem::replace(&mut self.slide_moving, slide) || slide || self.bar_lift.1.running(now) || self.bar_drop.1.running(now) {
             self.bar_changed();
             any = true;
         }
@@ -2872,8 +3062,9 @@ impl Desktop {
             if open || last {
                 self.damage_window(id);
             }
-            if last && !self.windows[i].minimized {
-                self.windows[i].fly = false;
+            if last {
+                self.windows[i].genie = None;
+                self.windows[i].fly = self.windows[i].minimized;
             }
             any |= run || open;
         }
@@ -2984,7 +3175,7 @@ impl Desktop {
         self.peek_motion(x, y, now);
         // Hover in der Leiste
         let items = self.bar_items();
-        let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && it.kind != BarKind::Sep);
+        let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && !matches!(it.kind, BarKind::Sep | BarKind::Space));
         if hover != self.bar_hover {
             self.bar_hover = hover;
             let (now, ms) = (self.now(), self.anim_ms(260));
@@ -3081,7 +3272,7 @@ impl Desktop {
             }
             return;
         }
-        if self.news.is_some() {
+        if self.news_open() {
             if pressed && code == 0x110 {
                 let p = self.pointer;
                 self.news_input(Some(p), None);
@@ -3168,6 +3359,9 @@ impl Desktop {
                 None => {}
             }
         }
+        if code == 0x111 && self.quick_kind() == Some(QuickKind::Apps) && self.quick_context(x, y, now) {
+            return;
+        }
         // Offenes Menü / Suche
         match self.overlay {
             Overlay::Quick { kind, .. } => {
@@ -3236,6 +3430,10 @@ impl Desktop {
                 BarKind::Search => self.open_search(now),
                 BarKind::Clock => self.open_quick(QuickKind::Center, now),
                 BarKind::Menu(m) => self.open_menu_of(m, now),
+                BarKind::TrayApp(i) if code == 0x111 => {
+                    let key = self.tray[i].key.clone();
+                    self.open_context(dock::Ctx::Tray(key), it.rect.x, it.rect.bottom() + self.px(4.0), now);
+                }
                 BarKind::TrayApp(i) => self.tray_click(i, now),
                 BarKind::Downloads | BarKind::Trash => {
                     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into());
@@ -3320,7 +3518,7 @@ impl Desktop {
         if self.lock.is_some() || self.shot.is_some() {
             return;
         }
-        if self.news.is_some() {
+        if self.news_open() {
             self.news_wheel(dy);
             return;
         }
@@ -3576,23 +3774,8 @@ impl Desktop {
                 Some(id) => self.actions.push(Action::KeyToClient(id, code, pressed)),
                 None => self.actions.push(Action::ModKey(code, pressed)),
             }
-            if code == 125 || code == 126 {
-                if pressed {
-                    self.super_alone = true;
-                } else if self.super_alone {
-                    // Super allein gedrückt: Suche öffnen/schließen
-                    self.super_alone = false;
-                    if matches!(self.overlay, Overlay::Search { .. }) && !self.ov_closing {
-                        self.close_overlay(now);
-                    } else {
-                        self.open_search(now);
-                    }
-                    return true;
-                }
-            }
             return false;
         }
-        self.super_alone = false;
         let key = keymap::translate(self.layout, code, &self.mods);
         if self.mode_confirm.is_some() {
             if pressed {
@@ -3600,7 +3783,7 @@ impl Desktop {
             }
             return true;
         }
-        if self.news.is_some() {
+        if self.news_open() {
             if pressed {
                 self.news_input(None, Some(key));
             }
@@ -3623,10 +3806,6 @@ impl Desktop {
             match key {
                 Key::Char('n') | Key::Char('N') => {
                     self.open_quick(QuickKind::Center, now);
-                    return true;
-                }
-                Key::Char(' ') => {
-                    self.open_search(now);
                     return true;
                 }
                 Key::Enter => {
@@ -3903,6 +4082,14 @@ impl Desktop {
         }
     }
 
+    /// Das erste Bild ist wirklich auf dem Monitor: Er braucht nach dem Umschalten noch einen
+    /// Moment, bis er etwas zeigt. Erst dann fängt der Schriftzug an.
+    pub fn splash_visible(&mut self, now: u64) {
+        if self.splash.is_some() {
+            self.start_splash(now + 900);
+        }
+    }
+
     pub fn splash_open(&self) -> bool {
         self.splash.is_some()
     }
@@ -3913,7 +4100,6 @@ impl Desktop {
         }
         self.overlay = Overlay::None;
         self.drag = None;
-        self.super_alone = false;
         let animate = animate && self.settings.bool("anim.enabled");
         self.lock = Some(Lock::new(&self.wallpaper, has_pw, now, animate));
         self.actions.push(Action::Focus(None));
@@ -3953,6 +4139,7 @@ impl Desktop {
             "ok" => {
                 if self.settings.bool("anim.enabled") {
                     l.leave(now);
+                    self.start_enter(true, now);
                 } else {
                     self.lock = None;
                 }
@@ -3966,6 +4153,12 @@ impl Desktop {
 
     /// Für die Vorschau: Sperrbildschirm mit eingetipptem Passwort.
     /// Für die Vorschau: Anmeldung ohne Passwort
+    /// Nach dem Anmelden, zur Zeit `at`
+    pub fn preview_enter(&mut self, at: u64) {
+        self.lock(false, 0, false);
+        self.unlock_result("ok", at);
+    }
+
     pub fn preview_login(&mut self) {
         self.lock(false, 0, false);
         if let Some(l) = &mut self.lock {
@@ -4006,6 +4199,7 @@ impl Desktop {
     }
     pub fn finish_animations(&mut self) {
         self.ov_anim = Anim::fixed(1.0);
+        self.news_anim = Anim::fixed(1.0);
         self.control.reset_motion();
         self.ws_anim = Anim::fixed(1.0);
         if let Some(sw) = &mut self.switcher {
@@ -4425,6 +4619,81 @@ mod tiling_tests {
 #[cfg(test)]
 mod wechsler_tests {
     use super::*;
+
+    #[test]
+    fn alt_tab_bleibt_auf_der_arbeitsflaeche() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "false");
+        d.settings.set("anim.enabled", "false");
+        let a = d.add_window("A", "files", 400, 300, true, 0);
+        d.switch_ws(1);
+        let b = d.add_window("B", "settings", 400, 300, true, 0);
+        let c = d.add_window("C", "terminal", 400, 300, true, 0);
+        d.key(56, true, 0);
+        d.key(15, true, 0);
+        let mut ids = d.switcher.as_ref().unwrap().ids.clone();
+        ids.sort();
+        assert_eq!(ids, [b, c], "A liegt auf einer anderen Arbeitsfläche");
+        d.key(56, false, 0);
+        assert_eq!((d.focused(), d.ws), (Some(b), 1));
+        // Leere Arbeitsfläche: nichts zu wechseln
+        d.switch_ws(2);
+        d.key(56, true, 1);
+        d.key(15, true, 1);
+        assert!(!d.switcher_open());
+        let _ = a;
+    }
+
+    #[test]
+    fn suche_nur_mit_alt_r() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "false");
+        for code in [125, 126] {
+            d.key(code, true, 0);
+            d.key(code, false, 0);
+            assert!(matches!(d.overlay, Overlay::None), "Windows-Taste allein tut nichts");
+        }
+        d.key(56, true, 1);
+        d.key(19, true, 1);
+        d.key(19, false, 1);
+        d.key(56, false, 1);
+        assert!(matches!(d.overlay, Overlay::Search { .. }));
+        d.key(1, true, 2);
+        assert!(d.ov_closing);
+    }
+
+    #[test]
+    fn neuigkeiten_kommen_und_gehen_weich() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.show_news(News::parse("1", "0.6.2", "## Heute\n- Punkt\n").unwrap());
+        assert!(d.news_open());
+        let now = d.now();
+        assert!(d.animating(now));
+        d.key(28, true, now);
+        // Schon nicht mehr bedienbar, aber noch zu sehen; „gesehen“ wird genau einmal gemeldet
+        d.key(28, true, now);
+        assert!(!d.news_open() && d.news.is_some());
+        assert_eq!(d.actions.iter().filter(|a| matches!(a, Action::NewsSeen(_))).count(), 1);
+        d.animating(now + 5000);
+        assert!(d.news.is_none());
+    }
+
+    #[test]
+    fn menueleiste_mitte_und_abstand() {
+        let mut d = Desktop::new(1920, 1080, "/gibt/es/nicht");
+        let at = |d: &Desktop, k| d.menu_items().into_iter().find(|i| i.kind == k).unwrap().rect;
+        // Zwei füllende Abstandhalter: die Uhr steht in der Bildschirmmitte, obwohl links mehr liegt
+        d.settings.set("bar.menu_layout", "logo,search,clipboard,flex,clock,flex,control");
+        let r = at(&d, BarKind::Clock);
+        assert!((r.x + r.w / 2 - 960).abs() <= 1, "{r:?}");
+        let c = at(&d, BarKind::Control);
+        assert!(c.right() > 1900 && c.right() <= 1920, "{c:?}");
+        // Fester Abstand verschiebt um genau seine Breite
+        d.settings.set("bar.menu_layout", "logo,clock");
+        let x = at(&d, BarKind::Clock).x;
+        d.settings.set("bar.menu_layout", "logo,space:40,clock");
+        assert_eq!(at(&d, BarKind::Clock).x - x, d.px(40.0));
+    }
 
     #[test]
     fn alt_tab_im_kreis() {

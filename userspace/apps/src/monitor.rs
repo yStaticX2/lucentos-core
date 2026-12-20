@@ -15,6 +15,7 @@ const FORCE: u32 = 6;
 const LIST: u32 = 7;
 const SORT: u32 = 10; // 10..13
 const STEP: u32 = 900;
+const PAGE: u32 = 901;
 const CORE: u32 = 910;
 const ROW: u32 = 10_000;
 const EVERY: u64 = 1500;
@@ -53,6 +54,8 @@ impl Graph {
 #[derive(Default)]
 pub struct Monitor {
     tab: usize,
+    /// Zuletzt gezeichneter Reiter
+    shown: usize,
     at: u64,
     /// (beschäftigt, gesamt) je Kern, zuerst alle zusammen
     cpu_old: Vec<(u64, u64)>,
@@ -135,7 +138,7 @@ impl Monitor {
     }
 
     pub fn demo(list: bool) -> Monitor {
-        let mut m = Monitor { sort: 1, frozen: true, tab: list as usize, ..Default::default() };
+        let mut m = Monitor { sort: 1, frozen: true, tab: list as usize, shown: list as usize, ..Default::default() };
         let wave = |g: &mut Graph, a: f32, b: f32, f: f32| (0..KEEP).for_each(|i| g.push((a + b * ((i as f32 * f).sin() + (i as f32 * f * 2.7).sin() * 0.4)).max(0.0)));
         wave(&mut m.cpu, 0.32, 0.12, 0.3);
         wave(&mut m.gpu, 0.68, 0.16, 0.21);
@@ -339,10 +342,15 @@ impl App for Monitor {
         let pal = ui.pal.clone();
         ui.segments(cv, rect(14.0, 11.0, 240.0, 30.0), &["Übersicht", "Programme"], self.tab, TABS);
         let shift = ui.glide(STEP, 0.0).clamp(0.0, 1.0);
+        if self.shown != self.tab {
+            self.shown = self.tab;
+            ui.kick(PAGE, 1.0);
+        }
+        let (dy, arrival) = ui.arrive(cv, PAGE, rect(0.0, 46.0, w, h - 46.0), 22.0);
         if self.tab == 0 {
             let gap = 12.0;
-            let (top, cw) = (54.0, (w - 28.0 - gap) / 2.0);
-            let ch = ((h - top - 14.0 - 2.0 * gap) / 3.0).max(100.0);
+            let (top, cw) = (54.0 + dy, (w - 28.0 - gap) / 2.0);
+            let ch = ((h - 54.0 - 14.0 - 2.0 * gap) / 3.0).max(100.0);
             let at = |c: usize, r: usize| rect(14.0 + c as f32 * (cw + gap), top + r as f32 * (ch + gap), cw, ch);
             let pc = |v: f32| format!("{:.0} %", v * 100.0);
             let deg = |t: Option<f32>| t.map(|t| format!("{t:.0} °C")).unwrap_or_default();
@@ -375,6 +383,7 @@ impl App for Monitor {
                 let vh = (bh * v).max(3.0);
                 ui.round(cv, rect(x + g, base + bh - vh, bw - 2.0 * g, vh), 4.0, if v > 0.85 { ORANGE } else { pal.accent });
             }
+            arrival.settle(cv);
             return;
         }
 
@@ -394,16 +403,16 @@ impl App for Monitor {
         let pos = ui.scroller(LIST, list, content);
         ui.clip(cv, list);
         for (n, &i) in show.iter().enumerate() {
-            let y = 82.0 - pos + n as f32 * ROW_H;
+            let y = 82.0 - pos + dy + n as f32 * ROW_H;
             let r = rect(10.0, y, w - 20.0, ROW_H - 2.0);
             if !r.overlaps(&list) {
                 continue;
             }
             let p = self.procs[i].clone();
             let sel = self.selected == Some((p.pid, p.start));
-            let hot = ui.hover == Some(ROW + i as u32);
-            if sel || hot {
-                ui.round(cv, r, 8.0, if sel { pal.accent.with_alpha(0.85) } else { pal.hover.mul_alpha(0.7) });
+            let g = ui.glow(ROW + i as u32);
+            if sel || g > 0.01 {
+                ui.round(cv, r, 8.0, if sel { pal.accent.with_alpha(0.85) } else { pal.hover.mul_alpha(0.7 * g) });
             }
             let c = if sel { Color::WHITE } else if p.mine { pal.text } else { pal.text_dim };
             let cell = |k: usize| rect(cols[k].0, y, cols[k].1, ROW_H - 2.0);
@@ -423,6 +432,7 @@ impl App for Monitor {
             ui.button(cv, rect(w - 280.0, h - 42.0, 130.0, 32.0), "Sofort beenden", FORCE, false);
             ui.button(cv, rect(w - 142.0, h - 42.0, 128.0, 32.0), "Beenden", END, true);
         }
+        arrival.settle(cv);
     }
 
     fn press(&mut self, ui: &mut Ui, id: u32) {

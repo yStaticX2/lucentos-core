@@ -44,7 +44,7 @@ done
 sleep 30
 shot desktop
 mon "sendkey ret"; sleep 3; mon "sendkey ret"; sleep 3  # anmelden, dann Fenster „wurde aktualisiert“ schließen
-mon "sendkey meta_l"; sleep 4; tippe t e; sleep 4; mon "sendkey ret"; sleep 20
+mon "sendkey alt-r"; sleep 4; tippe t e; sleep 4; mon "sendkey ret"; sleep 20
 tippe f e t c h ret
 sleep 10
 shot terminal

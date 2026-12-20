@@ -302,7 +302,12 @@ fn write_status(links: &[Link], clock_ok: bool, wifi: Option<&wifi::dev::Wifi>) 
                 s.push_str("clock=synced\n");
             }
             let resolv: String = lease.dns.iter().map(|d| format!("nameserver {}\n", dhcp::fmt_ip(*d))).collect();
-            write_atomic(&resolv_path(), &resolv);
+            // Die zweite Datei liest der Arch-Container (siehe lucent-box), /run sieht er immer aktuell
+            for p in [resolv_path(), format!("{}/resolv.conf", run_dir())] {
+                if std::fs::read_to_string(&p).ok().as_deref() != Some(resolv.as_str()) {
+                    write_atomic(&p, &resolv);
+                }
+            }
         }
         None => {
             let connecting = links.iter().any(|l| !matches!(l.state, State::Down));

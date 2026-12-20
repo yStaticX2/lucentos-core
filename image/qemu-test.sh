@@ -70,8 +70,8 @@ sleep 3
 mon "sendkey ret"
 sleep 2
 
-# Super-Taste allein öffnet die Suche, dann „te“ tippen.
-mon "sendkey meta_l"
+# Alt+R öffnet die Suche, dann „te“ tippen.
+mon "sendkey alt-r"
 sleep 2
 mon "sendkey t"
 mon "sendkey e"
@@ -151,7 +151,7 @@ sleep 3
 shot entsperrt
 
 # Ruhemodus über die Suche, mit dem Netzschalter wecken: danach gesperrt, Bild und Netz wieder da
-mon "sendkey meta_l"; sleep 2
+mon "sendkey alt-r"; sleep 2
 tippe r u h e m ret
 zustand() { printf 'info status\n' | socat -t 2 - UNIX-CONNECT:"$MON" | tr -d '\r' | grep -a 'VM status'; }
 for _ in $(seq 30); do zustand | grep -q suspended && break; sleep 1; done

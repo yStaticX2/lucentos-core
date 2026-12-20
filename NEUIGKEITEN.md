@@ -4,6 +4,18 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 20.12.2026
+- Wunderlampe: Fenster kommen beim Öffnen aus ihrem Symbol im Dock heraus und verschwinden beim Schließen und Verkleinern wieder darin
+- Neue große Animation nach dem Einschalten und Anmelden
+- Überall weiche Bewegungen: Dock und Leiste werden sanft breiter und schmaler, dazu Einstellungen, Dateien, Notizen, Kalender, Aufgabenmanager und Terminal
+- Menüleiste oben anpassen: Teile umsortieren, weglassen und Abstandhalter einfügen (Einstellungen → Leiste)
+- Rechtsklick auf eine Hintergrund-App in der Leiste: öffnen oder beenden
+- Apps von Flathub zeigen jetzt ihre echten Symbole statt Buchstaben
+- Updates zeigen beim Herunterladen einen Ladebalken mit Restzeit
+- Die Suche öffnet jetzt nur noch mit Alt+R, die Windows-Taste allein tut nichts mehr
+- Alt+Tab ist flüssig und zeigt nur die Fenster der aktuellen Arbeitsfläche
+- WLAN: Nach einem kurzen Abbruch bleibt der PC auf dem schnellen 5-GHz-Band und kehrt von 2,4 GHz von selbst dorthin zurück. Band und Abbrüche stehen unter Einstellungen → Netzwerk
+- Aufgeräumt: „Update über USB-Stick“ und „Apps aus dem Arch-Container aktualisieren“ sind weg. Arch-Apps aktualisierst du im Terminal mit sudo pacman -Syu
+- Terminal und Arch-Apps finden das Internet jetzt auch, wenn das WLAN erst nach dem Öffnen verbunden ist
 - pacman: Nach einer abgebrochenen Installation bleibt die Paketdatenbank nicht mehr gesperrt
 - Store neu gestaltet: App des Tages, Kategorien, und jede App hat eine eigene Seite mit Bildern, Größe und Beschreibung
 - Neue App Mail: lesen, schreiben, antworten, Anhänge. Geht mit Gmail, GMX, Web.de, iCloud, Yahoo, Posteo und vielen anderen, nicht mit Outlook und T-Online
