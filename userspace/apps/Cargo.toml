@@ -1,0 +1,11 @@
+[package]
+name = "lucent-apps"
+version.workspace = true
+edition.workspace = true
+description = "Eigene Apps von VitreOS: Notizen, Texteditor, Kalender, Aufgabenmanager, Mail"
+
+[dependencies]
+lsys = { path = "../sys" }
+lucent-ui = { path = "../ui" }
+lucent-wayland = { path = "../wayland" }
+lucent-crypto = { path = "../crypto" }

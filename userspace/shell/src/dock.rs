@@ -354,7 +354,7 @@ impl Desktop {
                 if let Some(x) = exec {
                     v.push(e("Neues Fenster", "", Do::Act(Action::Launch(x))));
                 }
-                if !term && !matches!(id, "settings" | "lucent-settings" | "monitor" | "lucent-monitor" | "files" | "lucent-files") {
+                if !term && !matches!(id, "settings" | "lucent-settings" | "monitor" | "files" | "lucent-files" | "notizen" | "kalender" | "mail" | "store") {
                     v.extend([e("Öffnen …", "Strg+O", Do::Keys('o', false)), e("Speichern", "Strg+S", Do::Keys('s', false)), e("Drucken …", "Strg+P", Do::Keys('p', false))]);
                 }
                 if !v.is_empty() {

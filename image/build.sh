@@ -60,7 +60,7 @@ cp -a "$ROOT/image/rootfs/." "$RFS/"
 for b in lucent-init lucent-shell; do
   install -m 0755 "$BIN/$b" "$RFS/bin/$b"
 done
-for b in lucent-term lucent-settings lucent-files lsh lucent-net lucent-fetch; do
+for b in lucent-term lucent-settings lucent-files lucent-apps lsh lucent-net lucent-fetch; do
   [ -f "$BIN/$b" ] && install -m 0755 "$BIN/$b" "$RFS/bin/$b" || true
 done
 # lucent-box hängt den Arch-Container ein (setuid root, gibt die Rechte danach ab)

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "net", "crypto", "fetch", "pack", "box", "install", "web"]
+members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "apps", "net", "crypto", "fetch", "pack", "box", "install", "web"]
 # lucent-web nur für wasm32 (cargo build --target wasm32-unknown-unknown -p lucent-web)
-default-members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "net", "crypto", "fetch", "pack", "box", "install"]
+default-members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "apps", "net", "crypto", "fetch", "pack", "box", "install"]
 
 [workspace.package]
 version = "0.1.0"

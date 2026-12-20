@@ -18,8 +18,13 @@ use std::io::Write;
 use std::os::fd::IntoRawFd;
 use std::process::{Child, Command, Stdio};
 
+mod store;
+use store::Store;
+
 const W: i32 = 720;
 const H: i32 = 600;
+/// Breite des Store-Fensters
+const STORE_W: i32 = 980;
 const NAV_W: f32 = 176.0;
 const ACCENTS: [&str; 10] = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#FF375F", "#FF453A", "#FF9F0A", "#FFD60A", "#32D74B", "#64D2FF", "#8E8E93"];
 
@@ -40,11 +45,23 @@ enum Page {
     About,
     /// Store: Flathub (Entdecken/Suche), installierte Flathub-Apps
     Store,
+    /// Kategorie (Index in store::CATS)
+    StoreCat(u8),
     StoreInstalled,
 }
 
 /// Seiten, wenn die App als „Store“ läuft
-const STORE_PAGES: [(Page, &str); 3] = [(Page::Store, "Flathub"), (Page::StoreInstalled, "Installiert"), (Page::Apps, "Arch-Pakete")];
+const STORE_PAGES: [(Page, &str); 9] = [
+    (Page::Store, "Entdecken"),
+    (Page::StoreCat(0), store::CATS[0].1),
+    (Page::StoreCat(1), store::CATS[1].1),
+    (Page::StoreCat(2), store::CATS[2].1),
+    (Page::StoreCat(3), store::CATS[3].1),
+    (Page::StoreCat(4), store::CATS[4].1),
+    (Page::StoreCat(5), store::CATS[5].1),
+    (Page::StoreInstalled, "Installiert"),
+    (Page::Apps, "Arch-Pakete"),
+];
 
 const PAGES: [(Page, &str); 13] = [
     (Page::Look, "Darstellung"),
@@ -212,7 +229,10 @@ enum Action {
     FlatRemove(String),
     FlatUpdate,
     FlatRun(String),
-    FlatSearch,
+    /// Store: Seite einer App, zurück, Bilder um so viele Pixel weiter
+    StoreShow(String),
+    StoreBack,
+    StoreShot(i32),
     /// Tongerät (PipeWire-ID) als Standard
     SoundDefault(u32),
     /// App beim Anmelden starten: an/aus
@@ -408,7 +428,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw },
             ]
         }
-        Page::Apps | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreInstalled => Vec::new(),
+        Page::Apps | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -728,7 +748,17 @@ impl App {
             if on || hov {
                 cv.fill_rrect(r, 8.0, &Paint::Solid(if on { pal.hover } else { pal.hover.mul_alpha(0.6) }), true);
             }
-            self.text(&mut cv, 20.0, y + 22.0, label, 13.5, pal.text, on);
+            let icon = match p {
+                _ if !self.store_mode => None,
+                Page::StoreCat(c) => Some(store::CATS[c as usize].2),
+                Page::StoreInstalled => Some(lucent_ui::icons::Icon::Download),
+                Page::Apps => Some(lucent_ui::icons::Icon::Archive),
+                _ => Some(lucent_ui::icons::Icon::Sparkle),
+            };
+            if let Some(i) = icon {
+                self.store_icon(&mut cv, i, 18.0, y + 8.0, 18.0, pal.accent);
+            }
+            self.text(&mut cv, if icon.is_some() { 44.0 } else { 20.0 }, y + 22.0, label, 13.5, pal.text, on);
             self.hits.push((r, Hit::Nav(p)));
             y += 36.0;
         }
@@ -741,6 +771,13 @@ impl App {
         self.scroll = self.glide.pos(now);
         self.dirty |= self.glide.running(now);
         let mut y = 8.0 - self.scroll;
+        if self.on_store() {
+            self.actions.clear();
+            let end = self.draw_store(&mut cv, x0, cw, y, &pal);
+            self.content_h = end + self.scroll + 16.0;
+            cv.reset_clip();
+            return;
+        }
         let title = self.pages().iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l).unwrap_or("");
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
@@ -754,8 +791,6 @@ impl App {
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Bar => self.bar_groups(),
-            Page::Store => self.store_groups(false),
-            Page::StoreInstalled => self.store_groups(true),
             Page::Network => self.network_groups(),
             Page::Bluetooth => self.bt_groups(),
             Page::Display => self.display_groups(),
@@ -1025,7 +1060,9 @@ impl App {
     fn click(&mut self, h: Hit) {
         match h {
             Hit::Nav(p) => {
-                if self.page != p {
+                // Zweiter Klick auf dieselbe Seite schließt die offene App oder Suche
+                let left = self.on_store() && self.store_leave();
+                if self.page != p || left {
                     self.page = p;
                     self.glide.set(0.0);
                     self.dirty = true;
@@ -1051,12 +1088,9 @@ impl App {
                         self.installed = installed_apps();
                         self.focus_field = Some(3);
                     }
-                    if p == Page::Store || p == Page::StoreInstalled {
+                    if self.on_store() {
                         self.refresh_account();
                         self.store_open();
-                        if p == Page::Store {
-                            self.focus_field = Some(9);
-                        }
                     }
                     if p == Page::Account {
                         self.refresh_account();
@@ -1124,7 +1158,7 @@ impl App {
                     self.focus_field = None;
                     self.dirty = true;
                 }
-                Some(Action::FlatSearch) => self.store_search(),
+                Some(a @ (Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_))) => self.store_action(a),
                 Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
                     let _ = Command::new(box_bin()).args(["flathub", "starten", &id]).stdin(Stdio::null()).spawn();
@@ -1170,13 +1204,21 @@ impl App {
         if self.mods.update(code, pressed) || !pressed {
             return;
         }
+        if keymap::translate(self.layout, code, &self.mods) == Key::Escape && self.store_escape() {
+            return;
+        }
+        // Im Store landet Tippen gleich in der Suche
+        if self.focus_field.is_none() && self.on_store() && matches!(keymap::translate(self.layout, code, &self.mods), Key::Char(c) if !c.is_whitespace()) && !self.mods.ctrl {
+            self.store_escape();
+            self.focus_field = Some(9);
+        }
         let Some(i) = self.focus_field else { return };
         let order: Vec<usize> = match (self.page, self.has_pw == Some(true)) {
             (Page::Network, _) => vec![5],
             (Page::About, true) => vec![8, 6],
             (Page::About, false) => vec![8],
-            (Page::Store, true) => vec![9, 4],
-            (Page::Store, false) | (Page::StoreInstalled, _) => vec![9],
+            (Page::Store | Page::StoreCat(_) | Page::StoreInstalled, true) => vec![9, 4],
+            (Page::Store | Page::StoreCat(_) | Page::StoreInstalled, false) => vec![9],
             (Page::Apps, true) => vec![3, 4],
             (Page::Apps, false) => vec![3],
             (_, true) => vec![0, 1, 2],
@@ -1208,7 +1250,7 @@ impl App {
             }
             Key::Enter if self.page == Page::Network => self.wifi_action(Action::WifiSubmit),
             Key::Escape if self.page == Page::Network => self.wifi_action(Action::WifiCancel),
-            Key::Enter if self.page == Page::Store && i == 9 => {
+            Key::Enter if self.on_store() && i == 9 => {
                 self.store_search();
             }
             Key::Enter if self.page == Page::Apps => {
@@ -1807,7 +1849,7 @@ impl App {
                 Action::FlatInstall(id) => format!("Installiere {}", self.store.name_of(id)),
                 Action::FlatRemove(id) => format!("Entferne {}", self.store.name_of(id)),
                 Action::FlatUpdate => "Flathub-Apps werden aktualisiert".to_string(),
-                Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) => String::new(),
+                Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) => String::new(),
             };
             v.push(row2(what, j.last.clone(), Text("läuft …".into())));
         } else if let Some((m, _)) = &self.status {
@@ -1890,7 +1932,7 @@ impl App {
         let mut pw_override: Option<String> = None;
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
-            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
+            Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -2163,7 +2205,7 @@ impl App {
                 self.store_open();
                 (format!("{n} wurde entfernt"), true)
             }
-            (Action::FlatRun(_) | Action::FlatSearch | Action::SoundDefault(_), true) => (String::new(), true),
+            (Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_), true) => (String::new(), true),
             (Action::FlatUpdate, true) => ("Flathub-Apps sind auf dem neuesten Stand".into(), true),
             (_, false) => (err, false),
         });
@@ -2347,6 +2389,8 @@ fn main() {
             Some("network") => Page::Network,
             Some("apps") => Page::Apps,
             Some("store") => Page::Store,
+            Some("store-spiele") => Page::StoreCat(0),
+            Some("store-installiert") => Page::StoreInstalled,
             Some("hintergrund") => Page::Wallpaper,
             Some("bluetooth") => Page::Bluetooth,
             Some("power") => Page::Power,
@@ -2375,24 +2419,8 @@ fn main() {
             }
             app.poll_gallery();
         }
-        if page == Page::Store {
-            // Vorschau: Store mit echten Flathub-Daten (braucht Netz), Status aus LUCENT_BOX
-            app.store_mode = true;
-            app.store_open();
-            let t = std::time::Instant::now();
-            while app.store_busy() && t.elapsed().as_secs() < 60 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                app.poll_store();
-                // Symbole erst nach der Liste anfordern
-                let ids: Vec<String> = app.store.items.iter().take(12).map(|a| a.id.clone()).collect();
-                for id in ids {
-                    let a = app.store.names.get(&id).cloned();
-                    if let Some(a) = a {
-                        app.store.want_icon(&a);
-                    }
-                }
-            }
-            app.poll_store();
+        if app.on_store() {
+            app.store_preview(std::env::var("LUCENT_APP").ok().as_deref());
         }
         if app.page == Page::Sound {
             // Vorschau: Geräteliste abwarten (LUCENT_BOX kann ein Testskript sein)
@@ -2406,7 +2434,8 @@ fn main() {
         app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         // LUCENT_HOEHE: höhere Vorschau (um lange Seiten ganz zu sehen)
         let hh = std::env::var("LUCENT_HOEHE").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
-        let (pw, ph) = ((W as f32 * app.k).round() as i32, (hh as f32 * app.k).round() as i32);
+        let w = if app.store_mode { STORE_W } else { W };
+        let (pw, ph) = ((w as f32 * app.k).round() as i32, (hh as f32 * app.k).round() as i32);
         let mut img = Image::new(pw, ph);
         lucent_ui::glass::preview_backdrop(&mut img, &app.pal);
         let mut layer = Image::new(pw, ph);
@@ -2429,7 +2458,7 @@ fn run() -> Result<(), String> {
     // `lucent-settings store`: als eigene App „Store“ (Flathub und Arch-Pakete)
     let args: Vec<String> = std::env::args().collect();
     let store = args.get(1).map(String::as_str) == Some("store");
-    let mut win = if store { Window::open_with("Store", "store", W, H, true)? } else { Window::open_with("Einstellungen", "settings", W, H, true)? };
+    let mut win = if store { Window::open_with("Store", "store", STORE_W, 680, true)? } else { Window::open_with("Einstellungen", "settings", W, H, true)? };
     if store {
         app.store_mode = true;
         app.page = Page::Apps;
@@ -3423,7 +3452,7 @@ fn bar_apps() -> Vec<(String, String, bool)> {
     }
     if v.is_empty() {
         // Vorschau / Browser: die eingebauten Apps
-        for (id, name) in [("terminal", "Terminal"), ("settings", "Einstellungen"), ("files", "Dateien"), ("monitor", "System-Monitor")] {
+        for (id, name) in [("terminal", "Terminal"), ("settings", "Einstellungen"), ("files", "Dateien"), ("monitor", "Aufgabenmanager")] {
             v.push((id.into(), name.into(), id != "monitor"));
         }
     }
@@ -3443,90 +3472,6 @@ fn pinned_apps(s: &Settings, apps: &[(String, String, bool)]) -> Vec<String> {
     list.split(',').map(|x| x.trim().to_string()).filter(|x| apps.iter().any(|a| &a.0 == x)).collect()
 }
 
-// ---------------------------------------------------------------------------
-// Store: Flathub durchsuchen, Apps installieren (Flatpak im Arch-Container)
-
-#[derive(Clone)]
-struct StoreApp {
-    id: String,
-    name: String,
-    summary: String,
-    icon: String,
-}
-
-enum StoreMsg {
-    /// (Suchnummer, Ergebnis)
-    List(u64, Result<Vec<StoreApp>, String>),
-    Info(StoreApp),
-    Icon(String, Image),
-    /// (Container bereit, Flatpak da, installierte IDs)
-    Status(bool, bool, Vec<String>),
-    Done,
-}
-
-struct Store {
-    items: Vec<StoreApp>,
-    searched: bool,
-    loading: bool,
-    error: Option<String>,
-    seq: u64,
-    icons: std::collections::HashMap<String, std::rc::Rc<Image>>,
-    asked: std::collections::HashSet<String>,
-    names: std::collections::HashMap<String, StoreApp>,
-    installed: Vec<String>,
-    /// None = Status wird noch gelesen
-    state: Option<(bool, bool)>,
-    pending: usize,
-    tx: std::sync::mpsc::Sender<StoreMsg>,
-    rx: std::sync::mpsc::Receiver<StoreMsg>,
-}
-
-impl Store {
-    fn new() -> Store {
-        let (tx, rx) = std::sync::mpsc::channel();
-        Store {
-            items: Vec::new(),
-            searched: false,
-            loading: false,
-            error: None,
-            seq: 0,
-            icons: Default::default(),
-            asked: Default::default(),
-            names: Default::default(),
-            installed: Vec::new(),
-            state: None,
-            pending: 0,
-            tx,
-            rx,
-        }
-    }
-
-    fn name_of(&self, id: &str) -> String {
-        self.names.get(id).map(|a| a.name.clone()).unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id).to_string())
-    }
-
-    fn spawn(&mut self, f: impl FnOnce(std::sync::mpsc::Sender<StoreMsg>) + Send + 'static) {
-        let tx = self.tx.clone();
-        self.pending += 1;
-        std::thread::spawn(move || {
-            f(tx.clone());
-            let _ = tx.send(StoreMsg::Done);
-        });
-    }
-
-    fn want_icon(&mut self, app: &StoreApp) {
-        if app.icon.is_empty() || !self.asked.insert(app.id.clone()) {
-            return;
-        }
-        let (id, url) = (app.id.clone(), app.icon.clone());
-        self.spawn(move |tx| {
-            if let Some(img) = store_net::fetch(&url).ok().and_then(|d| lucent_ui::png::decode(&d)) {
-                let _ = tx.send(StoreMsg::Icon(id, img));
-            }
-        });
-    }
-}
-
 /// „Zuletzt geprüft: vor 5 Minuten“ aus Unix-Sekunden
 fn checked_ago(secs: &str) -> String {
     let Ok(t) = secs.parse::<u64>() else { return String::new() };
@@ -3540,89 +3485,6 @@ fn checked_ago(secs: &str) -> String {
     format!("Zuletzt geprüft: {when}")
 }
 
-/// Im Browser (wasm) gibt es keinen Store
-#[cfg(target_arch = "wasm32")]
-mod store_net {
-    use super::StoreApp;
-    pub fn fetch(_: &str) -> Result<Vec<u8>, String> {
-        Err("nicht verfügbar".into())
-    }
-    pub fn list(_: &str) -> Result<Vec<StoreApp>, String> {
-        Err("nicht verfügbar".into())
-    }
-    pub fn info(_: &str) -> Option<StoreApp> {
-        None
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod store_net {
-    use super::StoreApp;
-    use lucent_ui::json::Json;
-    use std::io::Read;
-
-    const BASE: &str = "https://flathub.org/api/v2";
-    const AGENT: (&str, &str) = ("user-agent", "VitreOS (Store)");
-
-    fn roots() -> lucent_crypto::x509::Roots {
-        lucent_crypto::x509::Roots::load(&std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| lucent_fetch::ROOTS.into()))
-    }
-
-    pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
-        let (_, mut b) = lucent_fetch::get_with(url, &roots(), &[AGENT])?;
-        let mut d = Vec::new();
-        b.read_to_end(&mut d).map_err(|e| e.to_string())?;
-        Ok(d)
-    }
-
-    fn app(j: &Json) -> Option<StoreApp> {
-        let id = j.str("app_id").or_else(|| j.str("id"))?.to_string();
-        if !super::valid_flat_id(&id) {
-            return None;
-        }
-        Some(StoreApp {
-            name: j.str("name").unwrap_or(&id).to_string(),
-            summary: j.str("summary").unwrap_or("").to_string(),
-            icon: j.str("icon").filter(|u| u.starts_with("https://")).unwrap_or("").to_string(),
-            id,
-        })
-    }
-
-    fn hits(text: &str) -> Result<Vec<StoreApp>, String> {
-        let j = Json::parse(text)?;
-        Ok(j.get("hits").map(|h| h.arr().iter().filter_map(app).collect()).unwrap_or_default())
-    }
-
-    /// Beliebte Apps (leere Suche) oder Suchtreffer
-    pub fn list(query: &str) -> Result<Vec<StoreApp>, String> {
-        let text = if query.is_empty() {
-            String::from_utf8_lossy(&fetch(&format!("{BASE}/collection/popular?page=1&per_page=40"))?).into_owned()
-        } else {
-            let body = Json::obj(vec![("query", Json::s(query))]).dump();
-            let mut b = lucent_fetch::post(&format!("{BASE}/search"), &roots(), &[AGENT, ("content-type", "application/json")], body.as_bytes()).map_err(|(c, e)| if c > 0 { format!("Flathub antwortet mit {c}") } else { e })?;
-            let mut d = String::new();
-            b.read_to_string(&mut d).map_err(|e| e.to_string())?;
-            d
-        };
-        hits(&text)
-    }
-
-    /// Angaben zu einer installierten App
-    pub fn info(id: &str) -> Option<StoreApp> {
-        let d = fetch(&format!("{BASE}/appstream/{id}")).ok()?;
-        let j = Json::parse(&String::from_utf8_lossy(&d)).ok()?;
-        let mut a = app(&j).or_else(|| Some(StoreApp { id: id.to_string(), name: j.str("name")?.to_string(), summary: String::new(), icon: String::new() }))?;
-        if a.icon.is_empty() {
-            a.icon = j.str("icon").filter(|u| u.starts_with("https://")).unwrap_or("").to_string();
-        }
-        Some(a)
-    }
-}
-
-fn valid_flat_id(id: &str) -> bool {
-    id.split('.').count() >= 2 && id.len() < 256 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
 impl App {
     fn pages(&self) -> &'static [(Page, &'static str)] {
         if self.store_mode {
@@ -3630,166 +3492,6 @@ impl App {
         } else {
             &PAGES
         }
-    }
-
-    fn store_busy(&self) -> bool {
-        self.store.pending > 0
-    }
-
-    /// Status (Container, Flatpak, installierte Apps) neu lesen; beim ersten Mal beliebte Apps laden
-    fn store_open(&mut self) {
-        self.store.spawn(|tx| {
-            let out = Command::new(box_bin()).args(["flathub", "status"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-            let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-            let (mut c, mut f, mut ids) = (false, false, Vec::new());
-            for l in text.lines() {
-                match l.split_once('=') {
-                    Some(("container", v)) => c = v == "ja",
-                    Some(("flatpak", v)) => f = v == "ja",
-                    Some(("app", v)) if valid_flat_id(v) => ids.push(v.to_string()),
-                    _ => {}
-                }
-            }
-            let _ = tx.send(StoreMsg::Status(c, f, ids));
-        });
-        if !self.store.searched && self.store.items.is_empty() && !self.store.loading {
-            self.store_load(String::new());
-        }
-    }
-
-    fn store_search(&mut self) {
-        let q = self.fields[9].trim().to_string();
-        self.store.searched = !q.is_empty();
-        self.store_load(q);
-    }
-
-    fn store_load(&mut self, q: String) {
-        self.store.seq += 1;
-        let seq = self.store.seq;
-        self.store.loading = true;
-        self.store.error = None;
-        self.dirty = true;
-        self.store.spawn(move |tx| {
-            let _ = tx.send(StoreMsg::List(seq, store_net::list(&q)));
-        });
-    }
-
-    fn poll_store(&mut self) {
-        while let Ok(m) = self.store.rx.try_recv() {
-            self.dirty = true;
-            match m {
-                StoreMsg::List(seq, r) if seq == self.store.seq => {
-                    self.store.loading = false;
-                    match r {
-                        Ok(items) => {
-                            for a in &items {
-                                self.store.names.insert(a.id.clone(), a.clone());
-                            }
-                            self.store.items = items;
-                        }
-                        Err(e) => self.store.error = Some(e),
-                    }
-                    self.glide.set(0.0);
-                }
-                StoreMsg::List(..) => {}
-                StoreMsg::Info(a) => {
-                    self.store.want_icon(&a);
-                    self.store.names.insert(a.id.clone(), a);
-                }
-                StoreMsg::Icon(id, img) => {
-                    self.store.icons.insert(id, std::rc::Rc::new(img));
-                }
-                StoreMsg::Status(c, f, ids) => {
-                    self.store.state = Some((c, f));
-                    for id in &ids {
-                        if !self.store.names.contains_key(id) && self.store.asked.insert(format!("info:{id}")) {
-                            let id = id.clone();
-                            self.store.spawn(move |tx| {
-                                if let Some(a) = store_net::info(&id) {
-                                    let _ = tx.send(StoreMsg::Info(a));
-                                }
-                            });
-                        }
-                    }
-                    self.store.installed = ids;
-                }
-                StoreMsg::Done => self.store.pending = self.store.pending.saturating_sub(1),
-            }
-        }
-    }
-
-    fn store_row(&mut self, id: &str, installed_page: bool) -> Row {
-        use Ctl::*;
-        let app = self.store.names.get(id).cloned().unwrap_or(StoreApp { id: id.to_string(), name: self.store.name_of(id), summary: String::new(), icon: String::new() });
-        self.store.want_icon(&app);
-        let busy = self.job.is_some();
-        let inst = self.store.installed.iter().any(|i| i == id);
-        let ctl = if inst {
-            let run = self.add_action(Action::FlatRun(id.to_string()));
-            let rm = self.add_action(Action::FlatRemove(id.to_string()));
-            Tools(vec![("Öffnen", Some(run)), ("Entfernen", (!busy).then_some(rm))])
-        } else if busy {
-            Tools(vec![("Installieren", None)])
-        } else {
-            Act("Installieren".into(), self.add_action(Action::FlatInstall(id.to_string())))
-        };
-        let sub = if installed_page && app.summary.is_empty() { id.to_string() } else { app.summary.clone() };
-        Row { icon: self.store.icons.get(id).cloned(), label: app.name, sub, ctl }
-    }
-
-    fn store_groups(&mut self, installed_page: bool) -> Vec<Group> {
-        use Ctl::*;
-        let mut groups = Vec::new();
-        let state = self.job_rows();
-        if !state.is_empty() {
-            groups.push(Group { title: "Status", rows: state });
-        }
-        let Some((container, flatpak)) = self.store.state else {
-            groups.push(Group { title: "Flathub", rows: vec![row("Wird geprüft …", Text(String::new()))] });
-            return groups;
-        };
-        if !container || !flatpak {
-            let mut rows = Vec::new();
-            if !container {
-                let i = self.add_action(Action::Setup);
-                rows.push(row2("Arch-Container einrichten", "Flathub-Apps laufen darin – einmalig, lädt etwa 1 GB", Act("Einrichten".into(), i)));
-            } else {
-                let i = self.add_action(Action::FlatSetup);
-                rows.push(row2("Flathub einrichten", "Installiert Flatpak im Arch-Container und verbindet Flathub", Act("Einrichten".into(), i)));
-                if self.has_pw == Some(true) {
-                    rows.push(row("Dein Passwort", Input(4, "Passwort")));
-                }
-            }
-            groups.push(Group { title: "Einmal einrichten", rows });
-        }
-        if installed_page {
-            let ids = self.store.installed.clone();
-            let mut rows: Vec<Row> = ids.iter().map(|id| self.store_row(id, true)).collect();
-            if rows.is_empty() {
-                rows.push(row2("Noch keine Flathub-Apps", "Unter „Flathub“ suchen und installieren", Text(String::new())));
-            } else if self.job.is_none() {
-                let i = self.add_action(Action::FlatUpdate);
-                rows.insert(0, row2("Alle aktualisieren", "Holt neue Versionen aller Flathub-Apps", Act("Aktualisieren".into(), i)));
-            }
-            groups.push(Group { title: "Flathub-Apps", rows });
-            return groups;
-        }
-        let i = self.add_action(Action::FlatSearch);
-        groups.push(Group { title: "Suche", rows: vec![row("Suchen", Input(9, "z. B. GIMP, Spotify, VLC")), row("", Act("Suchen".into(), i))] });
-        let title = if self.store.searched { "Treffer" } else { "Beliebt auf Flathub" };
-        let mut rows = Vec::new();
-        if self.store.loading {
-            rows.push(row("Lädt …", Text(String::new())));
-        } else if let Some(e) = &self.store.error {
-            rows.push(row2("Flathub nicht erreichbar", e.clone(), Text(String::new())));
-        } else if self.store.items.is_empty() {
-            rows.push(row("Keine Treffer", Text(String::new())));
-        } else {
-            let ids: Vec<String> = self.store.items.iter().map(|a| a.id.clone()).collect();
-            rows = ids.iter().map(|id| self.store_row(id, false)).collect();
-        }
-        groups.push(Group { title, rows });
-        groups
     }
 }
 

@@ -114,6 +114,14 @@ jobs:
           HOME=$RUNNER_TEMP userspace/target/release/lucent-settings --preview out/preview/einstellungen-look-150.png look work/fonts 1.5
           # Hintergrund-Seite samt Online-Galerie (Wikimedia Commons); ohne Netz bleibt die Galerie leer
           HOME=$RUNNER_TEMP LUCENT_GALERIE=1 LUCENT_HOEHE=1400 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/einstellungen-hintergrund.png hintergrund work/fonts || true
+          # Store mit echten Flathub-Daten; ohne Netz zeigt er die Fehlermeldung
+          for p in store store-spiele store-installiert; do
+            HOME=$RUNNER_TEMP SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/$p.png $p work/fonts || true
+          done
+          cargo build --release -p lucent-apps --manifest-path userspace/Cargo.toml
+          for a in text notizen kalender monitor monitor-prozesse mail mail-konto; do
+            HOME=$RUNNER_TEMP userspace/target/release/lucent-apps --preview out/preview/app-$a.png $a work/fonts
+          done
 
       - name: In QEMU starten
         run: bash image/qemu-test.sh out/lucentos-core.img out/test
