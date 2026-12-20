@@ -43,11 +43,17 @@ pub(super) struct Control {
     pub bt_error: Option<String>,
     pub bright: Option<u8>,
     bright_drag: bool,
+    /// Genaue Stelle beim Ziehen in Prozent (der Wert selbst springt in ganzen Schritten)
+    drag_at: Option<f32>,
     pub media: Option<Media>,
     /// Ausgabegeräte: ID, gewählt, Name
     pub outputs: Vec<(u32, bool, String)>,
     /// Letztes Nachzeichnen des Fortschritts
     tick: u64,
+    /// Seitenwechsel: vorherige Seite und Fortschritt
+    page: Option<(QuickKind, Anim)>,
+    /// Weich nachgeführte Werte (Schalterfarben, Regler, Hervorhebung)
+    eased: std::collections::HashMap<(u8, u8), Anim>,
 }
 
 /// Bedienbare Stellen
@@ -76,6 +82,20 @@ struct Geo {
     volume: Rect,
     dnd: Rect,
     dark: Rect,
+}
+
+/// Schlüssel für die Höhe einer Unterseite in `ease`
+const SUB_H: (u8, u8) = (30, 0);
+
+impl Control {
+    pub(super) fn reset_motion(&mut self) {
+        self.page = None;
+        self.eased.clear();
+    }
+
+    pub(super) fn in_motion(&self, now: u64) -> bool {
+        self.page.is_some() || self.eased.values().any(|a| a.running(now))
+    }
 }
 
 impl Desktop {
@@ -217,6 +237,7 @@ impl Desktop {
 
     pub(super) fn slide_end(&mut self) {
         self.vol_drag = false;
+        self.control.drag_at = None;
         if std::mem::take(&mut self.control.bright_drag) {
             if let Some(v) = self.control.bright {
                 self.actions.push(Action::Brightness(v, true));
@@ -232,9 +253,14 @@ impl Desktop {
         let g = self.control_geo(self.quick_rect());
         let t = self.tile_track(if self.vol_drag { g.volume } else { g.bright });
         // Die Füllung beginnt als runder Punkt (so breit wie hoch)
-        let pct = ((x - t.x as f32 - t.h as f32 / 2.0) / (t.w - t.h) as f32 * 100.0).round().clamp(0.0, 100.0) as i32;
+        let at = ((x - t.x as f32 - t.h as f32 / 2.0) / (t.w - t.h) as f32 * 100.0).clamp(0.0, 100.0);
+        self.control.drag_at = Some(if self.vol_drag { at } else { at.max(10.0) });
+        self.overlay_damage();
+        let pct = at.round() as i32;
         if self.vol_drag {
-            self.set_volume(pct);
+            if pct != self.vol.0 as i32 || self.vol.1 {
+                self.set_volume(pct);
+            }
         } else {
             self.set_brightness(pct, false);
         }
@@ -352,17 +378,11 @@ impl Desktop {
 
     // ------------------------------------------------------------ Zeichnen
 
-    pub(super) fn draw_control(&mut self, cv: &mut Canvas, r: Rect, hover: Option<usize>) {
-        let s = self.s;
+    /// Beschriftung und Bedienelemente ohne die Glasscheiben
+    fn draw_control_content(&mut self, cv: &mut Canvas, r: Rect, hover: Option<usize>) {
         let g = self.control_geo(r);
         let hot = hover.and_then(|i| self.control_spots().get(i).map(|h| h.1));
         let pal = self.pal.clone();
-        let radius = 22.0 * s;
-        for t in [g.wifi, g.bt, g.media, g.bright, g.volume, g.dnd, g.dark] {
-            let c = pal.shadow.mul_alpha(0.55);
-            self.shadow(cv, t, radius, 16.0 * s, 5.0 * s, c);
-            glass::panel(cv, t, radius, &pal, true);
-        }
 
         // Kacheln mit Schalter
         let (on, icon, title, sub) = match (self.net.wired, self.net.up) {
@@ -370,7 +390,7 @@ impl Desktop {
             (_, true) => (true, Icon::Wifi, "WLAN", wifi_name().unwrap_or_else(|| "Verbunden".into())),
             _ => (false, Icon::WifiOff, "WLAN", "Nicht verbunden".to_string()),
         };
-        self.tile(cv, g.wifi, icon, title, &sub, on, (hot == Some(Cc::WifiList), hot == Some(Cc::WifiSwitch)));
+        self.tile(cv, 0, g.wifi, icon, title, &sub, on, (hot == Some(Cc::WifiList), hot == Some(Cc::WifiSwitch)));
         let c = &self.control;
         let on = c.bt_on && c.bt_ready;
         let sub = match (&c.bt_busy, c.bt_devices.iter().find(|d| d.connected)) {
@@ -381,35 +401,39 @@ impl Desktop {
             _ if on => "Ein".into(),
             _ => "Aus".into(),
         };
-        self.tile(cv, g.bt, Icon::Bluetooth, "Bluetooth", &sub, on, (hot == Some(Cc::BtList), hot == Some(Cc::BtSwitch)));
+        self.tile(cv, 1, g.bt, Icon::Bluetooth, "Bluetooth", &sub, on, (hot == Some(Cc::BtList), hot == Some(Cc::BtSwitch)));
         let dnd = self.settings.bool("notifications.dnd");
-        self.tile(cv, g.dnd, Icon::Moon, "Nicht stören", if dnd { "Ein" } else { "Aus" }, dnd, (hot == Some(Cc::Dnd), false));
+        self.tile(cv, 2, g.dnd, Icon::Moon, "Nicht stören", if dnd { "Ein" } else { "Aus" }, dnd, (hot == Some(Cc::Dnd), false));
         let dark = pal.dark;
-        self.tile(cv, g.dark, Icon::Contrast, "Dunkel", if dark { "Ein" } else { "Aus" }, dark, (hot == Some(Cc::Dark), false));
+        self.tile(cv, 3, g.dark, Icon::Contrast, "Dunkel", if dark { "Ein" } else { "Aus" }, dark, (hot == Some(Cc::Dark), false));
 
         // Regler
         let b = self.control.bright;
-        self.slider(cv, g.bright, "Helligkeit", if b.is_some() { "" } else { "Nicht regelbar" }, Icon::Sun, b, false);
+        self.slider(cv, 4, g.bright, "Helligkeit", if b.is_some() { "" } else { "Nicht regelbar" }, Icon::Sun, b, false);
         let (vol, muted) = self.vol;
         let has = self.vol_card.is_some();
         let dev = self.control.outputs.iter().find(|o| o.1).map(|o| o.2.clone()).or_else(|| self.vol_card.clone()).unwrap_or_else(|| "Keine Soundkarte".into());
         let icon = if muted || vol == 0 { Icon::Mute } else { Icon::Volume };
-        self.slider(cv, g.volume, "Lautstärke", &format!("{dev}{}", if has { "  ›" } else { "" }), icon, has.then_some(if muted { 0 } else { vol }), hot == Some(Cc::Outputs));
+        self.slider(cv, 5, g.volume, "Lautstärke", &format!("{dev}{}", if has { "  ›" } else { "" }), icon, has.then_some(if muted { 0 } else { vol }), hot == Some(Cc::Outputs));
 
         self.draw_media(cv, g.media, hot);
     }
 
-    fn tile(&mut self, cv: &mut Canvas, t: Rect, icon: Icon, title: &str, sub: &str, on: bool, hot: (bool, bool)) {
+    #[allow(clippy::too_many_arguments)]
+    fn tile(&mut self, cv: &mut Canvas, key: u8, t: Rect, icon: Icon, title: &str, sub: &str, on: bool, hot: (bool, bool)) {
         let s = self.s;
-        if hot.0 {
-            cv.fill_rrect(t, 22.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.06)), true);
+        let over = self.ease((key, 0), hot.0 as u8 as f32, 140);
+        if over > 0.0 {
+            cv.fill_rrect(t, 22.0 * s, &Paint::Solid(self.pal.fg.with_alpha(0.06 * over)), true);
         }
+        let knob = self.ease((key, 1), hot.1 as u8 as f32, 140);
+        let lit = self.ease((key, 2), on as u8 as f32, 240);
         let k = self.tile_knob(t);
-        let rad = k.w as f32 / 2.0 * if hot.1 { 1.05 } else { 1.0 };
+        let rad = k.w as f32 / 2.0 * (1.0 + 0.05 * knob);
         let (cx, cy) = (k.x as f32 + k.w as f32 / 2.0, k.y as f32 + k.h as f32 / 2.0);
-        cv.fill_circle(cx, cy, rad, if on { self.pal.accent } else { self.pal.fg.with_alpha(if hot.1 { 0.24 } else { 0.16 }) });
+        cv.fill_circle(cx, cy, rad, self.pal.fg.with_alpha(0.16 + 0.08 * knob).mix(self.pal.accent, lit));
         let isz = self.px(19.0);
-        self.icons.draw(cv, icon, k.x + (k.w - isz) / 2, k.y + (k.h - isz) / 2, isz, if on { Color::WHITE } else { self.pal.text });
+        self.icons.draw(cv, icon, k.x + (k.w - isz) / 2, k.y + (k.h - isz) / 2, isz, self.pal.text.mix(Color::WHITE, lit));
         let tx = (k.right() + self.px(9.0)) as f32;
         let maxw = (t.right() - self.px(10.0)) as f32 - tx;
         let mid = t.y as f32 + t.h as f32 / 2.0;
@@ -421,7 +445,8 @@ impl Desktop {
         }
     }
 
-    fn slider(&mut self, cv: &mut Canvas, t: Rect, title: &str, right: &str, icon: Icon, value: Option<u8>, hot: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn slider(&mut self, cv: &mut Canvas, key: u8, t: Rect, title: &str, right: &str, icon: Icon, value: Option<u8>, hot: bool) {
         let s = self.s;
         let base = t.y as f32 + 22.0 * s;
         let mut tw = 0.0;
@@ -437,13 +462,20 @@ impl Desktop {
         let tr = self.tile_track(t);
         let rad = tr.h as f32 / 2.0;
         // Eingelassene Rille: dunkel mit feiner heller Unterkante
-        cv.fill_rrect(tr, rad, &Paint::Solid(Color::BLACK.with_alpha(if self.pal.dark { 0.30 } else { 0.12 })), false);
-        cv.stroke_rrect(tr, rad, 1.0, &Paint::VGradient(vec![(0.0, Color::BLACK.with_alpha(0.20)), (1.0, Color::WHITE.with_alpha(0.22))]), false);
+        // Beim Ziehen wird der Regler etwas dicker
+        let held = self.sliding() && (key == 5) == self.vol_drag;
+        let grow = self.ease((key, 1), held as u8 as f32, 180) * 2.0 * s;
+        let rad = rad + grow;
+        let tf = (tr.x as f32 - grow, tr.y as f32 - grow, tr.w as f32 + 2.0 * grow, tr.h as f32 + 2.0 * grow);
+        cv.fill_rrect_f(tf.0, tf.1, tf.2, tf.3, rad, &Paint::Solid(Color::BLACK.with_alpha(if self.pal.dark { 0.30 } else { 0.12 })), false);
+        cv.stroke_rrect(tr.inset(-grow.round() as i32), rad, 1.0, &Paint::VGradient(vec![(0.0, Color::BLACK.with_alpha(0.20)), (1.0, Color::WHITE.with_alpha(0.22))]), false);
         let mut ink = self.pal.fg.with_alpha(0.45);
         if let Some(v) = value {
-            let w = tr.h + ((tr.w - tr.h) as f32 * v as f32 / 100.0).round() as i32;
-            let fill = Rect::new(tr.x, tr.y, w, tr.h);
-            cv.fill_rrect(fill, rad, &Paint::VGradient(vec![(0.0, Color::WHITE), (1.0, Color::rgb(226, 228, 234))]), false);
+            // Auf Bruchteile von Pixeln genau: beim Ziehen dicht am Zeiger, sonst gleitend
+            let (to, ms) = if held { (self.control.drag_at.unwrap_or(v as f32), 70) } else { (v as f32, 240) };
+            let v = self.ease((key, 0), to, ms);
+            let w = tr.h as f32 + (tr.w - tr.h) as f32 * v / 100.0;
+            cv.fill_rrect_f(tf.0, tf.1, w + 2.0 * grow, tf.3, rad, &Paint::VGradient(vec![(0.0, Color::WHITE), (1.0, Color::rgb(226, 228, 234))]), false);
             ink = Color::rgb(70, 72, 80);
         }
         let isz = self.px(15.0);
@@ -492,6 +524,208 @@ impl Desktop {
             if w > 0 {
                 cv.fill_rrect(Rect::new(bar.x, bar.y, w.max(bar.h), bar.h), bar.h as f32 / 2.0, &Paint::Solid(self.pal.fg.with_alpha(0.85)), false);
             }
+        }
+    }
+
+    // ------------------------------------------------------------ Bewegung
+
+    /// Wert weich nachführen; beim ersten Mal sofort am Ziel
+    pub(super) fn ease(&mut self, key: (u8, u8), to: f32, ms: u64) -> f32 {
+        let (now, ms) = (self.frame_now, self.anim_ms(ms));
+        let a = self.control.eased.entry(key).or_insert(Anim::fixed(to));
+        if (a.to - to).abs() > 1e-4 {
+            a.retarget(to, now, ms, anim::FLUID);
+        }
+        a.value(now)
+    }
+
+    /// Wechsel zwischen Kontrollzentrum und Unterseite beginnen
+    pub(super) fn page_turn(&mut self, from: QuickKind, now: u64) {
+        let v = match self.control.page {
+            // Mitten im Wechsel zurück: von derselben Stelle aus
+            Some((f, a)) if a.running(now) && Some(f) == self.quick_kind() => 1.0 - a.value(now).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        self.control.eased.clear();
+        self.control.page = Some((from, Anim { from: v, to: 1.0, start_ms: now, dur_ms: self.anim_ms(380), curve: anim::SOFT }));
+        self.overlay_damage();
+    }
+
+    /// Bildschirmfläche, die das Menü gerade einnimmt (auch das, was gerade verschwindet)
+    pub(super) fn pane_area(&self) -> Rect {
+        let mut r = self.quick_rect();
+        if let Some((from, _)) = self.control.page {
+            r = r.union(&self.quick_rect_of(from));
+        }
+        if let Some(a) = self.control.eased.get(&SUB_H) {
+            r = r.union(&self.with_height(r, a.from.max(a.to) as i32 + self.px(8.0)));
+        }
+        r
+    }
+
+    /// Andere Höhe, die Seite an der Leiste bleibt fest
+    fn with_height(&self, r: Rect, h: i32) -> Rect {
+        let y = if self.settings.get("bar.position") == "bottom" { r.bottom() - h } else { r.y };
+        Rect::new(r.x, y, r.w, h)
+    }
+
+    /// Verkleinert zum Symbol in der Leiste hin
+    pub(super) fn from_icon(&self, t: Rect, k: f32) -> Rect {
+        let Some(kind) = self.quick_kind() else { return t };
+        let full = self.quick_rect();
+        let ax = self.quick_anchor(kind) as f32;
+        let ay = if self.settings.get("bar.position") == "bottom" { full.bottom() } else { full.y } as f32;
+        let f = |v: i32, a: f32| (a + (v as f32 - a) * k).round() as i32;
+        let (x, y) = (f(t.x, ax), f(t.y, ay));
+        Rect::new(x, y, f(t.right(), ax) - x, f(t.bottom(), ay) - y)
+    }
+
+    /// Eine Glasscheibe samt Inhalt, `opacity` durchsichtig; `still` = in Ruhe (Schatten aus dem Vorrat)
+    fn card(&mut self, cv: &mut Canvas, r: Rect, radius: f32, opacity: f32, still: bool, content: &mut dyn FnMut(&mut Self, &mut Canvas)) {
+        if opacity <= 0.004 || r.w < 4 || r.h < 4 {
+            return;
+        }
+        let s = self.s;
+        let area = r.inset(-self.px(24.0)).intersect(&cv.bounds());
+        let before = (opacity < 0.996).then(|| cv.snapshot(area));
+        let c = self.pal.shadow.mul_alpha(0.55);
+        if still {
+            self.shadow(cv, r, radius, 16.0 * s, 5.0 * s, c);
+        } else {
+            self.shadow_once(cv, r, radius, 16.0 * s, 5.0 * s, c);
+        }
+        glass::panel(cv, r, radius, &self.pal, true);
+        let clip = cv.clip();
+        cv.set_clip(clip.intersect(&r));
+        content(self, cv);
+        cv.set_clip(clip);
+        if let Some(b) = before {
+            fade_over(cv, &b, area, opacity);
+        }
+    }
+
+    /// Kontrollzentrum oder Unterseite zeichnen, samt Auftauchen, Verschwinden und Seitenwechsel
+    pub(super) fn draw_pane(&mut self, cv: &mut Canvas, kind: QuickKind, hover: Option<usize>, now: u64) {
+        let s = self.s;
+        let (a, closing) = (self.ov_anim, self.ov_closing);
+        let t = a.value(now);
+        if let Some((from, page)) = self.control.page.filter(|p| p.1.running(now)) {
+            let v = page.value(now);
+            return self.draw_page_turn(cv, kind, from, v, if closing { t.clamp(0.0, 1.0) } else { 1.0 });
+        }
+        self.control.page = None;
+        let moving = closing || a.running(now);
+        let full = self.quick_rect();
+        // Zustand der i-ten Scheibe: (Größe, Deckkraft)
+        let state = |i: i32| -> (f32, f32) {
+            if closing {
+                (0.92 + 0.08 * t, t.clamp(0.0, 1.0))
+            } else if !moving {
+                (1.0, 1.0)
+            } else if a.from > 0.0 {
+                (0.92 + 0.08 * t, t.clamp(0.0, 1.0))
+            } else {
+                // Nacheinander, jede federt für sich
+                let u = (now.saturating_sub(a.start_ms)) as f32 / a.dur_ms.max(1) as f32;
+                let u = ((u - i as f32 * 0.05) / 0.8).clamp(0.0, 1.0);
+                (0.80 + 0.20 * a.curve.eval(u), (u * 2.6).min(1.0))
+            }
+        };
+        if kind != QuickKind::Control {
+            // Höhe gleitet mit, wenn Netze oder Geräte dazukommen
+            let h = self.ease(SUB_H, full.h as f32, 280).round() as i32;
+            let (k, o) = state(0);
+            let r = self.from_icon(self.with_height(full, h), k);
+            if !moving {
+                let still = h == full.h;
+                return self.card(cv, r, 18.0 * s, 1.0, still, &mut |d, cv| d.draw_quick_content(cv, full));
+            }
+            let img = self.page_image(kind, hover);
+            return self.card(cv, r, 18.0 * s * k, o, false, &mut |_, cv| cv.draw_image_scaled(&img, r, 1.0));
+        }
+        let tiles = self.control_tiles(full);
+        if !moving {
+            for (t, _) in tiles {
+                self.card(cv, t, 22.0 * s, 1.0, true, &mut |_, _| {});
+            }
+            return self.draw_control_content(cv, full, hover);
+        }
+        let img = self.page_image(kind, hover);
+        for (t, i) in tiles {
+            let (k, o) = state(i);
+            let r = self.from_icon(t, k);
+            let part = img.crop(t.translate(-full.x, -full.y));
+            self.card(cv, r, 22.0 * s * k, o, false, &mut |_, cv| cv.draw_image_scaled(&part, r, 1.0));
+        }
+    }
+
+    /// Scheiben und ihre Reihenfolge beim Auftauchen
+    fn control_tiles(&self, r: Rect) -> [(Rect, i32); 7] {
+        let g = self.control_geo(r);
+        [(g.wifi, 0), (g.media, 0), (g.bt, 1), (g.bright, 2), (g.volume, 3), (g.dnd, 4), (g.dark, 4)]
+    }
+
+    /// Inhalt einer Seite auf durchsichtigem Grund
+    fn page_image(&mut self, kind: QuickKind, hover: Option<usize>) -> Image {
+        let r = self.quick_rect_of(kind);
+        let mut img = Image::new(r.w, r.h);
+        let local = Rect::new(0, 0, r.w, r.h);
+        if kind == QuickKind::Control {
+            self.draw_control_content(&mut img.canvas(), local, hover);
+        } else {
+            let o = std::mem::replace(&mut self.overlay, Overlay::Quick { kind, hover });
+            self.draw_quick_content(&mut img.canvas(), local);
+            self.overlay = o;
+        }
+        img
+    }
+
+    /// Die angeklickte Kachel wächst zur Unterseite, die anderen treten zurück (und umgekehrt)
+    fn draw_page_turn(&mut self, cv: &mut Canvas, kind: QuickKind, from: QuickKind, v: f32, fade: f32) {
+        let s = self.s;
+        let (sub, p) = if kind == QuickKind::Control { (from, 1.0 - v) } else { (kind, v) };
+        let q = p.clamp(0.0, 1.0);
+        let main = self.quick_rect_of(QuickKind::Control);
+        let page = self.quick_rect_of(sub);
+        let g = self.control_geo(main);
+        let origin = match sub {
+            QuickKind::Wifi => g.wifi,
+            QuickKind::Bluetooth => g.bt,
+            _ => g.volume,
+        };
+        let front = self.page_image(QuickKind::Control, None);
+        let back = self.page_image(sub, None);
+        let out = (1.0 - q * 1.8).clamp(0.0, 1.0);
+        for (t, _) in self.control_tiles(main) {
+            if t != origin && out > 0.0 {
+                let k = 1.0 - 0.08 * q;
+                let r = self.from_icon(t, k);
+                let part = front.crop(t.translate(-main.x, -main.y));
+                self.card(cv, r, 22.0 * s * k, out * fade, false, &mut |_, cv| cv.draw_image_scaled(&part, r, 1.0));
+            }
+        }
+        let mix = |a: i32, b: i32| a as f32 + (b - a) as f32 * p;
+        let (x, y) = (mix(origin.x, page.x).round() as i32, mix(origin.y, page.y).round() as i32);
+        let r = Rect::new(x, y, mix(origin.right(), page.right()).round() as i32 - x, mix(origin.bottom(), page.bottom()).round() as i32 - y);
+        let tile = front.crop(origin.translate(-main.x, -main.y));
+        self.card(cv, r, (22.0 - 4.0 * q) * s, fade, false, &mut |_, cv| {
+            // Erst die alte Beschriftung aus, dann die neue ein: nie zwei übereinander
+            if q < 0.3 {
+                cv.draw_image(&tile, r.x, r.y, 1.0 - q / 0.3);
+            } else {
+                cv.draw_image(&back, r.x, r.y, (q - 0.3) / 0.7);
+            }
+        });
+    }
+
+    /// Für Vorschau und Messung: eine Bewegung bei `now` beginnen
+    pub fn preview_motion(&mut self, what: &str, now: u64) {
+        self.preview_quick(if what == "zurueck" { QuickKind::Wifi } else { QuickKind::Control });
+        self.control.reset_motion();
+        match what {
+            "auf" => self.start_overlay(now),
+            "wlan" => self.open_quick(QuickKind::Wifi, now),
+            _ => self.open_quick(QuickKind::Control, now),
         }
     }
 
@@ -560,6 +794,50 @@ mod tests {
         assert_eq!(d.actions.last(), Some(&Action::Bt("aus".into())));
         d.control_click(g.bt.right() as f32 - 5.0, k.y as f32, 1);
         assert_eq!(d.quick_kind(), Some(QuickKind::Bluetooth));
+    }
+
+    #[test]
+    fn weiche_uebergaenge() {
+        let mut d = Desktop::new(1280, 800, "");
+        let mut f = Image::new(1280, 800);
+        d.preview_control();
+        let mut now = 1000;
+        // Zeichnet, bis alles steht; liefert die Zahl der Bilder
+        let mut run = |d: &mut Desktop, now: &mut u64| {
+            for n in 0..300 {
+                *now += 8;
+                d.animating(*now);
+                let dmg = d.take_damage();
+                if dmg.is_empty() {
+                    return n;
+                }
+                d.render(&mut f.canvas(), dmg, *now);
+            }
+            panic!("Bewegung endet nie");
+        };
+        d.damage_all();
+        d.open_quick(QuickKind::Control, now);
+        assert!(run(&mut d, &mut now) > 40);
+        // Seitenwechsel startet nicht von vorn, sondern geht über
+        d.open_quick(QuickKind::Bluetooth, now);
+        assert!(!d.ov_anim.running(now) && d.control.page.is_some());
+        assert!(run(&mut d, &mut now) > 30);
+        assert!(d.control.page.is_none());
+        d.open_quick(QuickKind::Control, now);
+        run(&mut d, &mut now);
+        // Regler gleitet zum neuen Wert, beim Ziehen zählt die genaue Stelle
+        let t = d.tile_track(d.control_geo(d.quick_rect()).bright);
+        d.control_click(t.x as f32 + 100.4, t.y as f32 + 2.0, now);
+        let a = d.control.drag_at.unwrap();
+        d.slide_to(t.x as f32 + 100.9);
+        assert!(d.control.drag_at.unwrap() > a);
+        assert!(run(&mut d, &mut now) > 5);
+        d.slide_end();
+        run(&mut d, &mut now);
+        // Schließen läuft bis zum Ende
+        d.close_overlay(now);
+        run(&mut d, &mut now);
+        assert!(matches!(d.overlay, Overlay::None));
     }
 
     #[test]

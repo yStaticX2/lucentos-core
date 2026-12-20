@@ -3,6 +3,8 @@
 //! Das ist dasselbe Format, das DRM (XRGB/ARGB8888) und Wayland-SHM-Puffer verwenden.
 //! Dadurch kann ohne Umrechnung direkt in den Bildschirmspeicher gezeichnet werden.
 
+use crate::rows;
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Color {
     pub r: f32,
@@ -251,6 +253,9 @@ impl<'a> Canvas<'a> {
     /// Rechteck füllen (mit Alpha-Mischung).
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
         let r = r.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
         let v = c.premul();
         if v >> 24 == 255 {
             for y in r.y..r.bottom() {
@@ -259,9 +264,8 @@ impl<'a> Canvas<'a> {
             }
         } else if v != 0 {
             for y in r.y..r.bottom() {
-                for x in r.x..r.right() {
-                    self.put_blend(x, y, v);
-                }
+                let row = (y * self.stride) as usize;
+                rows::fill(&mut self.px[row + r.x as usize..row + r.right().max(r.x) as usize], v);
             }
         }
     }
@@ -281,6 +285,9 @@ impl<'a> Canvas<'a> {
         let shape = RRect::new(x, y, w, h, rad, smooth);
         let bb = Rect::new(x.floor() as i32, y.floor() as i32, (x + w).ceil() as i32 - x.floor() as i32, (y + h).ceil() as i32 - y.floor() as i32)
             .intersect(&self.clip);
+        if bb.is_empty() {
+            return;
+        }
         let zone = if smooth { (rad * 1.2).min(w / 2.0).min(h / 2.0) } else { rad };
         let corner = zone.ceil() as i32 + 1;
         for py in bb.y..bb.bottom() {
@@ -296,7 +303,11 @@ impl<'a> Canvas<'a> {
                 // Nur die äußersten Spalten brauchen Kantenglättung.
                 let x0 = bb.x;
                 let x1 = bb.right();
-                for px in x0..x1 {
+                let a = (x.floor() as i32 + 2).clamp(x0, x1);
+                let b = ((x + w).floor() as i32 - 2).clamp(a, x1);
+                let row = (py * self.stride) as usize;
+                rows::fill(&mut self.px[row + a as usize..row + b as usize], src);
+                for px in (x0..a).chain(b..x1) {
                     let fx = px as f32 + 0.5;
                     let cov = if fx < x + 1.0 || fx > x + w - 1.0 { shape.coverage(fx, fy) } else { 1.0 };
                     self.cover(px, py, src, cov);
@@ -443,9 +454,19 @@ impl<'a> Canvas<'a> {
     /// Bild an (x, y) einmischen.
     pub fn draw_image(&mut self, img: &Image, x: i32, y: i32, opacity: f32) {
         let dst = Rect::new(x, y, img.w, img.h).intersect(&self.clip);
+        if dst.is_empty() {
+            return;
+        }
         let f = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
         for py in dst.y..dst.bottom() {
             let sy = py - y;
+            if f == 256 {
+                let a = (sy * img.w + dst.x - x) as usize;
+                let row = (py * self.stride + dst.x) as usize;
+                let n = dst.w as usize;
+                rows::blend(&mut self.px[row..row + n], &img.px[a..a + n]);
+                continue;
+            }
             for px in dst.x..dst.right() {
                 let sx = px - x;
                 let mut s = img.px[(sy * img.w + sx) as usize];
@@ -460,6 +481,9 @@ impl<'a> Canvas<'a> {
     /// Bild deckend kopieren (schnell, ohne Mischung).
     pub fn copy_image(&mut self, img: &Image, x: i32, y: i32) {
         let dst = Rect::new(x, y, img.w, img.h).intersect(&self.clip);
+        if dst.is_empty() {
+            return;
+        }
         for py in dst.y..dst.bottom() {
             let s = ((py - y) * img.w + (dst.x - x)) as usize;
             let d = (py * self.stride + dst.x) as usize;
@@ -470,7 +494,7 @@ impl<'a> Canvas<'a> {
     /// Bild skaliert und mit Alpha in ein Zielrechteck zeichnen (bilinear).
     /// Wird für Öffnen/Schließen-Animationen (Skalierung) verwendet.
     /// Schnell strecken (nächster Bildpunkt, deckend) – für kurze Animationen
-    pub fn draw_image_stretch_fast(&mut self, img: &Image, dst: Rect) {
+    pub fn draw_image_stretch_fast(&mut self, img: &Image, dst: Rect, opaque: bool) {
         if dst.is_empty() || img.w == 0 || img.h == 0 {
             return;
         }
@@ -479,6 +503,23 @@ impl<'a> Canvas<'a> {
             return;
         }
         let cols: Vec<usize> = (clip.x..clip.right()).map(|px| ((((px - dst.x) as i64 * img.w as i64) / dst.w as i64) as i32).clamp(0, img.w - 1) as usize).collect();
+        if !opaque {
+            // Durchscheinend: Zeile strecken, dann einmischen
+            let (mut buf, mut have) = (vec![0u32; cols.len()], -1);
+            for py in clip.y..clip.bottom() {
+                let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
+                if sy != have {
+                    let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
+                    for (d, &c) in buf.iter_mut().zip(cols.iter()) {
+                        *d = src[c];
+                    }
+                    have = sy;
+                }
+                let row = (py * self.stride + clip.x) as usize;
+                rows::blend(&mut self.px[row..row + buf.len()], &buf);
+            }
+            return;
+        }
         let mut last: Option<(i32, usize)> = None;
         for py in clip.y..clip.bottom() {
             let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
@@ -520,26 +561,42 @@ impl<'a> Canvas<'a> {
                 (x0 as u32, x1 as u32, tx)
             })
             .collect();
+        // Quellzeilen waagerecht skaliert; beim Weiterrücken wird die untere zur oberen
+        let n = cols.len();
+        let across = |y: i32, out: &mut [u32]| {
+            let r = &img.px[(y * img.w) as usize..((y + 1) * img.w) as usize];
+            for (d, &(x0, x1, tx)) in out.iter_mut().zip(cols.iter()) {
+                *d = lerp_px(r[x0 as usize], r[x1 as usize], tx);
+            }
+        };
+        let (mut upper, mut lower, mut out) = (vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+        let mut have = (-1, -1);
         for py in clip.y..clip.bottom() {
             let sy = ((py - dst.y) as f32 + 0.5) * fy - 0.5;
             let y0 = (sy.floor() as i32).clamp(0, img.h - 1);
             let y1 = (y0 + 1).min(img.h - 1);
             let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-            let r0 = &img.px[(y0 * img.w) as usize..((y0 + 1) * img.w) as usize];
-            let r1 = &img.px[(y1 * img.w) as usize..((y1 + 1) * img.w) as usize];
-            let row = (py * self.stride + clip.x) as usize;
-            let out = &mut self.px[row..row + cols.len()];
-            for (d, &(x0, x1, tx)) in out.iter_mut().zip(cols.iter()) {
-                let (x0, x1) = (x0 as usize, x1 as usize);
-                let a = if tx == 0 { r0[x0] } else { lerp_px(r0[x0], r0[x1], tx) };
-                let b = if tx == 0 { r1[x0] } else { lerp_px(r1[x0], r1[x1], tx) };
-                let mut s = if ty == 0 { a } else { lerp_px(a, b, ty) };
-                if op < 256 {
-                    s = scale_px(s, op);
+            if have.0 != y0 {
+                if have.1 == y0 {
+                    std::mem::swap(&mut upper, &mut lower);
+                    have.1 = -1;
+                } else {
+                    across(y0, &mut upper);
                 }
-                // Deckende Pixel direkt schreiben, sonst mischen
-                *d = if s >> 24 == 0xff { s } else { blend(*d, s) };
+                have.0 = y0;
             }
+            if have.1 != y1 {
+                across(y1, &mut lower);
+                have.1 = y1;
+            }
+            rows::mix(&mut out, &upper, &lower, ty);
+            if op < 256 {
+                for p in out.iter_mut() {
+                    *p = scale_px(*p, op);
+                }
+            }
+            let row = (py * self.stride + clip.x) as usize;
+            rows::blend(&mut self.px[row..row + n], &out);
         }
     }
 
@@ -643,5 +700,55 @@ impl RRect {
     #[inline]
     pub fn coverage(&self, px: f32, py: f32) -> f32 {
         (0.5 - self.distance(px, py)).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod rand_tests {
+    use super::*;
+
+    /// Beliebige Lagen und Ausschnitte, auch ganz außerhalb: nie abstürzen, nie außerhalb zeichnen
+    #[test]
+    fn zufaellige_ausschnitte() {
+        let mut x = 7u32;
+        let mut rnd = |n: i32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % n as u32) as i32
+        };
+        let pal = crate::theme::Palette::from_settings(&crate::settings::Settings::default());
+        let mut img = Image::new(64, 64);
+        img.px.fill(0x8040_2010);
+        let wall = Image::new(120, 90);
+        for i in 0..6000 {
+            let mut frame = Image::new(120, 90);
+            frame.px.fill(0xff11_2233);
+            let clip = Rect::new(rnd(160) - 20, rnd(130) - 20, rnd(90), rnd(90));
+            let r = Rect::new(rnd(260) - 90, rnd(220) - 90, rnd(130), rnd(130));
+            let mut cv = frame.canvas();
+            cv.set_clip(clip);
+            let c = Color::WHITE.with_alpha(if i % 2 == 0 { 0.5 } else { 1.0 });
+            let rad = rnd(30) as f32;
+            match i % 10 {
+                0 | 1 => cv.draw_image(&img, r.x, r.y, 1.0),
+                2 => cv.draw_image(&img, r.x, r.y, 0.4),
+                3 => cv.fill_rect(r, c),
+                4 => cv.fill_rrect(r, rad, &Paint::Solid(c), true),
+                5 => cv.draw_image_scaled(&img, r, 1.0),
+                6 => cv.draw_image_stretch_fast(&img, r, i % 4 == 0),
+                7 => cv.copy_image(&img, r.x, r.y),
+                8 => crate::glass::blur_behind(&mut cv, r, rad, &pal),
+                _ => {
+                    crate::glass::copy_rounded(&mut cv, r, rad, &wall);
+                    crate::glass::panel(&mut cv, r, rad, &pal, true);
+                    crate::glass::rim(&mut cv, r, rad, 1.0);
+                }
+            }
+            let ok = clip.intersect(&Rect::new(0, 0, 120, 90));
+            for (j, &p) in frame.px.iter().enumerate() {
+                assert!(p == 0xff11_2233 || ok.contains(j as i32 % 120, j as i32 / 120), "Schritt {i}: {clip:?} {r:?}");
+            }
+        }
     }
 }

@@ -9,7 +9,7 @@ use crate::calc;
 use crate::lock::{self, Lock};
 use crate::notify::{Geo, Notes};
 use lucent_ui::anim::{self, Anim};
-use lucent_ui::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
+use lucent_ui::canvas::{Canvas, Color, Image, Paint, RRect, Rect};
 use lucent_ui::font::Fonts;
 use lucent_ui::glass;
 use lucent_ui::icons::{Icon, IconCache};
@@ -230,6 +230,7 @@ pub struct Desktop {
     ov_anim: Anim,
     ov_closing: bool,
     ov_last: Rect,
+    ov_moving: bool,
     drag: Option<Drag>,
     press_target: Option<u32>,
     /// Menüs, die Klicks daneben nicht abfangen (X11)
@@ -351,6 +352,7 @@ impl Desktop {
             ov_anim: Anim::fixed(0.0),
             ov_closing: false,
             ov_last: Rect::default(),
+            ov_moving: false,
             drag: None,
             press_target: None,
             free_popups: Default::default(),
@@ -555,9 +557,10 @@ impl Desktop {
             let h = self.px(self.settings.num("bar.height", 38.0));
             return Rect::new(0, self.bar_y(), self.w, h);
         }
+        let pad = self.bpx(6.0, self.bar_scale());
         let items = self.bar_items();
-        let l = items.first().map(|i| i.rect.x).unwrap_or(0) - self.px(6.0);
-        let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + self.px(6.0);
+        let l = items.first().map(|i| i.rect.x).unwrap_or(0) - pad;
+        let r = items.last().map(|i| i.rect.right()).unwrap_or(0) + pad;
         let h = self.px(self.settings.num("bar.height", 38.0));
         Rect::new(l, self.bar_y(), r - l, h)
     }
@@ -644,35 +647,42 @@ impl Desktop {
         v
     }
 
-    fn bar_items(&self) -> Vec<BarItem> {
-        if self.fullscreen().is_some() {
-            return Vec::new(); // im Vollbild ist keine Leiste da
-        }
-        let s = self.s;
-        let bh = self.px(self.settings.num("bar.height", 38.0));
-        let ih = self.px(30.0);
-        let top = self.bar_y();
-        let iy = top + (bh - ih) / 2;
-        let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * s)).unwrap_or(80.0) as i32 + self.px(20.0);
+    /// Alles in der Leiste wächst mit ihrer Höhe; passt es nicht mehr auf den Bildschirm, nur so weit es geht
+    fn bar_scale(&self) -> f32 {
+        let k = (self.settings.num("bar.height", 38.0) / 38.0).clamp(0.6, 2.2);
+        let kinds = self.bar_kinds(k);
+        let total = kinds.iter().map(|x| x.1).sum::<i32>() + self.bpx(2.0, k) * kinds.len() as i32 + self.bpx(12.0, k);
+        let room = self.w - 2 * self.px(8.0);
+        if total > room { k * room as f32 / total as f32 } else { k }
+    }
+
+    /// Maß in der Leiste beim Maßstab `k`
+    fn bpx(&self, v: f32, k: f32) -> i32 {
+        self.px(v * k)
+    }
+
+    /// Module der Leiste mit ihrer Breite
+    fn bar_kinds(&self, k: f32) -> Vec<(BarKind, i32)> {
+        let clock_w = self.fonts.bold().map(|f| f.measure(&self.clock_text, 13.0 * self.s * k)).unwrap_or(80.0 * k) as i32 + self.bpx(20.0, k);
 
         // Module in der eingestellten Reihenfolge (Einstellungen → Leiste)
         let mut kinds: Vec<(BarKind, i32)> = Vec::new();
         for m in lucent_ui::settings::bar_modules(&self.settings) {
             match m.as_str() {
-                "logo" => kinds.push((BarKind::Logo, self.px(40.0))),
-                "workspaces" => kinds.push((BarKind::Workspaces, self.px(64.0))),
+                "logo" => kinds.push((BarKind::Logo, self.bpx(40.0, k))),
+                "workspaces" => kinds.push((BarKind::Workspaces, self.bpx(64.0, k))),
                 "apps" => {
                     for i in self.bar_apps() {
-                        kinds.push((BarKind::App(i), self.px(34.0)));
+                        kinds.push((BarKind::App(i), self.bpx(34.0, k)));
                     }
                 }
-                "sep" => kinds.push((BarKind::Sep, self.px(13.0))),
-                "tray" => kinds.push((BarKind::Tray, self.px(30.0))),
-                "clipboard" => kinds.push((BarKind::Clipboard, self.px(34.0))),
-                "control" => kinds.push((BarKind::Control, self.px(37.0))),
+                "sep" => kinds.push((BarKind::Sep, self.bpx(13.0, k))),
+                "tray" => kinds.push((BarKind::Tray, self.bpx(30.0, k))),
+                "clipboard" => kinds.push((BarKind::Clipboard, self.bpx(34.0, k))),
+                "control" => kinds.push((BarKind::Control, self.bpx(37.0, k))),
                 "clock" => kinds.push((BarKind::Clock, clock_w)),
-                "search" => kinds.push((BarKind::Search, self.px(34.0))),
-                "power" => kinds.push((BarKind::Power, self.px(34.0))),
+                "search" => kinds.push((BarKind::Search, self.bpx(34.0, k))),
+                "power" => kinds.push((BarKind::Power, self.bpx(34.0, k))),
                 _ => {}
             }
         }
@@ -690,10 +700,22 @@ impl Desktop {
         let mut kinds = cleaned;
         if kinds.is_empty() {
             // Ganz leer geht nicht: das Logo bleibt, sonst kommt man nicht mehr ins Menü
-            kinds.push((BarKind::Logo, self.px(40.0)));
+            kinds.push((BarKind::Logo, self.bpx(40.0, k)));
         }
+        kinds
+    }
 
-        let gap = self.px(2.0);
+    fn bar_items(&self) -> Vec<BarItem> {
+        if self.fullscreen().is_some() {
+            return Vec::new(); // im Vollbild ist keine Leiste da
+        }
+        let bh = self.px(self.settings.num("bar.height", 38.0));
+        let k = self.bar_scale();
+        let ih = self.bpx(30.0, k);
+        let top = self.bar_y();
+        let iy = top + (bh - ih) / 2;
+        let kinds = self.bar_kinds(k);
+        let gap = self.bpx(2.0, k);
         if self.bar_full() {
             // Links Logo, Arbeitsflächen und Apps; rechts Status und Uhr
             let right = |k: &BarKind| matches!(k, BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
@@ -752,7 +774,8 @@ impl Desktop {
         if !bar.overlaps(&cv.clip()) {
             return;
         }
-        let s = self.s;
+        let k = self.bar_scale();
+        let s = self.s * k;
         if self.bar_full() {
             // Durchgehend: durchscheinender Streifen mit feiner Linie zum Bild
             glass::panel(cv, bar, 0.0, &self.pal, false);
@@ -775,26 +798,26 @@ impl Desktop {
             let cy = r.y + r.h / 2;
             match it.kind {
                 BarKind::Logo => {
-                    let sz = self.px(19.0);
-                    self.icons.draw(cv, Icon::Logo, r.x + self.px(9.0), cy - sz / 2, sz, self.pal.accent);
+                    let sz = self.bpx(19.0, k);
+                    self.icons.draw(cv, Icon::Logo, r.x + self.bpx(9.0, k), cy - sz / 2, sz, self.pal.accent);
                 }
                 BarKind::Search | BarKind::Power => {
-                    let sz = self.px(17.0);
+                    let sz = self.bpx(17.0, k);
                     let icon = if it.kind == BarKind::Search { Icon::Search } else { Icon::Power };
                     self.icons.draw(cv, icon, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Sep => {
-                    let lh = self.px(16.0);
-                    cv.fill_rect(Rect::new(r.x + r.w / 2, cy - lh / 2, 1.max(self.px(1.0)), lh), self.pal.fg.with_alpha(0.16));
+                    let lh = self.bpx(16.0, k);
+                    cv.fill_rect(Rect::new(r.x + r.w / 2, cy - lh / 2, 1.max(self.bpx(1.0, k)), lh), self.pal.fg.with_alpha(0.16));
                 }
                 BarKind::App(a) => {
                     // Symbol unter dem Zeiger wird etwas größer (federnd)
                     let lift = if self.bar_lift.0 == Some(i) { self.bar_lift.1.value(self.frame_now) } else { 0.0 };
-                    let sz = self.px(20.0 + 4.0 * lift);
+                    let sz = self.bpx(20.0 + 4.0 * lift, k);
                     apps::draw_icon(cv, &self.apps[a].icon, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
-                        cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.px(2.0)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
+                        cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(2.0, k)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
                     }
                 }
                 BarKind::Workspaces => {
@@ -807,7 +830,7 @@ impl Desktop {
                             let from = self.ws_dot_x(r, self.ws_from) as f32;
                             let cx = from + (cx - from) * t;
                             let pw = 14.0 * s;
-                            let pr = Rect::new((cx - pw / 2.0) as i32, cy - self.px(3.0), pw as i32, self.px(6.0));
+                            let pr = Rect::new((cx - pw / 2.0) as i32, cy - self.bpx(3.0, k), pw as i32, self.bpx(6.0, k));
                             cv.fill_rrect(pr, pr.h as f32 / 2.0, &Paint::Solid(self.pal.accent), false);
                         } else {
                             let c = self.pal.fg.with_alpha(if used { 0.75 } else { 0.28 });
@@ -816,23 +839,23 @@ impl Desktop {
                     }
                 }
                 BarKind::Clipboard => {
-                    let sz = self.px(16.0);
+                    let sz = self.bpx(16.0, k);
                     self.icons.draw(cv, Icon::Clipboard, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Tray => {
-                    let sz = self.px(15.0);
+                    let sz = self.bpx(15.0, k);
                     let open = matches!(self.overlay, Overlay::Quick { kind: QuickKind::Apps, .. });
                     self.icons.draw(cv, if open { Icon::ChevronDown } else { Icon::ChevronUp }, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Control => {
-                    let sz = self.px(18.0);
+                    let sz = self.bpx(18.0, k);
                     self.icons.draw(cv, Icon::Control, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Clock => {
                     if let Some(f) = self.fonts.bold() {
                         let size = 13.0 * s;
                         let base = cy as f32 + (f.ascent(size) + f.descent(size)) / 2.0;
-                        f.draw(cv, (r.x + self.px(10.0)) as f32, base, &self.clock_text.clone(), size, self.pal.text);
+                        f.draw(cv, (r.x + self.bpx(10.0, k)) as f32, base, &self.clock_text.clone(), size, self.pal.text);
                     }
                 }
             }
@@ -840,8 +863,9 @@ impl Desktop {
     }
 
     fn ws_dot_x(&self, r: Rect, i: u8) -> i32 {
-        let step = (r.w - self.px(8.0)) / WORKSPACES as i32;
-        r.x + self.px(4.0) + step * i as i32 + step / 2
+        let k = self.bar_scale();
+        let step = (r.w - self.bpx(8.0, k)) / WORKSPACES as i32;
+        r.x + self.bpx(4.0, k) + step * i as i32 + step / 2
     }
 
     // ------------------------------------------------------------------ Suche & Menü
@@ -888,7 +912,7 @@ impl Desktop {
             Overlay::None => Rect::default(),
             Overlay::Search { .. } => self.search_rect(),
             Overlay::Menu { .. } => self.menu_rect(),
-            Overlay::Quick { .. } => self.quick_rect(),
+            Overlay::Quick { .. } => self.pane_area(),
         }
     }
 
@@ -913,8 +937,11 @@ impl Desktop {
     fn start_overlay(&mut self, now: u64) {
         // Neu installierte Apps (lucent-box) sofort zeigen
         self.apps = apps::load();
-        self.ov_closing = false;
-        self.ov_anim = Anim { from: 0.0, to: 1.0, start_ms: now, dur_ms: self.anim_ms(380), curve: anim::SPRING };
+        // Beim Schließen erneut geöffnet: vom jetzigen Zustand aus weiter
+        let from = if std::mem::take(&mut self.ov_closing) { self.ov_anim.value(now) } else { 0.0 };
+        let ms = if self.quick_kind() == Some(QuickKind::Control) { 480 } else { 380 };
+        self.ov_anim = Anim { from, to: 1.0, start_ms: now, dur_ms: self.anim_ms(ms), curve: anim::SPRING };
+        self.control.reset_motion();
         self.overlay_damage();
     }
 
@@ -923,7 +950,7 @@ impl Desktop {
             return;
         }
         self.ov_closing = true;
-        self.ov_anim = Anim { from: self.ov_anim.value(now), to: 0.0, start_ms: now, dur_ms: self.anim_ms(180), curve: anim::EXIT };
+        self.ov_anim = Anim { from: self.ov_anim.value(now), to: 0.0, start_ms: now, dur_ms: self.anim_ms(200), curve: anim::EXIT };
         self.overlay_damage();
     }
 
@@ -1111,22 +1138,12 @@ impl Desktop {
             Overlay::Search { .. } => (self.settings.num("windows.radius", 14.0) + 8.0) * self.s,
             _ => 18.0 * self.s,
         };
-        if let Overlay::Quick { kind: QuickKind::Control, hover } = self.overlay {
-            // Einzelne Scheiben statt einer Fläche: alles in der jeweiligen Größe zeichnen.
-            // In Stufen, damit die Schrift nicht für jedes Bild neu gerastert wird.
-            let step = (scale * 64.0).round() / 64.0;
-            let r = Rect::new(full.x + (full.w as f32 * (1.0 - step) / 2.0) as i32, full.y, (full.w as f32 * step) as i32, (full.h as f32 * step) as i32);
-            let area = r.inset(-self.px(40.0)).intersect(&cv.bounds());
-            let before = (opacity < 1.0).then(|| cv.snapshot(area));
-            let s = self.s;
-            self.s = s * step;
-            self.draw_control(cv, r, hover);
-            self.s = s;
-            if let Some(b) = before {
-                fade_over(cv, &b, area, opacity);
-            }
-            return;
-        }
+        let r = match self.overlay {
+            // Aus dem Symbol in der Leiste heraus
+            Overlay::Quick { kind, hover } if kind.in_control() => return self.draw_pane(cv, kind, hover, now),
+            Overlay::Quick { .. } => self.from_icon(full, scale),
+            _ => r,
+        };
         let before = if opacity < 1.0 { Some(cv.snapshot(r)) } else { None };
         glass::panel(cv, r, radius * scale, &self.pal, true);
         if (scale - 1.0).abs() < 0.005 {
@@ -1607,7 +1624,7 @@ impl Desktop {
     }
 
     /// Fensterrahmen setzen und der App die neue Größe melden.
-    fn set_frame(&mut self, id: u32, r: Rect) {
+    pub fn set_frame(&mut self, id: u32, r: Rect) {
         self.damage_window(id);
         let th = self.title_h();
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else { return };
@@ -2113,14 +2130,34 @@ impl Desktop {
         self.retile();
     }
 
-    /// Liegt unter `r` nur das Hintergrundbild (keine anderen Fenster samt Schatten)?
-    fn only_wallpaper_below(&self, idx: usize, r: Rect) -> bool {
+    /// Teil von `r`, unter dem andere Fenster samt Schatten liegen; sonst ist da nur das Hintergrundbild
+    fn below(&self, idx: usize, r: Rect) -> Rect {
         if self.draw_dx != 0 || self.snap.is_some() || self.wallpaper.w != self.w || self.wallpaper.h != self.h {
-            return false;
+            return r;
         }
         let ws = self.windows[idx].ws;
         let m = self.px(48.0);
-        !self.windows[..idx].iter().any(|w| w.ws == ws && (!w.minimized || w.open.running(self.frame_now)) && w.frame.inset(-m).overlaps(&r))
+        self.windows[..idx]
+            .iter()
+            .filter(|w| w.ws == ws && (!w.minimized || w.open.running(self.frame_now)))
+            .map(|w| {
+                // Unterwegs (Minimieren, Andocken) kann es überall auf dem Weg sein
+                let moving = w.open.running(self.frame_now) && w.minimized || w.geo.running(self.frame_now);
+                if moving { r } else { w.frame.inset(-m).intersect(&r) }
+            })
+            .filter(|x| !x.is_empty())
+            .fold(Rect::default(), |a, b| a.union(&b))
+    }
+
+    /// Schatten für Flächen, die gerade ihre Größe ändern: nicht in den Vorrat legen
+    fn shadow_once(&self, cv: &mut Canvas, r: Rect, radius: f32, blur: f32, dy: f32, color: Color) {
+        if r.w < 2 || r.h < 2 {
+            return;
+        }
+        let (mask, e) = stretched_shadow(r.w, r.h, radius, blur);
+        let ri = radius as i32;
+        let skip = Rect::new(e + ri, e + ri, r.w - 2 * ri, r.h - 2 * ri);
+        cv.draw_mask_ring(&mask, r.w + 2 * e, r.h + 2 * e, r.x - e, r.y + dy as i32 - e, color, skip);
     }
 
     /// Fensterschatten aus dem Vorrat (Fenster ändern beim Ziehen ihre Größe nicht)
@@ -2246,7 +2283,7 @@ impl Desktop {
         // Während einer Größenanimation wird der Inhalt auf die ganze Fläche gestreckt
         let stretch = {
             let w = &self.windows[idx];
-            w.opaque && w.content.is_some() && w.geo.running(now)
+            w.content.is_some() && w.geo.running(now)
         };
         let full_opaque = {
             let w = &self.windows[idx];
@@ -2258,15 +2295,31 @@ impl Desktop {
             cv.set_clip(old_clip.intersect(&Rect::new(r.x, r.y, r.w, th0 + radius.ceil() as i32 + 1)));
         }
         if bg.a < 0.999 && self.pal.blur > 0.0 {
-            if self.only_wallpaper_below(idx, r) {
-                // Nur Hintergrundbild darunter: vorberechnete Unschärfe kopieren (schnell)
+            // Nur wo andere Fenster darunter liegen, muss neu weichgezeichnet werden
+            let live = self.below(idx, r);
+            let clip = cv.clip();
+            cv.set_clip(clip.intersect(&live));
+            glass::blur_behind(cv, r, radius, &self.pal);
+            if live != r {
+                // Sonst ist da nur das Hintergrundbild: vorberechnete Unschärfe kopieren (schnell)
                 self.ensure_wall_blur();
-                if let Some((img, _)) = &self.wall_blur {
-                    glass::copy_rounded(cv, r, radius, img);
+                let mut rest = vec![r];
+                if !live.is_empty() {
+                    rest = vec![
+                        Rect::new(r.x, r.y, r.w, live.y - r.y),
+                        Rect::new(r.x, live.bottom(), r.w, r.bottom() - live.bottom()),
+                        Rect::new(r.x, live.y, live.x - r.x, live.h),
+                        Rect::new(live.right(), live.y, r.right() - live.right(), live.h),
+                    ];
                 }
-            } else {
-                glass::blur_behind(cv, r, radius, &self.pal);
+                if let Some((img, _)) = &self.wall_blur {
+                    for part in rest {
+                        cv.set_clip(clip.intersect(&part));
+                        glass::copy_rounded(cv, r, radius, img);
+                    }
+                }
             }
+            cv.set_clip(clip);
         }
         cv.fill_rrect(r, radius, &Paint::Solid(bg), true);
         cv.set_clip(old_clip);
@@ -2308,7 +2361,7 @@ impl Desktop {
                 if stretch {
                     let old = cv.clip();
                     cv.set_clip(old.intersect(&body));
-                    cv.draw_image_stretch_fast(img, body);
+                    cv.draw_image_stretch_fast(img, body, w.opaque);
                     cv.set_clip(old);
                 } else if (scale - 1.0).abs() < 0.005 {
                     blit_rounded(cv, img, body, &shape, radius, false, w.opaque);
@@ -2443,9 +2496,13 @@ impl Desktop {
                 any = true;
             }
         }
-        if !matches!(self.overlay, Overlay::None) && (self.ov_anim.running(now) || self.ov_closing) {
-            self.overlay_damage();
-            any = true;
+        if !matches!(self.overlay, Overlay::None) {
+            let run = self.ov_anim.running(now) || self.ov_closing || self.control.in_motion(now);
+            // Danach noch ein Bild im Endzustand
+            if std::mem::replace(&mut self.ov_moving, run) || run {
+                self.overlay_damage();
+            }
+            any |= run;
         }
         if self.ws_anim.running(now) {
             self.damage_all();
@@ -3458,6 +3515,7 @@ impl Desktop {
     }
     pub fn finish_animations(&mut self) {
         self.ov_anim = Anim::fixed(1.0);
+        self.control.reset_motion();
         if let Some(sw) = &mut self.switcher {
             sw.anim = Anim::fixed(1.0);
             sw.turn = Anim::fixed(0.0);
@@ -3473,15 +3531,15 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
     let r = r.intersect(&cv.bounds());
     let t = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
     let clip = cv.clip();
-    for y in r.y.max(clip.y)..r.bottom().min(clip.bottom()) {
-        for x in r.x.max(clip.x)..r.right().min(clip.right()) {
-            let bi = ((y - r.y) * before.w + (x - r.x)) as usize;
-            if bi >= before.px.len() {
-                continue;
-            }
-            let i = (y * cv.stride + x) as usize;
-            cv.px[i] = lerp_px(before.px[bi], cv.px[i], t);
-        }
+    let (x0, x1) = (r.x.max(clip.x), r.right().min(clip.right()).min(r.x + before.w));
+    if x1 <= x0 {
+        return;
+    }
+    for y in r.y.max(clip.y)..r.bottom().min(clip.bottom()).min(r.y + before.h) {
+        let b = ((y - r.y) * before.w + x0 - r.x) as usize;
+        let i = (y * cv.stride + x0) as usize;
+        let n = (x1 - x0) as usize;
+        lucent_ui::rows::fade(&mut cv.px[i..i + n], &before.px[b..b + n], t);
     }
 }
 
@@ -3489,6 +3547,9 @@ fn fade_over(cv: &mut Canvas, before: &Image, r: Rect, opacity: f32) {
 fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius: f32, top: bool, opaque: bool) {
     let (x, y) = (body.x, body.y);
     let dst = Rect::new(x, y, img.w, img.h).intersect(&cv.clip()).intersect(&body);
+    if dst.is_empty() {
+        return;
+    }
     let zone = (radius * 1.2).ceil() as i32 + 1;
     let bottom = body.bottom();
     for py in dst.y..dst.bottom() {
@@ -3500,7 +3561,13 @@ fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius:
             cv.px[row + a as usize..row + b as usize].copy_from_slice(&img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
             continue;
         }
-        for px in dst.x..dst.right() {
+        // Dazwischen am Stück mischen, nur an den Ecken rechnen
+        let side = if corner_row { zone } else { 0 };
+        let a = (x + side).clamp(dst.x, dst.right().max(dst.x));
+        let b = (body.right() - side).clamp(a, dst.right().max(a));
+        let row = (py * cv.stride) as usize;
+        lucent_ui::rows::blend(&mut cv.px[row + a as usize..row + b as usize], &img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
+        for px in (dst.x..a).chain(b..dst.right()) {
             let mut s = img.px[srow + (px - x) as usize];
             if corner_row && (px < x + zone || px >= body.right() - zone) {
                 let c = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
@@ -3583,6 +3650,53 @@ mod mac_tests {
             d.key(c, p, 0);
         }
         d.actions.iter().filter_map(|a| if let Action::KeyToClient(_, c, p) = a { Some((*c, *p)) } else { None }).collect()
+    }
+
+    #[test]
+    fn fenster_in_beliebigen_ausschnitten() {
+        let mut d = Desktop::new(640, 480, "");
+        d.settings.set("glass.windows", "true");
+        let mut cur = Image::new(64, 64);
+        cur.px.fill(0x80ff_ffff);
+        d.use_software_cursor_hot(cur.px, 4, 4);
+        for (i, alpha) in [0.0, 1.0].into_iter().enumerate() {
+            let id = d.add_window("A", "a", 260, 200, true, 0);
+            let b = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+            let mut img = Image::new(b.w, b.h);
+            img.canvas().clear(Color::WHITE.with_alpha(alpha));
+            d.set_content(id, img);
+            d.set_frame(id, Rect::new(-90 + 420 * i as i32, 300, 260, 233));
+        }
+        let mut f = Image::new(640, 480);
+        let mut x = 5u32;
+        let mut rnd = |n: i32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % n as u32) as i32
+        };
+        for i in 0..1500 {
+            d.pointer = (rnd(640) as f32, rnd(480) as f32);
+            let dmg = Rect::new(rnd(640), rnd(480), rnd(300), rnd(200)).intersect(&Rect::new(0, 0, 640, 480));
+            d.render(&mut f.canvas(), dmg, 10 + i);
+        }
+    }
+
+    #[test]
+    fn leiste_waechst_ganz_mit() {
+        let mut d = Desktop::new(1920, 1080, "");
+        let width = |d: &Desktop| d.bar_rect().w;
+        let normal = width(&d);
+        assert_eq!(d.bar_scale(), 1.0);
+        d.settings.set("bar.height", "76");
+        assert_eq!((d.bar_rect().h, d.bar_scale()), (76, 2.0));
+        assert!((width(&d) - 2 * normal).abs() < 40);
+        assert!(d.bar_items().iter().all(|i| i.rect.h == 60 && d.bar_rect().intersect(&i.rect) == i.rect));
+        // Kleiner Bildschirm: nie breiter als der Platz
+        let mut d = Desktop::new(800, 600, "");
+        d.settings.set("bar.height", "76");
+        let r = d.bar_rect();
+        assert!(r.x >= 0 && r.right() <= 800, "{r:?}");
     }
 
     #[test]

@@ -206,15 +206,26 @@ impl Desktop {
     }
 
     pub(super) fn quick_rect(&self) -> Rect {
-        let Some(kind) = self.quick_kind() else { return Rect::default() };
+        self.quick_kind().map(|k| self.quick_rect_of(k)).unwrap_or_default()
+    }
+
+    pub(super) fn quick_rect_of(&self, kind: QuickKind) -> Rect {
         let (w, h) = match kind {
             QuickKind::Control => self.control_size(),
             QuickKind::Clipboard => self.clip_size(),
             _ => (self.px(320.0), self.quick_rows(kind).iter().map(|r| self.row_h(&r.act)).sum::<i32>() + self.px(8.0) * 2),
         };
         let bar = self.bar_rect();
-        let anchor = self
-            .bar_items()
+        let anchor = self.quick_anchor(kind);
+        let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
+        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
+        Rect::new(x, y, w, h)
+    }
+
+    /// Mitte des Symbols in der Leiste, zu dem das Menü gehört
+    pub(super) fn quick_anchor(&self, kind: QuickKind) -> i32 {
+        let bar = self.bar_rect();
+        self.bar_items()
             .into_iter()
             .find(|it| match it.kind {
                 BarKind::Control => kind.in_control(),
@@ -223,10 +234,7 @@ impl Desktop {
                 _ => false,
             })
             .map(|it| it.rect.x + it.rect.w / 2)
-            .unwrap_or(bar.x + bar.w / 2);
-        let x = (anchor - w / 2).clamp(self.px(8.0), self.w - w - self.px(8.0));
-        let y = if self.settings.get("bar.position") == "bottom" { bar.y - self.px(8.0) - h } else { bar.bottom() + self.px(8.0) };
-        Rect::new(x, y, w, h)
+            .unwrap_or(bar.x + bar.w / 2)
     }
 
     pub(super) fn open_quick(&mut self, kind: QuickKind, now: u64) {
@@ -247,7 +255,13 @@ impl Desktop {
         if !matches!(self.overlay, Overlay::None) {
             self.overlay_damage();
         }
+        let old = self.quick_kind().filter(|k| k.in_control() && kind.in_control() && !self.ov_closing);
         self.overlay = Overlay::Quick { kind, hover: None };
+        if let Some(old) = old {
+            // Innerhalb des Kontrollzentrums: Kachel und Unterseite gehen ineinander über
+            self.page_turn(old, now);
+            return;
+        }
         self.start_overlay(now);
     }
 
@@ -421,8 +435,9 @@ impl Desktop {
                 continue;
             }
             let hot = hover == Some(i) && q.act != QAct::Info;
-            if hot {
-                cv.fill_rrect(row, 9.0 * s, &Paint::Solid(self.pal.hover), true);
+            let k = self.ease((20, i as u8), hot as u8 as f32, 140);
+            if k > 0.0 {
+                cv.fill_rrect(row, 9.0 * s, &Paint::Solid(self.pal.hover.mul_alpha(k)), true);
             }
             let mut tx = row.x + self.px(12.0);
             if let Some(ic) = q.icon {
@@ -430,7 +445,8 @@ impl Desktop {
                 let d = self.px(28.0);
                 let (cx, cy) = (tx, row.y + (h - d) / 2);
                 let on = q.on || q.act == QAct::Info;
-                let bg = if on { self.pal.accent } else { self.pal.fg.with_alpha(0.12) };
+                let k = self.ease((21, i as u8), on as u8 as f32, 220);
+                let bg = self.pal.fg.with_alpha(0.12).mix(self.pal.accent, k);
                 cv.fill_circle(cx as f32 + d as f32 / 2.0, cy as f32 + d as f32 / 2.0, d as f32 / 2.0, bg);
                 let isz = self.px(15.0);
                 self.icons.draw(cv, ic, cx + (d - isz) / 2, cy + (d - isz) / 2, isz, if on { Color::WHITE } else { self.pal.text });
