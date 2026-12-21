@@ -185,6 +185,8 @@ pub struct Wifi {
     guess: Option<Saved>,
     /// Geliehener Zugang passte nicht: in dieser Sitzung nicht noch einmal
     strangers: Vec<Vec<u8>>,
+    /// Funkland laut Kernel („00“ = Weltregeln, viele 5-GHz-Kanäle stumm)
+    land: String,
 }
 
 /// Wartezeiten bis zur Suche nach dem schnellen Band. Nur wenige: jede Suche stört kurz.
@@ -245,6 +247,7 @@ impl Wifi {
             move_error: None,
             guess: None,
             strangers: Vec::new(),
+            land: String::new(),
         };
         w.band = Band::parse(&std::fs::read_to_string(w.band_file()).unwrap_or_default());
         w.load();
@@ -295,6 +298,7 @@ impl Wifi {
         let own = fast().filter(|b| b.ssid == cur.ssid || family(&b.ssid) == family(&cur.ssid)).max_by_key(|b| b.signal);
         Some(match own {
             _ if self.moving.is_some() => "Wechsel auf 5 GHz läuft".into(),
+            None if self.land == "00" => "VitreOS konnte die Funkregeln für Deutschland nicht laden. Deshalb bleiben viele 5-GHz-Kanäle stumm".into(),
             None if fast().next().is_none() => "Die Karte empfängt gar kein 5 GHz. Sitzen beide Antennen fest am PC?".into(),
             None => format!("Dein Router sendet „{}“ hier nicht auf 5 GHz. {} andere Netze mit 5 GHz sind da", ssid_text(&cur.ssid), fast().count()),
             Some(b) => {
@@ -507,6 +511,12 @@ impl Wifi {
             out.push(Bss { bssid, freq, signal, ssid, sec });
         }
         self.scan = out;
+        self.land = self.read_land();
+    }
+
+    fn read_land(&mut self) -> String {
+        let r = self.nl.request(&Msg::genl(self.nl.family, nl::CMD_GET_REG, nl::NLM_F_REQUEST)).ok();
+        r.and_then(|r| nl::get(&r.first()?.attrs(), nl::ATTR_REG_ALPHA2).map(|c| String::from_utf8_lossy(c).trim_end_matches('\0').to_string())).unwrap_or_default()
     }
 
     // ------------------------------------------------------------- Verbinden

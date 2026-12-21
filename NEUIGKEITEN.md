@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 21.12.2026
+- WLAN: VitreOS lädt jetzt die Funkregeln für Deutschland. Vorher galten die strengeren Weltregeln, und viele Router waren auf 5 GHz gar nicht zu sehen
 - Schnee und Regen bewegen sich: In den lebendigen Hintergründen fallen jetzt echte Flocken, und Regentropfen laufen die Scheibe hinab
 - Vier neue lebendige Hintergründe: Weihnachtsstube mit blinkendem Baum, Regencafé, Leseecke und Strandhaus mit glitzerndem Meer
 - Musik: Spielt etwas, erscheint unten links ein Player mit Cover, Tasten und einem Equalizer, der sich nach der Musik bewegt. Abschalten geht unter Darstellung → Player auf dem Desktop

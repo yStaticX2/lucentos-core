@@ -189,8 +189,13 @@ done
 for f in "$FW"/rtl_bt/rtl8852b* "$FW"/rtl_bt/rtl8852c* "$FW"/rtl_bt/rtl8922a* "$FW"/rtl_bt/rtl8761b*; do
   [ -e "$f" ] && cp -L "$f" "$RFS/lib/firmware/rtl_bt/"
 done
-# Funkregeln je Land (cfg80211 liest regulatory.db; Signaturprüfung ist aus)
-[ -e /lib/firmware/regulatory.db ] && cp -L /lib/firmware/regulatory.db "$RFS/lib/firmware/" || echo "WARNUNG: regulatory.db fehlt"
+# Funkregeln je Land (cfg80211 liest regulatory.db und prüft sie mit regulatory.db.p7s).
+# Debian/Ubuntu legen auch eine eigene, mit ihrem Schlüssel signierte Fassung bei; der Kernel kennt
+# nur den Schlüssel der Originalfassung („-upstream“). Beide Dateien müssen zusammenpassen.
+for f in regulatory.db regulatory.db.p7s; do
+  src="/lib/firmware/$f-upstream"; [ -e "$src" ] || src="/lib/firmware/$f"
+  cp -L "$src" "$RFS/lib/firmware/$f" || { echo "FEHLT: $f (Paket wireless-regdb)"; exit 1; }
+done
 ls "$RFS/lib/firmware" "$RFS/lib/firmware/mediatek" "$RFS/lib/firmware/rtw89" | tr '\n' ' '; echo
 du -sh "$RFS/lib/firmware" || true
 fi # x86_64
@@ -259,6 +264,20 @@ fi
 for opt in $REQ; do
   grep -q "^$opt=y" .config || { echo "FEHLT: $opt"; exit 1; }
 done
+# Die Funkregeln müssen sich mit einem im Kernel eingebauten Schlüssel prüfen lassen, sonst bleibt
+# das WLAN-Land auf „00“ (Weltregeln, 5 GHz oft unsichtbar).
+if [ -e "$RFS/lib/firmware/regulatory.db.p7s" ] && grep -q '^CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y' .config; then
+  grep -q '^CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y' .config || { echo "FEHLT: Schlüssel für Funkregeln"; exit 1; }
+  ok=""
+  for h in net/wireless/certs/*.hex; do
+    python3 -c 'import re,sys; sys.stdout.buffer.write(bytes(int(x,16) for x in re.findall(r"0x([0-9a-fA-F]{2})", open(sys.argv[1]).read())))' "$h" > "$WORK/regdb-key.der"
+    openssl x509 -inform DER -in "$WORK/regdb-key.der" -out "$WORK/regdb-key.pem" 2>/dev/null || continue
+    openssl smime -verify -binary -inform DER -in "$RFS/lib/firmware/regulatory.db.p7s" -content "$RFS/lib/firmware/regulatory.db" \
+      -certfile "$WORK/regdb-key.pem" -nointern -noverify -out /dev/null 2>/dev/null && ok="$h"
+  done
+  [ -n "$ok" ] || { echo "FEHLER: regulatory.db.p7s passt zu keinem Schlüssel im Kernel"; exit 1; }
+  echo "Funkregeln geprüft mit $(basename "$ok")"
+fi
 grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' .config && echo "WARNUNG: fbcon ist trotzdem an (von einer anderen Option gewählt)"
 cp .config "$OUT/kernel.config"
 
