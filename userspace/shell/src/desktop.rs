@@ -37,6 +37,9 @@ mod dock;
 mod genie;
 #[path = "live.rs"]
 mod live;
+#[path = "player.rs"]
+mod player;
+pub use player::Levels;
 #[path = "enter.rs"]
 mod enter;
 #[path = "slide.rs"]
@@ -232,6 +235,8 @@ enum BarKind {
     Battery,
     Downloads,
     Trash,
+    /// Was gerade abgespielt wird
+    Media,
 }
 
 struct BarItem {
@@ -302,6 +307,7 @@ pub struct Desktop {
     wall_blur: Option<(Image, [u32; 3])>,
     /// Was sich im Hintergrund bewegt
     live: live::Live,
+    player: player::Player,
     /// Einstellung, aus der `wallpaper` stammt
     wall_spec: String,
     cursor_hot: (i32, i32),
@@ -465,6 +471,7 @@ impl Desktop {
             wallpaper: Image::new(0, 0),
             wall_spec: String::new(),
             live: Default::default(),
+            player: Default::default(),
             wall_blur: None,
             cursor_hot: (1, 1),
             shadows: Vec::new(),
@@ -615,12 +622,14 @@ impl Desktop {
             self.load_wall(spec);
         }
         self.s = scale_for(&self.settings, self.h);
+        self.player_stale();
         self.relayout();
         self.damage_all();
     }
 
     pub fn set_scale(&mut self, s: f32) {
         self.s = s;
+        self.player_stale();
         self.relayout();
         self.damage_all();
     }
@@ -855,6 +864,7 @@ impl Desktop {
                     }
                 }
                 "sep" => kinds.push((BarKind::Sep, self.bpx(13.0, k))),
+                "media" => kinds.extend(self.media_width(k).map(|w| (BarKind::Media, w))),
                 "tray" => kinds.push((BarKind::Tray, self.bpx(30.0, k))),
                 "clipboard" => kinds.push((BarKind::Clipboard, self.bpx(34.0, k))),
                 "control" => kinds.push((BarKind::Control, self.bpx(37.0, k))),
@@ -905,7 +915,7 @@ impl Desktop {
         let gap = self.bpx(2.0, k);
         if self.bar_full() {
             // Links Logo, Arbeitsflächen und Apps; rechts Status und Uhr
-            let right = |k: &BarKind| matches!(k, BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
+            let right = |k: &BarKind| matches!(k, BarKind::Media | BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
             let trim = |mut v: Vec<(BarKind, i32)>| {
                 while v.first().is_some_and(|l| l.0 == BarKind::Sep) {
                     v.remove(0);
@@ -1044,6 +1054,7 @@ impl Desktop {
                     let sz = self.bpx(16.0, k);
                     self.icons.draw(cv, Icon::Clipboard, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
+                BarKind::Media => self.draw_media_module(cv, r, self.pal.text, k),
                 BarKind::Tray => {
                     let sz = self.bpx(15.0, k);
                     let open = matches!(self.overlay, Overlay::Quick { kind: QuickKind::Apps, .. });
@@ -2460,7 +2471,7 @@ impl Desktop {
                     1
                 }
             }
-            None if self.live_hot(x, y) => 4, // Hand
+            None if self.player_hot(x, y) || self.live_hot(x, y) => 4, // Hand
             None => 1,
         }
     }
@@ -2960,6 +2971,7 @@ impl Desktop {
                 self.draw_enter_back(cv, now);
             } else if full.is_none() {
                 cv.copy_image(&self.wallpaper, 0, 0);
+                self.draw_player(cv, now);
             }
             if let Some((_, r)) = self.snap {
                 let rad = self.settings.num("windows.radius", 14.0) * self.s;
@@ -3058,6 +3070,7 @@ impl Desktop {
             self.damage_all();
             any = true;
         }
+        any |= self.player_tick(now);
         any |= self.enter_tick(now);
         any |= self.overview_tick(now);
         if self.center_scroll.running(now) {
@@ -3255,6 +3268,7 @@ impl Desktop {
         // Hover in der Leiste
         let items = self.bar_items();
         let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && !matches!(it.kind, BarKind::Sep | BarKind::Space));
+        self.player_motion(x, y);
         if hover != self.bar_hover {
             self.bar_hover = hover;
             let (now, ms) = (self.now(), self.anim_ms(260));
@@ -3521,6 +3535,12 @@ impl Desktop {
                 }
                 BarKind::Power => self.open_menu(now),
                 BarKind::Clipboard => self.open_quick(QuickKind::Clipboard, now),
+                BarKind::Media => {
+                    let k = if self.classic() { self.bar_scale() } else { 1.0 };
+                    if !self.media_press(it.rect, x, k) {
+                        self.open_quick(QuickKind::Control, now);
+                    }
+                }
                 BarKind::Control => self.open_quick(QuickKind::Control, now),
                 BarKind::Tray => self.open_quick(QuickKind::Apps, now),
                 BarKind::Workspaces => {
@@ -3590,7 +3610,7 @@ impl Desktop {
             }
         } else {
             self.actions.push(Action::Focus(None));
-            if code == 0x110 {
+            if code == 0x110 && !self.player_click(x, y) {
                 self.live_click(x, y, now);
             }
         }
@@ -4080,7 +4100,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.live_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.live_deadline(), self.player_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand

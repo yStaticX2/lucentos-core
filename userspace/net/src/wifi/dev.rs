@@ -31,18 +31,75 @@ pub struct Bss {
 }
 
 impl Bss {
+    /// 5 oder 6 GHz
+    fn fast(&self) -> bool {
+        self.freq > 4000
+    }
+
     /// Rang bei der Auswahl: 5 und 6 GHz sind viel schneller und stören Bluetooth nicht, ihr
     /// Signal ist aber immer schwächer. Reicht es gut aus, geht es deshalb vor. Ein Zugangspunkt,
     /// mit dem es eben nicht klappte, kommt zuletzt.
     fn rank(&self, weak: bool) -> i32 {
-        self.signal + if self.freq > 4000 && self.signal >= -72 { 40 } else { 0 } - if weak { 200 } else { 0 }
+        self.signal + if self.fast() && self.signal >= FAST_MIN { 50 } else { 0 } - if weak { 200 } else { 0 }
     }
 }
 
-/// Derselbe Netzname auf dem schnellen Band, stark genug für einen Umzug. Etwas strenger als
-/// bei der ersten Wahl, damit es nicht hin und her geht.
-fn better_band(cur: &Bss, scan: &[Bss], weak: &[[u8; 6]]) -> Option<Bss> {
-    if cur.freq > 4000 {
+/// Ab diesem Signal ist 5 GHz (80 MHz breit) schneller als ein volles 2,4-GHz-Band
+const FAST_MIN: i32 = -78;
+
+/// Welches Band der Benutzer will
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Band {
+    Auto,
+    /// Nur 5 und 6 GHz, solange dort etwas zu empfangen ist
+    Fast,
+    /// Nur 2,4 GHz (reicht weiter)
+    Slow,
+}
+
+impl Band {
+    pub fn parse(s: &str) -> Band {
+        match s.trim() {
+            "5" => Band::Fast,
+            "2" => Band::Slow,
+            _ => Band::Auto,
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Band::Auto => "auto",
+            Band::Fast => "5",
+            Band::Slow => "2",
+        }
+    }
+    /// Zugangspunkte, die nur im Notfall drankommen
+    fn unwanted(self, b: &Bss) -> bool {
+        match self {
+            Band::Auto => false,
+            Band::Fast => !b.fast(),
+            Band::Slow => b.fast(),
+        }
+    }
+}
+
+/// Netzname ohne Zusatz für das Band: „Heim-5G“, „Heim 5GHz“ und „Heim_2.4GHz“ gehören zu „Heim“
+fn family(ssid: &[u8]) -> String {
+    let mut s = String::from_utf8_lossy(ssid).to_lowercase();
+    for end in ["5ghz", "5 ghz", "5g", "2.4ghz", "2,4ghz", "2.4 ghz", "2.4g", "24ghz", "24g"] {
+        if let Some(r) = s.strip_suffix(end) {
+            // „Netz15G“ meint kein Band
+            if !r.ends_with(|c: char| c.is_ascii_digit()) {
+                s = r.to_string();
+                break;
+            }
+        }
+    }
+    s.trim_end_matches([' ', '-', '_', '.', '(', '[']).to_string()
+}
+
+/// Dasselbe Netz auf dem schnellen Band, auch wenn es dort einen Zusatz im Namen trägt
+fn better_band(cur: &Bss, scan: &[Bss], weak: &[[u8; 6]], min: i32) -> Option<Bss> {
+    if cur.fast() {
         return None;
     }
     let kind = |s: &Sec| match s {
@@ -51,7 +108,10 @@ fn better_band(cur: &Bss, scan: &[Bss], weak: &[[u8; 6]]) -> Option<Bss> {
         Sec::Sae(_) => 2,
         Sec::Unsupported(_) => 3,
     };
-    scan.iter().filter(|b| b.ssid == cur.ssid && b.freq > 4000 && b.signal >= -68 && kind(&b.sec) == kind(&cur.sec) && !weak.contains(&b.bssid)).max_by_key(|b| b.signal).cloned()
+    // Nie zu einem schlechter geschützten Netz; ein offenes nur bei genau gleichem Namen
+    let safe = |b: &Bss| kind(&b.sec) != 3 && kind(&b.sec) >= kind(&cur.sec) && (cur.sec != Sec::Open || b.sec == Sec::Open);
+    let same = |b: &Bss| b.ssid == cur.ssid || cur.sec != Sec::Open && !cur.ssid.is_empty() && family(&b.ssid) == family(&cur.ssid);
+    scan.iter().filter(|b| b.fast() && b.signal >= min && same(b) && safe(b) && !weak.contains(&b.bssid)).max_by_key(|b| (b.ssid == cur.ssid, b.signal)).cloned()
 }
 
 /// Eine Verbindung, die eben noch stand: das Passwort stimmt also
@@ -117,10 +177,20 @@ pub struct Wifi {
     /// Auf 2,4 GHz gelandet: wann (und wie oft noch) nach dem schnellen Band gesehen wird
     better: Vec<Instant>,
     looked: bool,
+    band: Band,
+    /// Umzug auf das schnelle Band: wohin, und warum er zuletzt nicht klappte
+    moving: Option<[u8; 6]>,
+    move_error: Option<String>,
+    /// Netz mit Zusatz im Namen: Zugang vom Hauptnetz geliehen, gemerkt erst nach Erfolg
+    guess: Option<Saved>,
+    /// Geliehener Zugang passte nicht: in dieser Sitzung nicht noch einmal
+    strangers: Vec<Vec<u8>>,
 }
 
 /// Wartezeiten bis zur Suche nach dem schnellen Band. Nur wenige: jede Suche stört kurz.
-const BETTER: [u64; 3] = [20, 120, 660];
+const BETTER: [u64; 3] = [12, 120, 660];
+/// Danach nur noch jede halbe Stunde
+const BETTER_LATER: u64 = 1800;
 
 fn log(m: &str) {
     println!("lucent-net: {m}");
@@ -170,7 +240,13 @@ impl Wifi {
             dropped: 0,
             better: Vec::new(),
             looked: false,
+            band: Band::Auto,
+            moving: None,
+            move_error: None,
+            guess: None,
+            strangers: Vec::new(),
         };
+        w.band = Band::parse(&std::fs::read_to_string(w.band_file()).unwrap_or_default());
         w.load();
         w.set_country();
         iface::set_up(&w.ifc.name);
@@ -184,6 +260,58 @@ impl Wifi {
             w.wait_disconnect();
         }
         Ok(w)
+    }
+
+    fn band_file(&self) -> String {
+        format!("{}.band", self.conf)
+    }
+
+    /// Bevorzugtes Band ändern (aus den Einstellungen) und gleich danach richten
+    pub fn set_band(&mut self, b: Band) {
+        self.band = b;
+        if let Err(e) = std::fs::write(self.band_file(), b.key()) {
+            log(&format!("{}: Band merken: {e}", self.ifc.name));
+        }
+        self.weak.clear();
+        self.move_error = None;
+        if let State::Connected { bss, .. } = &self.state {
+            if b == Band::Slow && bss.fast() {
+                self.hold();
+                self.disconnect();
+                self.next_scan = Some(Instant::now());
+                return;
+            }
+        }
+        self.request_scan();
+    }
+
+    /// Warum es gerade 2,4 GHz ist – für die Einstellungen
+    fn band_hint(&self, cur: &Bss) -> Option<String> {
+        if cur.fast() || self.band == Band::Slow {
+            return None;
+        }
+        let fast = || self.scan.iter().filter(|b| b.fast());
+        // Sicherheit hier nicht prüfen: genau die kann der Grund sein
+        let own = fast().filter(|b| b.ssid == cur.ssid || family(&b.ssid) == family(&cur.ssid)).max_by_key(|b| b.signal);
+        Some(match own {
+            _ if self.moving.is_some() => "Wechsel auf 5 GHz läuft".into(),
+            None if fast().next().is_none() => "Die Karte empfängt gar kein 5 GHz. Sitzen beide Antennen fest am PC?".into(),
+            None => format!("Dein Router sendet „{}“ hier nicht auf 5 GHz. {} andere Netze mit 5 GHz sind da", ssid_text(&cur.ssid), fast().count()),
+            Some(b) => {
+                let at = format!("5 GHz ist da ({} dBm)", b.signal).replace('-', "−");
+                match (&b.sec, &self.move_error) {
+                    (Sec::Unsupported(_), _) => format!("{at}, aber mit einer Verschlüsselung, die VitreOS nicht kann"),
+                    (_, Some(e)) => format!("{at}, der Wechsel klappte aber nicht: {e}"),
+                    _ if b.signal < self.move_min() => format!("{at}, aber zu schwach"),
+                    _ => format!("{at}, Wechsel folgt"),
+                }
+            }
+        })
+    }
+
+    fn move_min(&self) -> i32 {
+        // Etwas strenger als bei der ersten Wahl, damit es nicht hin und her geht
+        if self.band == Band::Fast { -88 } else { FAST_MIN + 3 }
     }
 
     /// Ohne Land gelten die Weltregeln: weniger Sendeleistung und nur passives Suchen auf 5 GHz.
@@ -271,7 +399,11 @@ impl Wifi {
         if let Some(b) = bss {
             let sig = self.scan.iter().find(|x| x.bssid == b.bssid).map(|x| x.signal).unwrap_or(b.signal);
             s.push_str(&format!("ssid={}\nsignal={sig}\nfreq={}\n", ssid_text(&b.ssid), b.freq));
+            if let Some(h) = self.band_hint(b).filter(|_| state == "connected") {
+                s.push_str(&format!("hint={h}\n"));
+            }
         }
+        s.push_str(&format!("band={}\n", self.band.key()));
         s.push_str(&format!("drops={}\n", self.dropped));
         if let Some(e) = &self.error {
             s.push_str(&format!("error={e}\n"));
@@ -296,6 +428,10 @@ impl Wifi {
             };
             let saved = self.saved.iter().any(|x| x.ssid == b.ssid) as u8;
             s.push_str(&format!("net={}\t{sec}\t{saved}\t{}\n", b.signal, ssid_text(&b.ssid)));
+            // Bänder dieses Netzes mit dem jeweils besten Signal
+            let best = |f: &dyn Fn(u32) -> bool| self.scan.iter().filter(|x| x.ssid == b.ssid && f(x.freq)).map(|x| x.signal).max();
+            let bands: Vec<String> = [("2,4 GHz", best(&|f| f <= 4000)), ("5 GHz", best(&|f| (4001..=5924).contains(&f))), ("6 GHz", best(&|f| f > 5924))].iter().filter_map(|(n, s)| s.map(|s| format!("{n} {s} dBm"))).collect();
+            s.push_str(&format!("bands={}\t{}\n", bands.join(" · "), ssid_text(&b.ssid)));
         }
         s
     }
@@ -436,7 +572,11 @@ impl Wifi {
         }
         // Gewünschtes Netz zuerst, sonst das beste
         self.weak.retain(|w| w.1 > now);
-        cands.sort_by_key(|(b, w)| (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), -b.rank(self.weak.iter().any(|x| x.0 == b.bssid))));
+        cands.sort_by_key(|(b, w)| {
+            // Klappte es dort zuletzt nicht, zählt der Bandwunsch nicht: lieber 2,4 GHz als gar nichts
+            let weak = self.weak.iter().any(|x| x.0 == b.bssid);
+            (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), weak || self.band.unwanted(b), -b.rank(weak))
+        });
         if let Some((b, w)) = cands.first().map(|(b, w)| ((*b).clone(), w.clone())) {
             self.connect(b, w);
         }
@@ -724,6 +864,12 @@ impl Wifi {
     }
 
     fn fail(&mut self, ssid: &[u8]) {
+        if self.moving.take() == Some(self.last) {
+            self.move_error = self.error.clone();
+            if self.guess.take().is_some() {
+                self.strangers.push(ssid.to_vec());
+            }
+        }
         let block = self.avoid_last(ssid);
         self.to_idle();
         if !block {
@@ -750,6 +896,15 @@ impl Wifi {
         log(&format!("{}: verbunden mit „{}“", self.ifc.name, ssid_text(&bss.ssid)));
         self.error = None;
         self.held = None;
+        self.moving = None;
+        if bss.fast() {
+            self.move_error = None;
+        }
+        if let Some(g) = self.guess.take().filter(|g| g.ssid == bss.ssid) {
+            self.saved.retain(|s| s.ssid != g.ssid);
+            self.saved.insert(0, g);
+            self.store();
+        }
         if let Some(p) = self.pending.take().filter(|p| p.ssid == bss.ssid) {
             self.saved.retain(|s| s.ssid != p.ssid);
             self.saved.insert(0, p);
@@ -757,7 +912,7 @@ impl Wifi {
         }
         let now = Instant::now();
         // Auch ein Schlüsselwechsel führt hierher: die Fristen laufen dann weiter
-        if self.better.is_empty() && bss.freq < 4000 && !self.looked {
+        if self.better.is_empty() && !bss.fast() && !self.looked && self.band != Band::Slow {
             self.better = BETTER.iter().map(|s| now + Duration::from_secs(*s)).collect();
         }
         self.looked = true;
@@ -778,13 +933,30 @@ impl Wifi {
         let now = Instant::now();
         self.weak.retain(|w| w.1 > now);
         let weak: Vec<[u8; 6]> = self.weak.iter().map(|w| w.0).collect();
-        let Some(new) = better_band(bss, &self.scan, &weak) else { return };
-        let Some(want) = self.saved.iter().find(|s| s.ssid == new.ssid).cloned() else { return };
+        if self.band == Band::Slow {
+            return;
+        }
+        let near: Vec<Bss> = self.scan.iter().filter(|b| !self.strangers.contains(&b.ssid)).cloned().collect();
+        let Some(new) = better_band(bss, &near, &weak, self.move_min()) else { return };
+        let want = match self.saved.iter().find(|s| s.ssid == new.ssid) {
+            Some(s) => s.clone(),
+            // Gleicher Router, anderer Name: dort gilt fast immer dasselbe Passwort
+            None => {
+                let Some(pass) = self.saved.iter().find(|s| s.ssid == bss.ssid).and_then(|s| s.pass.clone()) else { return };
+                let s = Saved { ssid: new.ssid.clone(), psk: Some(lucent_crypto::sha1::wpa_psk(&pass, &new.ssid)), pass: Some(pass) };
+                self.guess = Some(s.clone());
+                s
+            }
+        };
+        if matches!(new.sec, Sec::Sae(_)) && want.pass.is_none() {
+            return;
+        }
         log(&format!("{}: wechsle von {} auf {} MHz", self.ifc.name, bss.freq, new.freq));
         self.better.clear();
         // Klappt es dort nicht, gleich zurück auf das bisherige Band
         self.hold();
         self.disconnect();
+        self.moving = Some(new.bssid);
         self.connect(new, want);
     }
 
@@ -1000,6 +1172,9 @@ impl Wifi {
         }
         if self.better.first().is_some_and(|t| *t <= now) {
             self.better.remove(0);
+            if self.better.is_empty() {
+                self.better.push(now + Duration::from_secs(BETTER_LATER));
+            }
             self.request_scan();
         }
         if self.next_scan.is_some_and(|t| t <= now) {
@@ -1020,11 +1195,29 @@ mod tests {
         let b = |id: u8, freq, signal, name: &str| Bss { bssid: [id; 6], freq, signal, ssid: name.into(), sec: Sec::Open };
         let cur = b(1, 2437, -40, "Heim");
         let all = [cur.clone(), b(2, 5180, -60, "Heim"), b(3, 5180, -30, "Nachbar"), b(4, 5500, -75, "Heim")];
-        assert_eq!(better_band(&cur, &all, &[]).map(|x| x.bssid), Some([2; 6]));
+        assert_eq!(better_band(&cur, &all, &[], -75).map(|x| x.bssid), Some([2; 6]));
         // Dort klappte es eben nicht, und der andere ist zu schwach
-        assert!(better_band(&cur, &all, &[[2; 6]]).is_none());
+        assert!(better_band(&cur, &all, &[[2; 6]], -70).is_none());
+        assert_eq!(better_band(&cur, &all, &[[2; 6]], -75).map(|x| x.bssid), Some([4; 6]));
         // Schon auf dem schnellen Band: bleiben
-        assert!(better_band(&all[1], &all, &[]).is_none());
+        assert!(better_band(&all[1], &all, &[], -75).is_none());
+    }
+
+    #[test]
+    fn name_mit_zusatz() {
+        for n in ["Heim-5G", "Heim 5GHz", "heim_5G", "Heim", "Heim-2.4GHz"] {
+            assert_eq!(family(n.as_bytes()), "heim", "{n}");
+        }
+        assert_ne!(family(b"Heim15G"), "heim");
+        let rsn = || Rsn { group: wpa::CIPHER_CCMP, ..Rsn::parse(&[1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0]).unwrap() };
+        let b = |freq, name: &str, sec| Bss { bssid: [freq as u8; 6], freq, signal: -60, ssid: name.into(), sec };
+        let cur = b(2437, "Heim", Sec::Wpa2(rsn()));
+        assert!(better_band(&cur, &[b(5180, "Heim-5G", Sec::Wpa2(rsn()))], &[], -75).is_some());
+        // Offen oder nicht unterstützt: nein. Und zu offenen Netzen nur bei gleichem Namen
+        assert!(better_band(&cur, &[b(5180, "Heim-5G", Sec::Open)], &[], -75).is_none());
+        assert!(better_band(&cur, &[b(5180, "Heim", Sec::Unsupported("x"))], &[], -75).is_none());
+        assert!(better_band(&b(2437, "Gast", Sec::Open), &[b(5180, "Gast-5G", Sec::Open)], &[], -75).is_none());
+        assert!(Band::Fast.unwanted(&cur) && !Band::Auto.unwanted(&cur) && Band::parse("2") == Band::Slow);
     }
 
     #[test]

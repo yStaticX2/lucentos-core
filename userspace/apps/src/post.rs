@@ -49,10 +49,35 @@ pub fn known(mail: &str) -> bool {
     KNOWN.iter().any(|k| k.0.contains(&d.as_str()))
 }
 
-/// Google zeigt App-Passwörter in Vierergruppen: Leerzeichen gehören nicht dazu
+/// Beim Kopieren kommen gern unsichtbare Zeichen, Leerzeichen und Zeilenumbrüche mit. Google zeigt
+/// App-Passwörter außerdem in Vierergruppen; sie bestehen nur aus kleinen Buchstaben.
 pub fn tidy(pass: &str, imap: &str) -> String {
-    let bare: String = pass.chars().filter(|c| !c.is_whitespace()).collect();
-    if imap.contains("gmail.com") && bare.len() == 16 && bare.chars().all(|c| c.is_ascii_lowercase()) { bare } else { pass.to_string() }
+    let bare = bare(pass);
+    if imap.contains("gmail.com") && bare.len() == 16 && bare.chars().all(|c| c.is_ascii_alphabetic()) {
+        return bare.to_lowercase();
+    }
+    pass.trim_matches(|c: char| c.is_whitespace() || unseen(c)).to_string()
+}
+
+fn unseen(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{ad}')
+}
+
+fn bare(pass: &str) -> String {
+    pass.chars().filter(|c| !c.is_whitespace() && !unseen(*c)).collect()
+}
+
+/// Anmelden; lehnt der Server ein Passwort mit Leerzeichen darin ab, noch einmal ohne sie
+/// (App-Passwörter werden oft in Gruppen angezeigt). Gibt das Konto zurück, das gilt.
+pub fn sign_in(a: &Account) -> Result<(Account, Imap<Tls<TcpStream>>), String> {
+    match connect(a) {
+        Ok(i) => Ok((a.clone(), i)),
+        Err(e) if e.starts_with(REJECTED) && bare(&a.password) != a.password => {
+            let b = Account { password: bare(&a.password), ..a.clone() };
+            connect(&b).map(|i| (b, i)).map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// So beginnt die Meldung, wenn der Server Name oder Passwort ablehnt
@@ -721,7 +746,9 @@ mod tests {
         assert_eq!(servers("a@firma.de").1, "smtp.firma.de:465");
         assert!(servers("a@outlook.com").0.is_empty());
         assert_eq!(tidy("abcd efgh ijkl mnop ", "imap.gmail.com:993"), "abcdefghijklmnop");
-        assert_eq!(tidy("mein Satz", "imap.web.de:993"), "mein Satz");
+        assert_eq!(tidy("Abcd\u{a0}efgh ijkl mnop\n", "imap.gmail.com:993"), "abcdefghijklmnop");
+        assert_eq!(tidy(" mein Satz\u{200b}\r\n", "imap.web.de:993"), "mein Satz");
+        assert_eq!(bare("ABCD EFGH\tIJ"), "ABCDEFGHIJ");
         assert!(host_port("a b:1", 1).is_err() && host_port("x.de", 993) == Ok(("x.de".into(), 993)));
     }
 

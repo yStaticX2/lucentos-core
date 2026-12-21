@@ -5,12 +5,15 @@
 //! beim Zusammensetzen kommt das Licht dazu – so lässt sich die Lampe schalten, ohne neu zu malen.
 
 use crate::canvas::{Color, Image, Rect};
+use crate::air::{Air, What};
 use crate::living::{noise, Fit, Kind, Painted, Part};
 use crate::path::{Path, Poly};
 use crate::raster::Pt;
 
+mod more;
+
 /// (Kennung, Anzeigename)
-pub const SCENES: &[(&str, &str)] = &[("sternenzimmer", "Sternenzimmer"), ("stadtblick", "Stadtblick"), ("winterhuette", "Winterhütte")];
+pub const SCENES: &[(&str, &str)] = &[("sternenzimmer", "Sternenzimmer"), ("stadtblick", "Stadtblick"), ("winterhuette", "Winterhütte"), ("weihnachtsstube", "Weihnachtsstube"), ("regencafe", "Regencafé"), ("leseecke", "Leseecke"), ("strandhaus", "Strandhaus")];
 
 pub fn is_scene(name: &str) -> bool {
     SCENES.iter().any(|s| s.0 == name)
@@ -479,6 +482,8 @@ struct Draft {
     /// Lämpchen: Stelle, Größe, Farbe
     bulbs: Vec<(f32, f32, f32, Color)>,
     parts: Vec<Part>,
+    /// Bewegte Luft im Bereich [x, y, Breite, Höhe]; true = draußen, das Zimmer steht davor
+    air: Vec<(What, [f32; 4], Color, bool)>,
 }
 
 /// Szene malen. `lamp`: Lampe an oder aus; `None` = abends von selbst an.
@@ -489,6 +494,10 @@ pub fn paint(name: &str, w: i32, h: i32, unix: i64, lamp: Option<bool>) -> Paint
     let d = match name {
         "stadtblick" => city(w, h, fit, &s),
         "winterhuette" => cabin(w, h, fit, &s),
+        "weihnachtsstube" => more::christmas(w, h, fit, &s),
+        "regencafe" => more::cafe(w, h, fit, &s),
+        "leseecke" => more::library(w, h, fit, &s),
+        "strandhaus" => more::beach(w, h, fit, &s),
         _ => stars(w, h, fit, &s),
     };
     let full = Rect::new(0, 0, w, h);
@@ -499,7 +508,17 @@ pub fn paint(name: &str, w: i32, h: i32, unix: i64, lamp: Option<bool>) -> Paint
         let r = Rect::new(x0, y0, n, n).intersect(&full);
         (!r.is_empty()).then(|| (r, compose(&d, &s, r, !lamp_on)))
     });
-    Painted { img, parts: d.parts, fit, other, lamp_on }
+    let air = d.air.iter().filter_map(|(what, [x, y, ww, hh], col, outside)| {
+        let (x0, y0) = (fit.x(*x).floor() as i32, fit.y(*y).floor() as i32);
+        let r = Rect::new(x0, y0, fit.x(x + ww).ceil() as i32 - x0, fit.y(y + hh).ceil() as i32 - y0).intersect(&full);
+        let mask = if *outside { d.room.img.crop(r).px.iter().map(|p| 255 - (p >> 24) as u8).collect() } else { Vec::new() };
+        let what = match what {
+            What::Lights(l) => What::Lights(l.iter().map(|b| (fit.x(b.0), fit.y(b.1), b.2 * fit.k, b.3)).collect()),
+            w => w.clone(),
+        };
+        (!r.is_empty()).then_some(Air { what, r, mask, k: fit.k, col: *col })
+    });
+    Painted { img, parts: d.parts, fit, other, lamp_on, air: air.collect() }
 }
 
 /// Ausschnitt `r` mit Licht zusammensetzen
@@ -562,7 +581,7 @@ fn compose(d: &Draft, s: &Sky, r: Rect, lamp: bool) -> Image {
 
 impl Draft {
     fn new(w: i32, h: i32, f: Fit, ink: Color) -> Draft {
-        Draft { out: Brush::new(w, h, f, ink), room: Brush::new(w, h, f, ink), lights: Vec::new(), glows: Vec::new(), bulbs: Vec::new(), parts: Vec::new() }
+        Draft { out: Brush::new(w, h, f, ink), room: Brush::new(w, h, f, ink), lights: Vec::new(), glows: Vec::new(), bulbs: Vec::new(), parts: Vec::new(), air: Vec::new() }
     }
     fn light(&mut self, x: f32, y: f32, r: f32, col: [f32; 3], lamp: bool) {
         self.lights.push(Light { x, y, r, col, lamp });
@@ -878,10 +897,7 @@ fn cabin(w: i32, h: i32, f: Fit, s: &Sky) -> Draft {
         o.flat(&[(hx + wx, hy + 14.0), (hx + wx + 20.0, hy + 14.0), (hx + wx + 20.0, hy + 32.0), (hx + wx, hy + 32.0)], c(0xffd080).with_alpha(0.55 + 0.45 * (1.0 - s.day)));
     }
     o.dab(hx + 48.0, hy + 26.0, 90.0, c(0xffc070).with_alpha(0.35 * (1.0 - s.day)), 0.0);
-    for _ in 0..150 {
-        let (sx, sy, r) = (x + o.rnd() * ww, y + o.rnd() * hh, o.rnd());
-        o.dab(sx, sy, 2.0 + 3.4 * r * r, Color::WHITE.with_alpha(0.55 + 0.35 * r), 0.5);
-    }
+    d.air.push((What::Snow, win, c(0xe4e8ff).mix(Color::WHITE, s.day), true));
     let b = &mut d.room;
     b.wall(win, c(0xc08a68), c(0xa87454));
     // Balkenwand
@@ -1037,8 +1053,8 @@ mod tests {
             assert!(p.lamp_on && p.parts.iter().any(|p| matches!(p, Part::Move { .. })));
             // Umgeschaltet: neben dem Lichtkreis dasselbe Bild
             let (r, dark) = p.other.unwrap();
-            // (linker Rand: rechts und unten reicht das Licht über das Bild hinaus)
-            assert!((0..r.h).all(|y| (dark.px[(y * r.w) as usize] & 255).abs_diff(p.img.px[((r.y + y) * 480 + r.x) as usize] & 255) < 6));
+            // (linker Rand: rechts und unten reicht das Licht über das Bild hinaus, in der Leseecke auch links)
+            assert!(r.x == 0 || (0..r.h).all(|y| (dark.px[(y * r.w) as usize] & 255).abs_diff(p.img.px[((r.y + y) * 480 + r.x) as usize] & 255) < 6));
             let mid = paint(name, 480, 270, night - 9 * 3600, None);
             let sum = |i: &Image| i.px.iter().map(|p| (p >> 8 & 255) as u64).sum::<u64>();
             assert!(sum(&mid.img) > sum(&p.img) * 3 / 2, "{name}: Tag nicht heller");

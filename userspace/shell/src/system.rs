@@ -1,13 +1,14 @@
 //! Verbindung des Kontrollzentrums zum System: Bluetooth, Tonausgabe, Helligkeit und
 //! Wiedergabe. Alles Langsame läuft in eigenen Fäden; die Ergebnisse wecken die Hauptschleife.
 
-use crate::desktop::{Action, Desktop, Media};
+use crate::desktop::{Action, Desktop, Levels, Media};
 use lsys::dbus::{self, V};
 use lucent_ui::canvas::Image;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +48,8 @@ pub struct System {
     bright: Sender<Option<u8>>,
     /// Ohne regelbaren Bildschirm dunkelt die Grafikkarte ab
     soft: bool,
+    /// Für den Equalizer mithören?
+    listen: Arc<AtomicBool>,
     /// Wiedergabe protokollieren (nur im Test)
     log: bool,
 }
@@ -85,7 +88,7 @@ fn running(name: &str) -> bool {
 }
 
 impl System {
-    pub fn start() -> Option<System> {
+    pub fn start(levels: Arc<Mutex<Levels>>) -> Option<System> {
         let (tx, rx) = channel();
         let (wake, w2) = UnixStream::pair().ok()?;
         let _ = wake.set_nonblocking(true);
@@ -113,8 +116,13 @@ impl System {
                 }
             });
         }
+        let listen: Arc<AtomicBool> = Arc::default();
+        {
+            let listen = listen.clone();
+            std::thread::spawn(move || hear_loop(&listen, &levels));
+        }
         let _ = bright.send(None);
-        Some(System { rx, wake, out, player, bright, soft: true, log: std::env::var_os("LUCENT_TEST").is_some() })
+        Some(System { listen, rx, wake, out, player, bright, soft: true, log: std::env::var_os("LUCENT_TEST").is_some() })
     }
 
     pub fn fd(&self) -> i32 {
@@ -212,6 +220,10 @@ impl System {
         });
     }
 
+    pub fn listen(&self, on: bool) {
+        self.listen.store(on, Ordering::Relaxed);
+    }
+
     /// Befehl an das Programm, das gerade spielt („PlayPause“, „Next“, „Previous“)
     pub fn media(&self, member: &str) {
         let mut p = self.player.lock().unwrap_or_else(|e| e.into_inner());
@@ -269,6 +281,66 @@ impl System {
             }
         }
         dim
+    }
+}
+
+// ---------------------------------------------------------------- Equalizer
+
+/// Mithören, was aus den Lautsprechern kommt, solange der Equalizer zu sehen ist. Gespeichert
+/// oder weitergegeben wird nichts davon, nur die Höhe der Säulen.
+fn hear_loop(on: &AtomicBool, levels: &Mutex<Levels>) {
+    let nap = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    loop {
+        if !on.load(Ordering::Relaxed) || !std::path::Path::new(ARCH).join("parec").exists() {
+            nap(400);
+            continue;
+        }
+        let from = std::time::Instant::now();
+        hear(on, levels);
+        // Gleich wieder vorbei: es geht gerade nicht (Tondienst startet noch)
+        if from.elapsed().as_secs() < 3 {
+            nap(5000);
+        }
+    }
+}
+
+fn hear(on: &AtomicBool, levels: &Mutex<Levels>) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("/bin/lucent-box");
+    c.args(["ton", "hoeren"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            lsys::default_signal(lsys::SIGCHLD);
+            lsys::default_signal(13); // SIGPIPE: endet, sobald hier niemand mehr liest
+            Ok(())
+        });
+    }
+    let Ok(mut p) = c.spawn() else { return };
+    let Some(mut o) = p.stdout.take() else { return };
+    let mut s = lucent_ui::spectrum::Spectrum::default();
+    let mut buf = [0u8; 4096];
+    let mut left = 0;
+    let mut idle: Option<std::time::Instant> = None;
+    loop {
+        let n = match o.read(&mut buf[left..]) {
+            Ok(n) if n > 0 => n + left,
+            _ => return,
+        };
+        let v: Vec<f32> = buf[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        // Ein halber Wert am Ende gehört zum nächsten Stück
+        left = n % 2;
+        buf[0] = buf[n - 1];
+        s.push(&v);
+        let b = s.bands();
+        if let Ok(mut l) = levels.lock() {
+            (l.v, l.n) = (b, l.n + 1);
+        }
+        if on.load(Ordering::Relaxed) {
+            idle = None;
+        } else if idle.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 3 {
+            return;
+        }
     }
 }
 

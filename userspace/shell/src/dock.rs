@@ -323,6 +323,7 @@ impl Desktop {
                 "menus" => parts.extend(self.menu_titles().iter().enumerate().skip(1).map(|(i, t)| (Some(BarKind::Menu(i as u8)), wide(t, i == 1, 13.5) + self.px(18.0)))),
                 "workspaces" => parts.push((Some(BarKind::Workspaces), self.px(78.0))),
                 "search" => parts.push((Some(BarKind::Search), self.px(30.0))),
+                "media" => parts.extend(self.media_width(1.0).map(|w| (Some(BarKind::Media), w))),
                 "tray" => parts.extend((0..self.tray.len()).map(|i| (Some(BarKind::TrayApp(i)), self.px(28.0)))),
                 "clipboard" => parts.push((Some(BarKind::Clipboard), self.px(30.0))),
                 "control" => parts.push((Some(BarKind::Control), self.px(32.0))),
@@ -427,6 +428,7 @@ impl Desktop {
                     let sz = self.px(15.0);
                     self.icons.draw(cv, if it.kind == BarKind::Search { Icon::Search } else { Icon::Power }, mid(sz).0, mid(sz).1, sz, ink);
                 }
+                BarKind::Media => self.draw_media_module(cv, r, ink, 1.0),
                 BarKind::Sep => cv.fill_rect(Rect::new(r.x + r.w / 2, cy - self.px(7.0), self.px(1.0).max(1), self.px(14.0)), ink.mul_alpha(0.3)),
                 BarKind::Workspaces => {
                     for n in 0..WORKSPACES {

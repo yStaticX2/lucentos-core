@@ -12,6 +12,7 @@
 //!  * [`icons`]   – Symbole der Leiste und App-Icons
 //!  * [`png`]     – PNG schreiben (Screenshots, Vorschau)
 
+pub mod air;
 pub mod anim;
 pub mod canvas;
 pub mod deflate;
@@ -32,6 +33,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod textedit;
 pub mod wallpaper;
+pub mod spectrum;
 pub mod theme;
 pub mod time;
 

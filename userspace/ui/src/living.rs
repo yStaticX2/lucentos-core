@@ -5,6 +5,7 @@
 //! Was sich wo bewegt, steht bei eigenen Szenen im Programm und bei fertigen Bildern als Text
 //! in der PNG-Datei (Abschnitt „viTr“). Alle Angaben zählen in Punkten des Originalbilds.
 
+use crate::air::Air;
 use crate::anim::{Anim, FLUID, SHAKE, SOFT};
 use crate::canvas::{lerp_px, Color, Image, Rect};
 use crate::path::{Path, Poly};
@@ -114,6 +115,8 @@ pub struct Painted {
     /// Dasselbe Stück mit umgeschalteter Lampe
     pub other: Option<(Rect, Image)>,
     pub lamp_on: bool,
+    /// Schnee, Regen und was sich sonst durch die Luft bewegt
+    pub air: Vec<Air>,
 }
 
 pub struct Living {
@@ -131,6 +134,15 @@ pub struct Living {
     /// Uhren unbewegt, zum Überschreiben
     clocks: Vec<(Rect, Image)>,
     seed: u32,
+    air: Option<Sky>,
+}
+
+/// Bewegte Luft über dem sonst fertigen Bild
+struct Sky {
+    /// Bild ohne sie: hierauf arbeiten Katze, Uhr, Feuer und Lampe
+    clean: Image,
+    /// Stück, gezeigter Zeitpunkt, nächster Schritt
+    list: Vec<(Air, u64, u64)>,
 }
 
 struct LampState {
@@ -151,7 +163,7 @@ impl Living {
     pub fn new(p: &mut Painted, now: u64) -> Living {
         let full = Rect::new(0, 0, p.img.w, p.img.h);
         let fit = p.fit;
-        let mut l = Living { parts: p.parts.clone(), fit, movers: Vec::new(), cat: None, shown: Vec::new(), fire: None, fire_next: now, lamp: None, clock: (99, 99), clocks: Vec::new(), seed: now as u32 | 1 };
+        let mut l = Living { parts: p.parts.clone(), fit, movers: Vec::new(), cat: None, shown: Vec::new(), fire: None, fire_next: now, lamp: None, clock: (99, 99), clocks: Vec::new(), seed: now as u32 | 1, air: None };
         let mut cat = Rect::default();
         for part in &p.parts {
             match *part {
@@ -186,6 +198,11 @@ impl Living {
         }
         l.shown = vec![0.0; l.movers.len()];
         l.cat = (!cat.is_empty()).then(|| (cat, p.img.crop(cat)));
+        if !p.air.is_empty() {
+            let s = Sky { clean: p.img.clone(), list: std::mem::take(&mut p.air).into_iter().map(|a| (a, now, now)).collect() };
+            s.list.iter().for_each(|a| a.0.draw(&mut p.img, now));
+            l.air = Some(s);
+        }
         l
     }
 
@@ -248,6 +265,19 @@ impl Living {
     /// Ein Schritt. `visible` sagt, ob von einem Stück gerade etwas zu sehen ist.
     /// Gibt zurück, was sich im Bild geändert hat.
     pub fn step(&mut self, wall: &mut Image, now: u64, visible: &dyn Fn(Rect) -> bool) -> Rect {
+        let Some(mut s) = self.air.take() else { return self.step_parts(wall, now, visible) };
+        let dirty = self.step_parts(&mut s.clean, now, visible);
+        for (a, shown, next) in &mut s.list {
+            if now >= *next && visible(a.r) {
+                (*shown, *next) = (now, now + a.step());
+            }
+        }
+        let out = s.paint(wall, dirty, now);
+        self.air = Some(s);
+        out
+    }
+
+    fn step_parts(&mut self, wall: &mut Image, now: u64, visible: &dyn Fn(Rect) -> bool) -> Rect {
         let mut dirty = Rect::default();
         if let Some(l) = self.lamp.as_mut().filter(|l| l.t.running(now) || l.t.dur_ms > 0) {
             let t = (l.t.value(now).clamp(0.0, 1.0) * 256.0) as u32;
@@ -373,6 +403,9 @@ impl Living {
         if self.fire.as_ref().is_some_and(|f| visible(f.0)) {
             at(self.fire_next);
         }
+        for (_, _, next) in self.air.iter().flat_map(|s| &s.list).filter(|a| visible(a.0.r)) {
+            at(*next);
+        }
         t
     }
 
@@ -382,8 +415,19 @@ impl Living {
             return Rect::default();
         }
         self.clock = (hour, minute);
-        self.draw_clocks(wall);
-        self.clocks.iter().fold(Rect::default(), |a, c| a.union(&c.0))
+        let r = self.clocks.iter().fold(Rect::default(), |a, c| a.union(&c.0));
+        match self.air.take() {
+            Some(mut s) => {
+                self.draw_clocks(&mut s.clean);
+                let r = s.paint(wall, r, u64::MAX);
+                self.air = Some(s);
+                r
+            }
+            None => {
+                self.draw_clocks(wall);
+                r
+            }
+        }
     }
 
     fn draw_clocks(&self, wall: &mut Image) {
@@ -426,6 +470,28 @@ impl Living {
                 _ => {}
             }
         }
+    }
+}
+
+impl Sky {
+    /// Geändertes und alles, was jetzt an der Reihe war, ins Bild bringen
+    fn paint(&self, wall: &mut Image, dirty: Rect, now: u64) -> Rect {
+        let copy = |wall: &mut Image, r: Rect| {
+            for y in r.y..r.bottom() {
+                let at = (y * wall.w + r.x) as usize;
+                wall.px[at..at + r.w as usize].copy_from_slice(&self.clean.px[at..at + r.w as usize]);
+            }
+        };
+        let mut out = dirty;
+        if !dirty.is_empty() {
+            copy(wall, dirty);
+        }
+        for (a, shown, _) in self.list.iter().filter(|a| a.1 == now || a.0.r.overlaps(&dirty)) {
+            copy(wall, a.r);
+            a.draw(wall, *shown);
+            out = out.union(&a.r);
+        }
+        out
     }
 }
 
@@ -583,7 +649,7 @@ mod tests {
 
     fn painted() -> Painted {
         let img = crate::wallpaper::builtin("abendrot", 400, 200);
-        Painted { img, parts: parse(TEXT), fit: Fit::cover(200, 100, 400, 200), other: None, lamp_on: true }
+        Painted { img, parts: parse(TEXT), fit: Fit::cover(200, 100, 400, 200), other: None, lamp_on: true, air: Vec::new() }
     }
 
     #[test]

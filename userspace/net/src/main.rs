@@ -348,7 +348,7 @@ fn control_socket() -> Option<i32> {
     Some(fd)
 }
 
-/// Befehle: scan | connect\nSSID\nPASSWORT | disconnect | forget\nSSID
+/// Befehle: scan | band\nauto/5/2 | connect\nSSID\nPASSWORT | disconnect | forget\nSSID
 fn control(fd: i32, w: &mut Option<wifi::dev::Wifi>) -> bool {
     let mut buf = [0u8; 512];
     let mut changed = false;
@@ -371,6 +371,7 @@ fn control(fd: i32, w: &mut Option<wifi::dev::Wifi>) -> bool {
                     w.error = Some(e);
                 }
             }
+            "band" => w.set_band(wifi::dev::Band::parse(l.next().unwrap_or(""))),
             "disconnect" => w.disconnect_user(),
             "forget" => w.forget(l.next().unwrap_or("").as_bytes()),
             _ => continue,

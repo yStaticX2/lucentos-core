@@ -353,6 +353,7 @@ impl Desktop {
 
     pub fn control_media(&mut self, m: Option<Media>) {
         self.control.media = m.filter(|m| !m.title.is_empty() || m.playing);
+        self.player_changed();
         self.control_changed();
     }
 
@@ -784,7 +785,7 @@ impl Desktop {
 }
 
 impl Media {
-    fn position(&self, now: u64) -> u64 {
+    pub(super) fn position(&self, now: u64) -> u64 {
         let p = self.pos + if self.playing { now.saturating_sub(self.at) } else { 0 };
         p.min(self.len)
     }

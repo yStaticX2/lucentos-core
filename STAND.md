@@ -1,3 +1,17 @@
+# Beta v0.8.0: Wetter, neue Zimmer, Player mit Equalizer, 5 GHz, Mail (21.12.2026): auf `beta-0.6`, NICHT freigegeben
+
+Rückmeldung zu 0.7.0: Maus geht laut Nutzer inzwischen sofort (nichts geändert). WLAN bleibt auf 2,4 GHz, Mail-Anmeldung klappt nicht:
+Ursache bei beidem offen, der Nutzer soll den Text unter „Warum nicht 5 GHz?“ und die Antwort des Mail-Servers nennen.
+- `ui/src/air.rs`: Schnee, Regen, Dampf, Glitzern, Lichterkette; nur von der Zeit abhängig, Maske = Zimmer davor. `living.rs` hält dafür
+  ein sauberes Bild (`Sky::clean`). Höchstens rund 1 % eines Kerns. Neue Zimmer in `ui/src/scenes/more.rs`.
+- `shell/src/player.rs`: Karte unten links (in `work_area`, damit ein großes Fenster sie ganz verdeckt) und Leistenmodul `media`. Bei Pause bleibt sie 2 min.
+  Equalizer: `lucent-box ton hoeren` (parec, Monitor der Ausgabe) → `system.rs` `hear` → `ui/src/spectrum.rs`; läuft nur, solange er zu sehen ist.
+  Geht das Mithören nicht, zeigt er eine ruhige Welle. Alte Anordnungen bekommen das Modul einmal (`bar.media`). Vorschau: `musik`, `musik=winterhuette`.
+- WLAN `net/src/wifi/dev.rs`: `Band`, `band_hint`, `better_band` (auch Namen mit Zusatz, geliehenes Passwort `guess`), danach alle 30 min.
+- Mail `post.rs`: `sign_in` versucht ein Passwort mit Leerzeichen bei Ablehnung noch einmal ohne.
+
+---
+
 # Beta v0.7.0: Startmenü, Tastenkürzel, lebendige Hintergründe: freigegeben und nach `main` geschoben (21.12.2026)
 
 - `ui/src/living.rs`: stehendes Bild, nur Katze/Uhr/Feuer/Lampe werden neu gerechnet. Beschreibung steckt bei fertigen

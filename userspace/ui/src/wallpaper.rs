@@ -188,7 +188,7 @@ pub fn living(spec: &str, w: i32, h: i32, unix: i64, lamp: Option<bool>) -> Opti
     let parts = living::parse(std::str::from_utf8(crate::png::section(&d, b"viTr")?).ok()?);
     let img = crate::png::decode(&d).filter(|_| !parts.is_empty())?;
     let fit = Fit::cover(img.w, img.h, w, h);
-    Some(Painted { img: cover(&img, w, h), parts, fit, other: None, lamp_on: true })
+    Some(Painted { img: cover(&img, w, h), parts, fit, other: None, lamp_on: true, air: Vec::new() })
 }
 
 /// Hintergrund für die Einstellung (Motiv oder Datei; bei Fehlern Aurora)

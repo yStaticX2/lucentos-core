@@ -92,6 +92,7 @@ warte_auf() { for _ in $(seq 80); do grep -q "$1" "$2" && return 0; sleep 0.1; d
 warte_auf 'Wiedergabe „Testlied 1“ von „Übung“, läuft: true, Bild: true' "$OUT/shell.log"
 cmd medien PlayPause; warte_auf '„Testlied 1“ von „Übung“, läuft: false' "$OUT/shell.log"
 cmd medien Next; warte_auf 'Testlied 2' "$OUT/shell.log"
+cmd shot player
 cmd down 125; cmd key 30; cmd up 125; sleep 0.5
 cmd shot kontrollzentrum
 cmd key 1

@@ -4,6 +4,13 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 21.12.2026
+- Schnee und Regen bewegen sich: In den lebendigen Hintergründen fallen jetzt echte Flocken, und Regentropfen laufen die Scheibe hinab
+- Vier neue lebendige Hintergründe: Weihnachtsstube mit blinkendem Baum, Regencafé, Leseecke und Strandhaus mit glitzerndem Meer
+- Musik: Spielt etwas, erscheint unten links ein Player mit Cover, Tasten und einem Equalizer, der sich nach der Musik bewegt. Abschalten geht unter Darstellung → Player auf dem Desktop
+- Neues Modul „Wiedergabe“ in der oberen Leiste: Titel, Zurück, Pause und Weiter, nur solange etwas läuft. Verschieben unter Einstellungen → Leiste
+- WLAN: VitreOS nimmt 5 GHz jetzt auch bei schwächerem Signal und findet es auch, wenn der Router es unter eigenem Namen sendet, z. B. „Heim-5G“
+- Einstellungen → Netzwerk: Band selbst wählen (Automatisch, 5 GHz, 2,4 GHz). Bleibt es bei 2,4 GHz, steht dort jetzt der Grund
+- Mail: Kopierte Passwörter mit Leerzeichen oder Zeilenumbruch klappen jetzt, „Zeigen“ macht das Passwort sichtbar, und bei einer Ablehnung steht die Antwort des Servers dabei
 - Lebendige Hintergründe: Sternenzimmer, Stadtblick und Winterhütte. Draußen wird es hell und dunkel wie in echt, die Uhr geht richtig, die Katze atmet und wedelt
 - Klick auf die Lampe im Hintergrund schaltet sie an und aus, Klick auf die Katze streichelt sie
 - Die Bewegung braucht kaum Leistung und ruht hinter Fenstern und in Spielen ganz. Abschalten geht unter Darstellung → Bewegter Hintergrund

@@ -72,6 +72,9 @@ lucent-box run busctl --user list 2>&1 | head -5 || fehler "D-Bus-Sitzungsbus"
 sleep 2
 lucent-box run wpctl status 2>&1 | head -15 || fehler "PipeWire"
 ls "$XDG_RUNTIME_DIR"
+echo "== Mithören für den Equalizer"
+timeout 15 lucent-box ton hoeren 2> "$OUT/hoeren.log" | head -c 20000 | wc -c | sed 's/^ */gehörte Bytes: /'
+cat "$OUT/hoeren.log"
 
 echo "== Firefox mit pacman"
 lucent-box pacman -S --noconfirm --needed firefox noto-fonts > "$OUT/pacman.log" 2>&1 || { fehler "pacman -S firefox"; tail -30 "$OUT/pacman.log"; }

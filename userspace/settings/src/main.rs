@@ -214,6 +214,7 @@ enum Action {
     BtDisconnect(String),
     BtRemove(String),
     WifiScan,
+    WifiBand(&'static str),
     /// SSID, Passwort nötig
     WifiConnect(String, bool),
     WifiSubmit,
@@ -431,6 +432,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 rows: vec![
                     row("Animationen", Switch("anim.enabled")),
                     row("Bewegter Hintergrund", Switch("wallpaper.motion")),
+                    row2("Player auf dem Desktop", "Unten links mit Equalizer, solange Musik läuft", Switch("media.desktop")),
                     row("Geschwindigkeit", Range("anim.speed", 0.5, 2.0, 1, "×")),
                 ],
                 sorted: false,
@@ -1494,7 +1496,7 @@ impl App {
             }
             Hit::Act(i) => match self.actions.get(i).cloned() {
                 Some(a @ (Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_))) => self.bt_action(a),
-                Some(a @ (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
+                Some(a @ (Action::WifiScan | Action::WifiBand(_) | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_))) => self.wifi_action(a),
                 Some(Action::DiskPick(d)) => {
                     self.install_target = Some(d);
                     self.status = None;
@@ -1853,12 +1855,25 @@ impl App {
         if wstate == "connected" {
             let i = self.add_action(Action::WifiDisconnect);
             rows.push(row2(status, wifi_detail(&get(&w, "freq"), &get(&w, "signal"), &get(&w, "drops")), Act("Trennen".into(), i)));
+            let hint = get(&w, "hint");
+            if !hint.is_empty() {
+                rows.push(row2("Warum nicht 5 GHz?", hint, Text(String::new())));
+            }
         } else {
             rows.push(row("Status", Text(status)));
         }
         let err = get(&w, "error");
         if !err.is_empty() {
             rows.push(row("Fehler", Text(err)));
+        }
+        let band = get(&w, "band");
+        if !band.is_empty() {
+            let picks = [("auto", "Automatisch"), ("5", "5 GHz"), ("2", "2,4 GHz")];
+            let now = picks.iter().position(|p| p.0 == band).unwrap_or(0);
+            let next = picks[(now + 1) % picks.len()].0;
+            let what = ["Nimmt 5 GHz, wenn es gut genug ankommt", "Nimmt 5 GHz auch bei schwachem Signal", "Reicht weiter, ist aber viel langsamer"][now];
+            let i = self.add_action(Action::WifiBand(next));
+            rows.push(row2("Band", what, Act(picks[now].1.into(), i)));
         }
         let scanning = get(&w, "scanning") == "1";
         let i = self.add_action(Action::WifiScan);
@@ -1895,7 +1910,8 @@ impl App {
                 "veraltet" => "WEP/WPA1 (unsicher, nicht unterstützt)",
                 _ => "nicht unterstützt",
             };
-            let sub = format!("{bars}  {what}{}", if is_saved { " · gespeichert" } else { "" });
+            let bands = w.lines().filter_map(|l| l.strip_prefix("bands=")?.split_once('\t')).find(|b| b.1 == ssid).map(|b| format!(" · {}", b.0.replace('-', "−").replace(" dBm", ""))).unwrap_or_default();
+            let sub = format!("{bars}  {what}{bands}{}", if is_saved { " · gespeichert" } else { "" });
             let ctl = if ssid == cur && wstate != "disconnected" {
                 Text(if wstate == "connected" { "verbunden".into() } else { "…".into() })
             } else if sec == "wpa2" || sec == "wpa3" || sec == "offen" {
@@ -1925,6 +1941,7 @@ impl App {
     fn wifi_action(&mut self, a: Action) {
         match a {
             Action::WifiScan => net_command("scan"),
+            Action::WifiBand(b) => net_command(&format!("band\n{b}")),
             Action::WifiConnect(ssid, needs_pw) => {
                 if needs_pw {
                     wipe(&mut self.fields[5]);
@@ -2265,7 +2282,7 @@ impl App {
         let mut v = Vec::new();
         if let Some(j) = &self.job {
             let what = match &j.action {
-                Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => String::new(),
+                Action::WifiScan | Action::WifiBand(_) | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => String::new(),
                 Action::DiskPick(_) | Action::DiskCancel | Action::DiskInstall(_) | Action::Rollback | Action::Reboot => String::new(),
                 Action::UpdateCheck | Action::UpdateAll | Action::TokenSave | Action::TokenStick | Action::TokenEdit | Action::SetMode(_) => String::new(),
                 Action::Setup => "Einrichten".to_string(),
@@ -2443,7 +2460,7 @@ impl App {
                 }
                 c.arg("suche").args(terms);
             }
-            Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => return,
+            Action::WifiScan | Action::WifiBand(_) | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => return,
             Action::Install(_) | Action::Remove(_) | Action::ArchUpdate => {
                 match &a {
                     Action::Install(p) => c.args(["installieren", p]),
@@ -2564,7 +2581,7 @@ impl App {
             j.last.trim_start_matches("lucent-box: ").trim_start_matches("lucent-install: ").trim_start_matches("fehler=").to_string()
         };
         self.status = Some(match (&j.action, ok) {
-            (Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_), _) => (String::new(), ok),
+            (Action::WifiScan | Action::WifiBand(_) | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_), _) => (String::new(), ok),
             (Action::Search, true) => {
                 self.results = parse_search(&j.out);
                 if self.results.is_empty() {
@@ -3840,8 +3857,8 @@ impl App {
 
 // ---------------------------------------------------------------- Leiste
 
-const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "tray", "clipboard", "control", "clock", "power", "space", "sep"];
-const MENU_MODULES: &[&str] = &["logo", "menus", "workspaces", "search", "tray", "clipboard", "control", "battery", "clock", "power", "space", "flex", "sep"];
+const BAR_MODULES: &[&str] = &["logo", "workspaces", "apps", "search", "media", "tray", "clipboard", "control", "clock", "power", "space", "sep"];
+const MENU_MODULES: &[&str] = &["logo", "menus", "workspaces", "search", "media", "tray", "clipboard", "control", "battery", "clock", "power", "space", "flex", "sep"];
 
 /// Mögliche Teile der gewählten Leiste und der Schlüssel, unter dem ihre Reihenfolge steht
 fn bar_parts(s: &Settings) -> (&'static [&'static str], &'static str) {
@@ -3883,6 +3900,7 @@ fn module_name(m: &str) -> (&'static str, &'static str) {
         "workspaces" => ("Arbeitsflächen", "Punkte für die fünf Arbeitsflächen"),
         "apps" => ("Apps", "Angeheftete und geöffnete Apps (unten auswählen)"),
         "search" => ("Suche", "Lupe, öffnet die Suche"),
+        "media" => ("Wiedergabe", "Titel und Tasten, nur wenn etwas läuft"),
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
         "clipboard" => ("Zwischenablage", "Verlauf des Kopierten"),
         "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit"),
@@ -3902,6 +3920,7 @@ fn module_icon(m: &str) -> lucent_ui::icons::Icon {
         "workspaces" => Icon::Desktop,
         "apps" => Icon::Apps,
         "search" => Icon::Search,
+        "media" => Icon::Music,
         "tray" => Icon::ChevronDown,
         "clipboard" => Icon::Clipboard,
         "control" => Icon::Control,

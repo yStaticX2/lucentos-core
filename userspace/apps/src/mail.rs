@@ -33,6 +33,7 @@ const STAY: u32 = 19;
 const FORM: u32 = 20; // 20..25
 const OTHER: u32 = 26;
 const OPEN: u32 = 27;
+const SHOW: u32 = 28;
 const PICK: u32 = 40; // 40..46
 const LIST: u32 = 30;
 const FOLDERS: u32 = 31;
@@ -190,10 +191,10 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Note>) {
             match &c {
                 Cmd::Login(a) => {
                     con = None;
-                    let mut i = post::connect(a).map_err(|e| format!("\0{e}"))?;
+                    let (a, mut i) = post::sign_in(a).map_err(|e| format!("\0{e}"))?;
                     let f = i.folders().map_err(|e| format!("\0{e}"))?;
                     (acc, con) = (Some(a.clone()), Some(i));
-                    Ok(Note::Folders(a.clone(), f))
+                    Ok(Note::Folders(a, f))
                 }
                 Cmd::Send(b) => {
                     let (a, d, sent) = &**b;
@@ -580,7 +581,15 @@ impl Mail {
             }
             Note::LoginFailed(e) => {
                 let own = if e.starts_with(post::REJECTED) { self.guide().map_or("", |g| g.wrong) } else { "" };
-                self.status = Some((if own.is_empty() { e } else { own.into() }, false));
+                // Die Antwort des Servers immer mit zeigen: nur sie nennt den wahren Grund
+                let said = e.strip_prefix(post::REJECTED).map(|s| s.trim_start_matches([':', ' '])).filter(|s| !s.is_empty());
+                self.status = Some((
+                    match said {
+                        Some(s) if !own.is_empty() => format!("{own} Antwort des Servers: „{s}“"),
+                        _ => e,
+                    },
+                    false,
+                ));
             }
             Note::Failed(e) => self.status = Some((e, false)),
             _ => {}
@@ -637,7 +646,7 @@ impl Mail {
         };
         let note = lines(ui, &t, 12.0, inner);
         let fields = if self.adjust { 5.0 } else { 3.0 };
-        let hh = ui.place("konto:hoehe", 86.0 + steps_h + fields * 42.0 + 4.0 * 17.0 + 8.0 + 92.0);
+        let hh = ui.place("konto:hoehe", 86.0 + steps_h + fields * 42.0 + 6.0 * 17.0 + 8.0 + 92.0);
         let (x, y) = ((ui.w - w) / 2.0, ((ui.h - hh) / 2.0).max(8.0));
         ui.round(cv, rect(x, y, w, hh), 18.0, pal.card);
         ui.button(cv, rect(x + 16.0, y + 16.0, 72.0, 28.0), "Zurück", OTHER, false);
@@ -662,10 +671,15 @@ impl Mail {
         let hints = ["Dein Name", &mail, guide.pass, "Eingang (IMAP), z. B. imap.firma.de:993", "Ausgang (SMTP), z. B. smtp.firma.de:465"];
         for (i, hint) in hints.iter().enumerate().take(fields as usize) {
             let on = self.focus == FORM + i as u32;
-            self.form[i].draw(ui, cv, rect(x + 24.0, fy, inner, 34.0), hint, None, FORM + i as u32, on);
+            // Neben dem Passwort: nachsehen, ob beim Tippen oder Einfügen alles ankam
+            let show = if i == 2 { 92.0 } else { 0.0 };
+            self.form[i].draw(ui, cv, rect(x + 24.0, fy, inner - show, 34.0), hint, None, FORM + i as u32, on);
+            if i == 2 {
+                ui.button(cv, rect(x + 24.0 + inner - 84.0, fy + 1.0, 84.0, 32.0), if self.form[2].secret { "Zeigen" } else { "Verbergen" }, SHOW, false);
+            }
             fy += 42.0;
         }
-        for l in note.iter().take(4) {
+        for l in note.iter().take(6) {
             ui.label(cv, F::Ui, rect(x + 24.0, fy, inner, 17.0), l, 12.0, c, 1);
             fy += 17.0;
         }
@@ -956,6 +970,7 @@ impl App for Mail {
             return;
         }
         match id {
+            SHOW => self.form[2].secret = !self.form[2].secret,
             _ if (FORM..FORM + 5).contains(&id) => {
                 self.focus = id;
                 self.form[(id - FORM) as usize].press(ui);

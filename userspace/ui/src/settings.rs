@@ -36,10 +36,14 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.clock_date", "true"),
     ("bar.seconds", "false"),
     // Module der Leiste von links nach rechts (sep = Trennstrich)
-    ("bar.layout", "logo,workspaces,sep,apps,sep,tray,clipboard,control,sep,clock"),
+    ("bar.layout", "logo,workspaces,sep,apps,sep,media,tray,clipboard,control,sep,clock"),
     // Dasselbe für die Menüleiste oben. „space:24“ = Abstandhalter in Pixeln, „flex“ = füllt den freien Platz
-    ("bar.menu_layout", "logo,menus,flex,tray,clipboard,control,battery,clock"),
+    ("bar.menu_layout", "logo,menus,flex,media,tray,clipboard,control,battery,clock"),
+    // Das Modul „Wiedergabe“ ist in älteren Anordnungen einmal ergänzt worden
+    ("bar.media", "1"),
     ("bar.style", "island"),
+    // Player mit Equalizer unten links, wenn etwas läuft
+    ("media.desktop", "true"),
     ("windows.tiling", "false"),
     ("session.login", "true"),
     // Angeheftete Apps (IDs, Reihenfolge); leer = Vorgaben der Apps, „-“ = keine
@@ -101,8 +105,24 @@ impl Settings {
         let mut s = Settings::defaults();
         if let Ok(text) = std::fs::read_to_string(path) {
             s.merge_text(&text);
+            if !text.contains("bar.media") {
+                s.add_media_module();
+            }
         }
         s
+    }
+
+    /// Eigene Anordnung von früher: das neue Modul einmal vor die Statussymbole setzen
+    fn add_media_module(&mut self) {
+        for key in ["bar.layout", "bar.menu_layout"] {
+            let mut v: Vec<String> = self.get(key).split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+            if v.is_empty() || v.iter().any(|m| m == "media") {
+                continue;
+            }
+            let at = v.iter().position(|m| matches!(m.as_str(), "tray" | "clipboard" | "control" | "wifi" | "battery" | "clock")).unwrap_or(v.len());
+            v.insert(at, "media".into());
+            self.set(key, &v.join(","));
+        }
     }
 
     pub fn merge_text(&mut self, text: &str) {
@@ -175,3 +195,23 @@ pub fn bar_modules(s: &Settings) -> Vec<String> {
     out
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn altes_layout_bekommt_wiedergabe_einmal() {
+        let p = std::env::temp_dir().join(format!("lucent-einst-{}", std::process::id()));
+        let load = |t: &str| {
+            std::fs::write(&p, t).unwrap();
+            Settings::load_from(&p.to_string_lossy())
+        };
+        let s = load("bar.menu_layout = logo,menus,flex,space:24,control,clock\n");
+        assert_eq!(s.get("bar.menu_layout"), "logo,menus,flex,space:24,media,control,clock");
+        // Danach entscheidet der Benutzer
+        let s = load("bar.media = 1\nbar.menu_layout = logo,flex,clock\n");
+        assert_eq!(s.get("bar.menu_layout"), "logo,flex,clock");
+        let _ = std::fs::remove_file(p);
+    }
+}

@@ -37,6 +37,7 @@ impl Desktop {
     fn wall_changed(&mut self) {
         self.wall_blur = None;
         self.strip_wall = None;
+        self.player_stale();
         self.damage_all();
     }
 
@@ -200,7 +201,7 @@ mod tests {
     /// Aufwand einer Minute; mit --nocapture steht er auch da
     #[test]
     fn kostet_fast_nichts() {
-        for spec in ["sternenzimmer", "stadtblick", "winterhuette"] {
+        for (spec, _) in scenes::SCENES {
             let mut d = desk(spec);
             let mut frame = Image::new(1920, 1080);
             let (mut now, mut n, mut px) = (0u64, 0u32, 0i64);
@@ -217,8 +218,11 @@ mod tests {
             }
             let ms = t.elapsed().as_secs_f32() * 1000.0;
             eprintln!("{spec}: {n} Bilder/min, {:.1} % der Fläche je Bild, {:.2} % eines Kerns", px as f32 / n as f32 / 20736.0, ms / 600.0);
-            assert!((100..1100).contains(&n), "{spec}: {n}");
-            assert!(px / (n as i64) < 1920 * 1080 / 10, "{spec}");
+            // Schnee und Regen laufen mit rund 30 Bildern je Sekunde, sonst regt sich nur wenig
+            assert!((100..3200).contains(&n), "{spec}: {n}");
+            assert!(px / (n as i64) < 1920 * 1080 / 3, "{spec}");
+            #[cfg(not(debug_assertions))]
+            assert!(ms / 600.0 < 6.0, "{spec}: {} % eines Kerns", ms / 600.0);
         }
     }
 }

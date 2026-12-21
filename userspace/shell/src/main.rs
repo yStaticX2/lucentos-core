@@ -130,6 +130,13 @@ fn preview(args: &[String]) {
         s if s.starts_with("bild=") => d.load_wall(s[5..].to_string()),
         "kontrolle" => d.preview_quick(desktop::QuickKind::Control),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
+        // „musik“ = Player unten links, „musik=winterhuette“ mit diesem Hintergrund
+        s if s.starts_with("musik") => {
+            d.load_wall(s.strip_prefix("musik=").unwrap_or("aurora").to_string());
+            d.finish_animations();
+            d.preview_player(true);
+            d.finish_animations();
+        }
         "bluetooth" => d.preview_quick(desktop::QuickKind::Bluetooth),
         "ton" => d.preview_quick(desktop::QuickKind::Sound),
         "ablage" => d.preview_quick(desktop::QuickKind::Clipboard),
@@ -322,7 +329,7 @@ fn run() -> Result<(), String> {
     let s = desk.s;
     server.set_scale(s, &mut desk);
     server.record = true;
-    let mut system = system::System::start();
+    let mut system = system::System::start(desk.levels());
     // Mitteilungen: Datagramme an $XDG_RUNTIME_DIR/lucent-notify
     let notes_fd = notify_socket();
     // Einträge der Apps nach einem Systemupdate erneuern (Symbole, Fensterklassen)
@@ -360,6 +367,9 @@ fn run() -> Result<(), String> {
             eprintln!("lucent-shell: hing {} ms", now - woke);
         }
         let animating = desk.animating(now);
+        if let Some(s) = &system {
+            s.listen(desk.listening());
+        }
         // Angemeldet und der Schriftzug ist weg: gewählte Apps starten, einmal je Einschalten
         if autostart && desk.lock.is_none() && !desk.splash_open() && !desk.entering() {
             autostart = false;
@@ -773,7 +783,7 @@ fn headless(args: &[String]) -> Result<(), String> {
     let s = desk.s;
     server.set_scale(s, &mut desk);
     server.record = true;
-    let mut system = system::System::start();
+    let mut system = system::System::start(desk.levels());
     eprintln!("lucent-shell: kopflos {w}x{h}, Wayland-Socket bereit");
     let mut frame = Image::new(w, h);
     let mut stdin_buf = String::new();
@@ -781,6 +791,9 @@ fn headless(args: &[String]) -> Result<(), String> {
     loop {
         let now = now_ms();
         let animating = desk.animating(now);
+        if let Some(s) = &system {
+            s.listen(desk.listening());
+        }
         if desk.has_damage() {
             let dmg = desk.take_damage();
             let mut cv = frame.canvas();

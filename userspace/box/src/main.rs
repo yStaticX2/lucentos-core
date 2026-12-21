@@ -862,7 +862,8 @@ fn is_electron(dir: &Path, depth: u32) -> bool {
 }
 
 /// Tongeräte über PipeWire (wpctl) im Container:
-/// `ton liste` → Zeilen „aus|ein<TAB>ID<TAB>*|-<TAB>Name“, `ton standard ID`
+/// `ton liste` → Zeilen „aus|ein<TAB>ID<TAB>*|-<TAB>Name“, `ton standard ID`,
+/// `ton hoeren` → was gerade aus den Lautsprechern kommt (s16le, mono, 22050 Hz) für den Equalizer
 fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     if !ready(root) || !Path::new(root).join("usr/bin/wpctl").exists() {
@@ -905,7 +906,16 @@ fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             let Some(id) = rest.get(1).filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_digit())) else { die("welches Gerät?") };
             run(&mut wpctl(&["set-default", id])).code().unwrap_or(1)
         }
-        _ => die("ton: liste | standard ID"),
+        "hoeren" => {
+            use std::os::unix::process::CommandExt;
+            let mut c = Command::new("parec");
+            // stream.monitor: Bluetooth-Kopfhörer sollen das nicht für ein Telefonat halten
+            c.args(["--device=@DEFAULT_MONITOR@", "--format=s16le", "--rate=22050", "--channels=1", "--latency-msec=30", "--client-name=VitreOS", "--stream-name=Equalizer", "--property=stream.monitor=true"]);
+            c.stdin(std::process::Stdio::null());
+            as_user(&mut c, u);
+            die(&format!("parec: {}", c.exec()))
+        }
+        _ => die("ton: liste | standard ID | hoeren"),
     }
 }
 
