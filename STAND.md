@@ -1,4 +1,14 @@
-# Beta v0.6.2: zur Veröffentlichung freigegeben (20.12.2026 abends)
+# Beta v0.6.3: auf `beta-0.6`, noch nicht veröffentlicht (21.12.2026)
+
+Der Nutzer meldet mit 0.6.2 weiter schlechte Verbindung und nur gut 1 MB/s in Steam. Ursache offen, er soll
+`lucent-box bericht` (Abschnitt „Netz“), Band/Signal/Abbrüche und einen Vergleich mit dem Handy schicken.
+Neu: Land DE für die Karte (`set_country`), `lucent-net wlan info` (`net/src/wifi/info.rs`), Band im Kontrollzentrum.
+Nicht auf Verdacht eingebaut, Berichte widersprechen sich: Steam ohne HTTP/2 (`steam_dev.cfg`), ASPM der Karte aus.
+Vor `main` den Nutzer fragen.
+
+---
+
+# Beta v0.6.2: veröffentlicht (20.12.2026)
 
 Der Nutzer hat am 20.12.2026 zugestimmt: 0.6.2 geht nach `main`, sobald Build und Systemtest auf
 `beta-0.6` grün sind. Ob sie schon draußen ist, zeigt `git log origin/main`. Für jede weitere Version

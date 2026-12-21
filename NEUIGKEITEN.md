@@ -3,6 +3,11 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 21.12.2026
+- Kontrollzentrum: zeigt jetzt, ob du mit 5 GHz oder 2,4 GHz verbunden bist, in der Kachel und in der WLAN-Liste
+- WLAN: Die Karte kennt jetzt das Land und nutzt die Funkregeln für Deutschland statt der strengeren Weltregeln
+- Für die Fehlersuche: „lucent-net wlan info“ im Terminal zeigt Funkgeschwindigkeit, Signal und wiederholte Pakete
+
 ## 20.12.2026
 - Wunderlampe: Fenster kommen beim Öffnen aus ihrem Symbol im Dock heraus und verschwinden beim Schließen und Verkleinern wieder darin
 - Neue große Animation nach dem Einschalten und Anmelden

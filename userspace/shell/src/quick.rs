@@ -122,7 +122,7 @@ impl Desktop {
                     };
                     let connected = ssid == cur && state == "connected";
                     let what = if connected {
-                        "verbunden".to_string()
+                        control::wifi_band(&w).map_or("verbunden".to_string(), |b| format!("{b} · verbunden"))
                     } else if saved {
                         "gespeichert".to_string()
                     } else {

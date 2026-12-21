@@ -395,9 +395,14 @@ impl Desktop {
         let pal = self.pal.clone();
 
         // Kacheln mit Schalter
+        let wifi = std::fs::read_to_string(run_file("wifi")).unwrap_or_default();
+        let wifi_title = match wifi_band(&wifi) {
+            Some(b) => format!("WLAN {b}"),
+            None => "WLAN".into(),
+        };
         let (on, icon, title, sub) = match (self.net.wired, self.net.up) {
             (true, _) => (true, Icon::Ethernet, "Netzwerk", "Kabel".to_string()),
-            (_, true) => (true, Icon::Wifi, "WLAN", wifi_name().unwrap_or_else(|| "Verbunden".into())),
+            (_, true) => (true, Icon::Wifi, wifi_title.as_str(), wifi_name().unwrap_or_else(|| "Verbunden".into())),
             _ => (false, Icon::WifiOff, "WLAN", "Nicht verbunden".to_string()),
         };
         self.tile(cv, 0, g.wifi, icon, title, &sub, on, (hot == Some(Cc::WifiList), hot == Some(Cc::WifiSwitch)));
@@ -789,6 +794,19 @@ pub(super) fn run_file(name: &str) -> String {
     format!("{}/{name}", std::env::var("LUCENT_RUN").unwrap_or_else(|_| "/run/lucent".into()))
 }
 
+/// Band der stehenden Verbindung, aus dem Zustand von lucent-net
+pub(super) fn wifi_band(t: &str) -> Option<&'static str> {
+    if !t.lines().any(|l| l == "state=connected") {
+        return None;
+    }
+    match t.lines().find_map(|l| l.strip_prefix("freq="))?.parse::<u32>().ok()? {
+        0 => None,
+        1..=4000 => Some("2,4 GHz"),
+        4001..=5924 => Some("5 GHz"),
+        _ => Some("6 GHz"),
+    }
+}
+
 fn wifi_name() -> Option<String> {
     let t = std::fs::read_to_string(run_file("net")).ok()?;
     t.lines().find_map(|l| l.strip_prefix("ssid=")).filter(|s| !s.is_empty()).map(String::from)
@@ -797,6 +815,16 @@ fn wifi_name() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wlan_band() {
+        assert_eq!(wifi_band("state=connected\nfreq=5180\n"), Some("5 GHz"));
+        assert_eq!(wifi_band("state=connected\nfreq=2437\n"), Some("2,4 GHz"));
+        assert_eq!(wifi_band("state=connected\nfreq=5955\n"), Some("6 GHz"));
+        // Beim Verbinden steht noch nicht fest, was es wird
+        assert_eq!(wifi_band("state=connecting\nfreq=5180\n"), None);
+        assert_eq!(wifi_band("state=connected\n"), None);
+    }
 
     #[test]
     fn regler_und_schalter() {
