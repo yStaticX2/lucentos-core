@@ -172,6 +172,7 @@ impl Wifi {
             looked: false,
         };
         w.load();
+        w.set_country();
         iface::set_up(&w.ifc.name);
         // Eine noch bestehende Verbindung (z. B. vom vorigen Start des Dienstes) lösen:
         // ohne Schlüssel und Handshake-Zustand wäre sie ohnehin nutzlos.
@@ -183,6 +184,16 @@ impl Wifi {
             w.wait_disconnect();
         }
         Ok(w)
+    }
+
+    /// Ohne Land gelten die Weltregeln: weniger Sendeleistung und nur passives Suchen auf 5 GHz.
+    /// Das Land gehört zur eingestellten Zeitzone (das Image ist fest auf Berlin gestellt).
+    fn set_country(&mut self) {
+        let mut m = Msg::genl(self.nl.family, nl::CMD_REQ_SET_REG, nl::NLM_F_REQUEST);
+        m.put(nl::ATTR_REG_ALPHA2, b"DE\0");
+        if let Err(e) = self.nl.request(&m) {
+            log(&format!("{}: Land setzen: {e}", self.ifc.name));
+        }
     }
 
     // ------------------------------------------------------------- gespeicherte Netze

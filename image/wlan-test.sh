@@ -184,6 +184,9 @@ warte 'grep -q "^drops=1" $T/run/wifi && grep -q "^state=connected" $T/run/wifi'
 grep -q "^freq=5180" $T/run/wifi && echo "bleibt auf 5 GHz: ok" || { fehler "nach einem Abbruch nicht mehr auf 5 GHz"; cat $T/run/wifi; }
 in_ns iw dev wlan2 get power_save | tee $OUT/stromsparen.txt
 grep -q "off" $OUT/stromsparen.txt || fehler "Stromsparen ist an"
+in_ns "$NET" wlan info | tee $OUT/info.txt
+grep -q "^Land: DE" $OUT/info.txt && grep -q "^Senden: .*Mbit/s" $OUT/info.txt && echo "Funkdaten: ok" || fehler "Funkdaten fehlen"
+grep -q "Land setzen" $OUT/lucent-net.log && fehler "Land lässt sich nicht setzen"
 
 echo "== Zugangspunkt fällt aus"
 kill "$(cat $T/hostapd5.pid)"

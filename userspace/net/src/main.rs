@@ -383,6 +383,9 @@ fn control(fd: i32, w: &mut Option<wifi::dev::Wifi>) -> bool {
 
 /// `lucent-net wlan …` – Befehle an den laufenden Dienst (für Tests und das Terminal)
 fn cli(args: &[String]) {
+    if args.first().map(String::as_str) == Some("info") {
+        return print!("{}", wifi::info::text());
+    }
     let cmd = match args.first().map(String::as_str) {
         Some("suchen" | "scan") => "scan".to_string(),
         Some("verbinden" | "connect") if args.len() >= 2 => format!("connect\n{}\n{}", args[1], args.get(2).map(String::as_str).unwrap_or("")),

@@ -22,7 +22,10 @@ const CTRL_ATTR_MCAST_GROUPS: u16 = 7;
 pub const CMD_GET_INTERFACE: u8 = 5;
 pub const CMD_SET_KEY: u8 = 10;
 pub const CMD_NEW_KEY: u8 = 11;
+pub const CMD_GET_STATION: u8 = 17;
 pub const CMD_SET_STATION: u8 = 18;
+pub const CMD_REQ_SET_REG: u8 = 27;
+pub const CMD_GET_REG: u8 = 31;
 pub const CMD_GET_SCAN: u8 = 32;
 pub const CMD_TRIGGER_SCAN: u8 = 33;
 pub const CMD_NEW_SCAN_RESULTS: u8 = 34;
@@ -44,6 +47,8 @@ pub const ATTR_KEY_DATA: u16 = 7;
 pub const ATTR_KEY_IDX: u16 = 8;
 pub const ATTR_KEY_CIPHER: u16 = 9;
 pub const ATTR_KEY_SEQ: u16 = 10;
+pub const ATTR_STA_INFO: u16 = 21;
+pub const ATTR_REG_ALPHA2: u16 = 33;
 pub const ATTR_WIPHY_FREQ: u16 = 38;
 pub const ATTR_IE: u16 = 42;
 pub const ATTR_SCAN_SSIDS: u16 = 45;
@@ -89,6 +94,9 @@ pub struct Msg {
 impl Msg {
     pub fn genl(family: u16, cmd: u8, flags: u16) -> Msg {
         Msg { ty: family, flags, body: vec![cmd, 1, 0, 0], nests: Vec::new() }
+    }
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
     pub fn put(&mut self, ty: u16, data: &[u8]) -> &mut Self {
         let len = 4 + data.len();
