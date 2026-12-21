@@ -59,6 +59,8 @@ fn main() {
             }
             let name = format!("{v}{u}");
             save(dir, &format!("auswahl_{}", if name.is_empty() { "c" } else { &name }), &part);
+            // Gleicher Rand, aber leer: sonst sitzen gewählte und andere Einträge verschieden hoch
+            save(dir, &format!("eintrag_{}", if name.is_empty() { "c" } else { &name }), &Image::new(12, 12));
         }
     }
     // Fortschritt: GRUB zeichnet Balken mindestens 28 Punkte hoch, daher oben und unten 12 leere
