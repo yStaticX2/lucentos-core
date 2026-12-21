@@ -1,4 +1,4 @@
-# Beta v0.8.0: Wetter, neue Zimmer, Player mit Equalizer, 5 GHz, Mail (21.12.2026): auf `beta-0.6`, NICHT freigegeben
+# Beta v0.8.0: Wetter, neue Zimmer, Player mit Equalizer, 5 GHz, Mail (21.12.2026): freigegeben und nach `main` geschoben
 
 Rückmeldung zu 0.7.0: Maus geht laut Nutzer inzwischen sofort (nichts geändert). WLAN bleibt auf 2,4 GHz, Mail-Anmeldung klappt nicht:
 Ursache bei beidem offen, der Nutzer soll den Text unter „Warum nicht 5 GHz?“ und die Antwort des Mail-Servers nennen.
@@ -9,6 +9,7 @@ Ursache bei beidem offen, der Nutzer soll den Text unter „Warum nicht 5 GHz?�
   Geht das Mithören nicht, zeigt er eine ruhige Welle. Alte Anordnungen bekommen das Modul einmal (`bar.media`). Vorschau: `musik`, `musik=winterhuette`.
 - WLAN `net/src/wifi/dev.rs`: `Band`, `band_hint`, `better_band` (auch Namen mit Zusatz, geliehenes Passwort `guess`), danach alle 30 min.
 - Mail `post.rs`: `sign_in` versucht ein Passwort mit Leerzeichen bei Ablehnung noch einmal ohne.
+- Geprüft auf `beta-0.6`: Build 50881834851, WLAN 50881840693, Systemtest 50887140204 grün.
 
 ---
 
