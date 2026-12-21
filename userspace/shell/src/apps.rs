@@ -20,6 +20,8 @@ pub struct App {
     pub wmclass: String,
     /// Echtes Symbol (PNG), falls `icon` ein Pfad ist – sonst eigenes Vektorsymbol
     pub image: Option<std::rc::Rc<Image>>,
+    /// Kategorien laut .desktop-Datei (klein, durch Leerzeichen getrennt), fürs App-Register
+    pub category: String,
 }
 
 impl App {
@@ -93,7 +95,7 @@ pub fn load() -> Vec<App> {
 }
 
 fn parse(id: &str, text: &str) -> Option<App> {
-    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None };
+    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: String::new() };
     for l in text.lines() {
         if let Some((k, v)) = l.split_once('=') {
             let v = v.trim().to_string();
@@ -104,6 +106,7 @@ fn parse(id: &str, text: &str) -> Option<App> {
                 "keywords" => a.keywords = v,
                 "pinned" => a.pinned = v == "true",
                 "wmclass" => a.wmclass = v,
+                "category" => a.category = v.to_lowercase(),
                 _ => {}
             }
         }
@@ -129,6 +132,7 @@ pub fn builtin() -> Vec<App> {
         pinned,
         wmclass: String::new(),
         image: None,
+        category: String::new(),
     };
     vec![
         a("terminal", "Terminal", "/bin/lucent-term", "shell konsole kommandozeile", true),

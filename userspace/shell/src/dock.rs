@@ -84,8 +84,11 @@ impl Desktop {
     // ------------------------------------------------------------------ Dock
 
     fn dock_kinds(&self) -> Vec<BarKind> {
-        let mut v: Vec<BarKind> = self.bar_apps().into_iter().map(BarKind::App).collect();
-        if !v.is_empty() {
+        // Ganz links das App-Register, abgetrennt von den Apps
+        let mut v = vec![BarKind::Register, BarKind::Sep];
+        let apps = self.bar_apps();
+        if !apps.is_empty() {
+            v.extend(apps.into_iter().map(BarKind::App));
             v.push(BarKind::Sep);
         }
         v.extend([BarKind::Downloads, BarKind::Trash]);
@@ -258,6 +261,7 @@ impl Desktop {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(1.5, k)) as f32, 2.0 * s, self.pal.fg.with_alpha(0.85));
                     }
                 }
+                BarKind::Register => self.draw_register_button(cv, x, y, sz),
                 BarKind::Downloads | BarKind::Trash => {
                     // Ordner am Ende: ruhige dunkle Glaskachel mit Liniensymbol
                     let t = Rect::new(x, y, sz, sz);

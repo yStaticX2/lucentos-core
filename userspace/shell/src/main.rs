@@ -195,6 +195,38 @@ fn preview(args: &[String]) {
                 _ => {}
             }
         }
+        // App-Register: „register“, „register=liste“, „register=themen“, „register=waben“,
+        // „register=kacheln:st“ mit Suche, „register-200“ = 200 ms nach dem Öffnen
+        s if s.starts_with("register") => {
+            for (t, a, bg, ww, hh) in [("Dateien – Downloads", "files", "lagune", 900, 560), ("Terminal", "terminal", "ozean", 760, 480)] {
+                let id = d.add_window(t, a, ww, hh, true, 0);
+                d.set_content(id, lucent_ui::wallpaper::builtin(bg, ww, hh));
+            }
+            d.finish_animations();
+            let ms: u64 = s.strip_prefix("register-").and_then(|m| m.parse().ok()).unwrap_or(9_000);
+            let rest = s.split_once('=').map_or("kacheln", |x| x.1);
+            let (view, query) = rest.split_once(':').unwrap_or((rest, ""));
+            d.preview_register(view, query, 10_000 - ms);
+        }
+        // Bedenkzeit: „aus-1200“ = 1,2 s nach dem Klick auf Ausschalten, „neustart-1500“
+        s if s.starts_with("aus-") || s.starts_with("neustart-") => {
+            let (what, ms) = s.split_once('-').unwrap();
+            let id = d.add_window("Dateien – Downloads", "files", 900, 560, true, 0);
+            d.set_content(id, lucent_ui::wallpaper::builtin("lagune", 900, 560));
+            d.finish_animations();
+            let at = 10_000u64.saturating_sub(ms.parse().unwrap_or(0));
+            d.preview_power(if what == "aus" { desktop::Power::Off } else { desktop::Power::Reboot }, at);
+        }
+        // Suche beim Tippen: „tippen-60“ = 60 ms nach dem letzten Buchstaben
+        s if s.starts_with("tippen-") => {
+            let ms: u64 = s[7..].parse().unwrap_or(0);
+            let id = d.add_window("Dateien – Downloads", "files", 900, 560, true, 0);
+            d.set_content(id, lucent_ui::wallpaper::builtin("lagune", 900, 560));
+            d.finish_animations();
+            d.open_search(0);
+            let last = 10_000 - ms;
+            d.preview_typed("ter", &[last - 360, last - 180, last]);
+        }
         "lock" => d.preview_lock(),
         "login" => d.preview_login(),
         "notify" => d.preview_notes(),
@@ -253,11 +285,15 @@ fn preview(args: &[String]) {
         }
         _ => {}
     }
-    if !["auf-", "wlan-", "zurueck-", "mission-", "hinein-", "lampe-", "weg-", "dock-", "neuig-"].iter().any(|p| scene.starts_with(p)) {
+    if !["auf-", "wlan-", "zurueck-", "mission-", "hinein-", "lampe-", "weg-", "dock-", "neuig-", "register-", "aus-", "neustart-", "tippen-"].iter().any(|p| scene.starts_with(p)) {
         d.finish_animations();
     }
     let mut img = Image::new(w, h);
     let mut cv = img.canvas();
+    // Suche: Zeilen gleiten erst herein, also schon vorher einmal zeichnen
+    if ["search", "calc", "tippen-"].iter().any(|p| scene.starts_with(p)) {
+        d.render(&mut cv, lucent_ui::Rect::new(0, 0, w, h), 9_300);
+    }
     d.render(&mut cv, lucent_ui::Rect::new(0, 0, w, h), 10_000);
     std::fs::write(&out, lucent_ui::png::encode(&img)).expect("PNG schreiben");
     println!("{out} geschrieben ({w}x{h}, Szene {scene})");
@@ -606,9 +642,13 @@ fn run() -> Result<(), String> {
                     let _ = desk.settings.save();
                 }
             }
-            Action::PowerOff => init_command("poweroff"),
-            Action::Reboot => init_command("reboot"),
-            Action::Bios => {
+            // Erst drei Sekunden Bedenkzeit, dann `PowerNow`
+            Action::PowerOff => desk.ask_power(desktop::Power::Off, now_ms()),
+            Action::Reboot => desk.ask_power(desktop::Power::Reboot, now_ms()),
+            Action::Bios => desk.ask_power(desktop::Power::Bios, now_ms()),
+            Action::PowerNow(desktop::Power::Off) => init_command("poweroff"),
+            Action::PowerNow(desktop::Power::Reboot) => init_command("reboot"),
+            Action::PowerNow(desktop::Power::Bios) => {
                 if init_request("bios").as_deref() != Some("ok") {
                     desk.notify("system", "Neustart ins BIOS", "Das BIOS hat es nicht angenommen. Beim Einschalten Entf oder F2 drücken.", now_ms());
                 }

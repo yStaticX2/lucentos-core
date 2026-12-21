@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 21.12.2026
+- Neues App-Register: Ganz links im Dock öffnet ein Knopf alle Apps über dem unscharfen Desktop. Vier Ansichten zur Wahl: Kacheln, Liste von A bis Z mit Buchstaben am Rand, Themen (Spiele, Internet, Medien …) und Waben. Die zuletzt gewählte Ansicht bleibt. Tab wechselt die Ansicht, Escape schließt
+- Ausschalten und Neu starten warten jetzt 3 Sekunden mit einem Ring, der herunterzählt. Bis dahin kannst du mit „Abbrechen“ oder Escape zurück
+- Die Suche ist lebendiger: Buchstaben hüpfen beim Tippen herein, die Lupe zuckt mit, Treffer gleiten nacheinander herein und die Liste wächst weich mit
 - WLAN: VitreOS lädt jetzt die Funkregeln für Deutschland. Vorher galten die strengeren Weltregeln, und viele Router waren auf 5 GHz gar nicht zu sehen
 - Schnee und Regen bewegen sich: In den lebendigen Hintergründen fallen jetzt echte Flocken, und Regentropfen laufen die Scheibe hinab
 - Vier neue lebendige Hintergründe: Weihnachtsstube mit blinkendem Baum, Regencafé, Leseecke und Strandhaus mit glitzerndem Meer

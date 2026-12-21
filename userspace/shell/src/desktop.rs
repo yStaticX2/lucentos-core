@@ -50,6 +50,11 @@ pub use dock::TrayApp;
 mod overview;
 #[path = "center.rs"]
 mod center;
+#[path = "power.rs"]
+mod power;
+pub use power::Power;
+#[path = "register.rs"]
+mod register;
 pub use quick::{News, QuickKind};
 
 pub const FONT_DIR: &str = "/usr/share/fonts/lucent";
@@ -61,6 +66,8 @@ pub enum Action {
     Reboot,
     /// Neu starten und dabei ins BIOS
     Bios,
+    /// Nach der Bedenkzeit wirklich ausschalten / neu starten
+    PowerNow(Power),
     /// Ruhemodus: sperren, dann schlafen
     Sleep,
     Lock,
@@ -237,6 +244,8 @@ enum BarKind {
     Trash,
     /// Was gerade abgespielt wird
     Media,
+    /// Knopf für das App-Register (links im Dock)
+    Register,
 }
 
 struct BarItem {
@@ -327,6 +336,15 @@ pub struct Desktop {
     /// Knopf der Titelzeile unter dem Zeiger: (Fenster, 0 schließen / 1 maximieren / 2 minimieren)
     close_hover: Option<(u32, u8)>,
     overlay: Overlay,
+    /// App-Register und Bedenkzeit vor dem Ausschalten
+    register: Option<Box<register::Register>>,
+    countdown: Option<power::Countdown>,
+    /// Suche: Federn für Höhe, Zeilen und Auswahl, Zeitpunkt jedes getippten Zeichens, Lupe
+    sfx: anim::Springs,
+    typed: Vec<u64>,
+    lens: Anim,
+    /// Letzte Eingabe in der Suche (danach hört die Einfügemarke auf zu atmen)
+    s_active: u64,
     ov_anim: Anim,
     ov_closing: bool,
     ov_last: Rect,
@@ -487,6 +505,12 @@ impl Desktop {
             slide_moving: false,
             close_hover: None,
             overlay: Overlay::None,
+            register: None,
+            countdown: None,
+            sfx: Default::default(),
+            typed: Vec::new(),
+            lens: Anim::fixed(0.0),
+            s_active: 0,
             ov_anim: Anim::fixed(0.0),
             ov_closing: false,
             ov_last: Rect::default(),
@@ -1102,6 +1126,13 @@ impl Desktop {
         Rect::new(x, y, w, h)
     }
 
+    /// Wie `search_rect`, aber mit der federnden Höhe (beim Zeichnen)
+    fn search_rect_now(&mut self, now: u64) -> Rect {
+        let r = self.search_rect();
+        let h = self.sfx.to("h", r.h as f32, now, self.anim_ms(380), anim::SPRING);
+        Rect::new(r.x, r.y, r.w, h.round().max(1.0) as i32)
+    }
+
     fn menu_rect(&self) -> Rect {
         let bar = self.bar_rect();
         let entries = self.open_menu_entries();
@@ -1126,7 +1157,12 @@ impl Desktop {
     fn overlay_rect(&self) -> Rect {
         match self.overlay {
             Overlay::None => Rect::default(),
-            Overlay::Search { .. } => self.search_rect(),
+            Overlay::Search { .. } => {
+                // Beim Schrumpfen noch die alte, größere Fläche mitnehmen
+                let r = self.search_rect();
+                let h = self.sfx.get("h", self.now()).map_or(r.h, |h| (h.ceil() as i32).max(r.h));
+                Rect::new(r.x, r.y, r.w, h)
+            }
             Overlay::Menu { .. } => self.menu_rect(),
             Overlay::Quick { .. } => self.pane_area(),
         }
@@ -1141,8 +1177,32 @@ impl Desktop {
     }
 
     pub fn open_search(&mut self, now: u64) {
+        self.close_register(now, false);
         self.overlay = Overlay::Search { query: String::new(), sel: 0, hits: Vec::new(), all: false };
+        self.sfx = Default::default();
+        self.typed.clear();
+        self.s_active = now;
         self.start_overlay(now);
+        // Der Desktop dunkelt dahinter leicht ab
+        self.damage_all();
+    }
+
+    /// Bewegt sich in der Suche etwas (Zeilen, Lupe, Buchstaben, Einfügemarke)?
+    fn search_moving(&self, now: u64) -> bool {
+        matches!(self.overlay, Overlay::Search { .. })
+            && (self.sfx.running(now) || self.lens.running(now) || now < self.s_active + 8000 && self.settings.bool("anim.enabled"))
+    }
+
+    /// Ein Zeichen kam dazu (`add`) oder ging weg: Lupe zuckt, Buchstabe hüpft herein
+    fn search_typed(&mut self, add: bool, now: u64) {
+        if add {
+            self.typed.push(now);
+        } else {
+            self.typed.pop();
+        }
+        self.s_active = now;
+        let v = self.lens.value(now);
+        self.lens = Anim::new(v, 0.0, if add { 0.0045 } else { -0.003 }, now, self.anim_ms(320), anim::SPRING);
     }
 
     fn open_menu_entries(&self) -> Vec<MenuEntry> {
@@ -1193,6 +1253,20 @@ impl Desktop {
     }
 
     fn update_hits(&mut self) {
+        let before: Vec<String> = match &self.overlay {
+            Overlay::Search { hits, .. } => hits.iter().map(|h| format!("{}\u{1}{}", h.title, h.sub)).collect(),
+            _ => Vec::new(),
+        };
+        self.update_hits_inner();
+        let Overlay::Search { hits, .. } = &self.overlay else { return };
+        let after: Vec<String> = hits.iter().map(|h| format!("{}\u{1}{}", h.title, h.sub)).collect();
+        for k in before.iter().filter(|k| !after.contains(k)) {
+            self.sfx.forget(&format!("a{k}"));
+            self.sfx.forget(&format!("y{k}"));
+        }
+    }
+
+    fn update_hits_inner(&mut self) {
         let Overlay::Search { query, hits, sel, all } = &mut self.overlay else { return };
         hits.clear();
         *sel = 0;
@@ -1239,33 +1313,68 @@ impl Desktop {
         let Overlay::Search { query, sel, hits, .. } = &self.overlay else { return };
         let (query, sel, hits) = (query.clone(), *sel, hits.clone());
         let s = self.s;
+        let now = self.frame_now;
         let p = self.px(14.0);
         let field = Rect::new(r.x + p, r.y + p, r.w - 2 * p, self.px(46.0));
-        cv.fill_rrect(field, 12.0 * s, &Paint::Solid(self.pal.hover.mul_alpha(opacity)), true);
-        cv.stroke_rrect(field, 12.0 * s, 1.0, &Paint::Solid(self.pal.border.mul_alpha(opacity)), true);
-        let isz = self.px(18.0);
-        self.icons.draw(cv, Icon::Search, field.x + self.px(14.0), field.y + (field.h - isz) / 2, isz, self.pal.text_dim.mul_alpha(opacity));
+        let typing = !query.is_empty();
+        // Rand färbt sich, sobald getippt wird; der Platzhalter gleitet weg
+        let edge = self.sfx.to("edge", if typing { 1.0 } else { 0.0 }, now, self.anim_ms(300), anim::FLUID);
+        let ph = self.sfx.to("ph", if typing { 0.0 } else { 1.0 }, now, self.anim_ms(320), anim::FLUID);
+        cv.fill_rrect(field, 12.0 * s, &Paint::Solid(self.pal.hover.mul_alpha(opacity * (1.0 + 0.3 * edge))), true);
+        cv.stroke_rrect(field, 12.0 * s, 1.0 + 0.5 * edge, &Paint::Solid(self.pal.border.mix(self.pal.accent, edge).mul_alpha(opacity)), true);
+        // Lupe zuckt bei jedem Tastendruck
+        let isz = (self.px(18.0) as f32 * (1.0 + self.lens.value(now))).round() as i32;
+        let ix = field.x + self.px(23.0) - isz / 2;
+        self.icons.draw(cv, Icon::Search, ix, field.y + (field.h - isz) / 2, isz.max(2), self.pal.text_dim.mix(self.pal.accent, edge * 0.6).mul_alpha(opacity));
         if let Some(f) = self.fonts.ui() {
             let size = 17.0 * s;
             let base = field.y as f32 + field.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
             let tx = (field.x + self.px(44.0)) as f32;
-            let end = if query.is_empty() {
-                f.draw(cv, tx, base, "Suchen …", size, self.pal.text_dim.mul_alpha(opacity));
-                tx
-            } else {
-                f.draw(cv, tx, base, &query, size, self.pal.text.mul_alpha(opacity))
-            };
-            // Einfügemarke
-            cv.fill_rect(Rect::new(end as i32 + 1, (base - f.ascent(size)) as i32 + 1, self.px(2.0).max(1), (f.ascent(size) - f.descent(size)) as i32 - 2), self.pal.accent.mul_alpha(opacity));
-        }
-        let mut y = field.bottom() + self.px(10.0);
-        let rowh = self.px(40.0);
-        for (i, hit) in hits.iter().enumerate() {
-            let row = Rect::new(field.x, y, field.w, rowh);
-            let selected = i == sel;
-            if selected {
-                cv.fill_rrect(row, 10.0 * s, &Paint::Solid(self.pal.accent.with_alpha(0.85 * opacity)), true);
+            if ph > 0.01 {
+                f.draw(cv, tx + (1.0 - ph) * 14.0 * s, base, "Suchen …", size, self.pal.text_dim.mul_alpha(opacity * ph));
             }
+            // Jeder neue Buchstabe hüpft von unten herein
+            let ms = self.anim_ms(300);
+            let mut end = tx;
+            for (k, ch) in query.chars().enumerate() {
+                let at = self.typed.get(k).copied().unwrap_or(0);
+                let a = Anim::new(9.0 * s, 0.0, 0.0, at, ms, anim::SPRING);
+                let (dy, grow) = if ms == 0 { (0.0, 1.0) } else { (a.value(now), 1.0 - a.value(now) / (9.0 * s) * 0.35) };
+                let cs = size * grow;
+                end = f.draw(cv, end, base + dy, &ch.to_string(), cs, self.pal.text.mul_alpha(opacity)) + (size - cs) * 0.5;
+            }
+            // Einfügemarke atmet, solange getippt wird
+            let breathe = if now < self.s_active + 8000 && ms > 0 { 0.55 + 0.45 * ((now.saturating_sub(self.s_active)) as f32 / 170.0).cos() } else { 1.0 };
+            cv.fill_rect(Rect::new(end as i32 + 1, (base - f.ascent(size)) as i32 + 1, self.px(2.0).max(1), (f.ascent(size) - f.descent(size)) as i32 - 2), self.pal.accent.mul_alpha(opacity * breathe));
+        }
+        let top = field.bottom() + self.px(10.0);
+        let rowh = self.px(40.0);
+        let ms = self.anim_ms(420);
+        // Auswahlbalken gleitet zur gewählten Zeile
+        if !hits.is_empty() {
+            // Relativ zur Fläche: beim Öffnen wird sie an anderer Stelle (verkleinert) gezeichnet
+            let sy = self.sfx.to("sel", (top - r.y + sel as i32 * rowh) as f32, now, self.anim_ms(300), anim::SPRING);
+            let bar = Rect::new(field.x, r.y + sy.round() as i32, field.w, rowh);
+            cv.fill_rrect(bar, 10.0 * s, &Paint::Solid(self.pal.accent.with_alpha(0.85 * opacity)), true);
+        }
+        for (i, hit) in hits.iter().enumerate() {
+            // Neue Zeilen gleiten nacheinander herein, die übrigen rutschen an ihren Platz
+            let key = format!("{}\u{1}{}", hit.title, hit.sub);
+            let target = (top - r.y + i as i32 * rowh) as f32;
+            if self.sfx.get(&format!("a{key}"), now).is_none() {
+                let delay = (i as u64 * 28).min(200);
+                self.sfx.start(&format!("a{key}"), 0.0, 1.0, now + delay, ms, anim::SPRING);
+                self.sfx.start(&format!("y{key}"), target + 10.0 * s, target, now + delay, ms, anim::SPRING);
+            }
+            let y = self.sfx.to(&format!("y{key}"), target, now, ms, anim::SPRING);
+            let appear = self.sfx.get(&format!("a{key}"), now).unwrap_or(1.0).clamp(0.0, 1.0);
+            let opacity = opacity * appear;
+            if opacity < 0.01 {
+                continue;
+            }
+            let row = Rect::new(field.x + ((1.0 - appear) * -14.0 * s) as i32, r.y + y.round() as i32, field.w, rowh);
+            let y = row.y;
+            let selected = i == sel;
             let isz = self.px(26.0);
             let ix = row.x + self.px(10.0);
             let iy = row.y + (rowh - isz) / 2;
@@ -1297,7 +1406,7 @@ impl Desktop {
                 let sw = f.measure(hit.sub, ss);
                 f.draw(cv, row.right() as f32 - self.px(12.0) as f32 - sw, base, hit.sub, ss, dim.mul_alpha(opacity));
             }
-            y += rowh;
+            let _ = y;
         }
     }
 
@@ -1365,7 +1474,14 @@ impl Desktop {
             self.overlay = Overlay::None;
             return;
         }
-        let full = self.overlay_rect();
+        let search = matches!(self.overlay, Overlay::Search { .. });
+        if search {
+            let a = t.clamp(0.0, 1.0);
+            if a > 0.005 {
+                cv.fill_rect(cv.clip(), Color::rgba(10, 8, 26, 0.26 * a));
+            }
+        }
+        let full = if search { self.search_rect_now(now) } else { self.overlay_rect() };
         if !full.inset(-self.px(40.0)).overlaps(&cv.clip()) {
             return;
         }
@@ -2962,13 +3078,20 @@ impl Desktop {
         let hidden = self.splash.as_ref().is_some_and(|s| s.covers(now));
         let big = self.entering_big();
         let covered = hidden || !big && self.lock.as_ref().map(|l| l.opacity(now) >= 1.0).unwrap_or(false) || self.shot.is_some();
+        // Bedenkzeit oder App-Register decken den Desktop ganz mit ihrem Schleier ab
+        let power_fog = self.countdown_covers(now);
+        let fogged = power_fog || self.register_covers(now);
         // Vollbild verdeckt alles andere: nichts darunter zeichnen
         let full = self.covering(now).map(|w| w.id);
-        if !covered && self.switcher_covers() {
+        if !covered && power_fog {
+            // Nur der Schleier der Bedenkzeit; er wird unten gezeichnet
+        } else if !covered && self.switcher_covers() {
             self.draw_switcher(cv, now);
         } else if !covered {
             if big {
                 self.draw_enter_back(cv, now);
+            } else if fogged {
+                // Unter dem Schleier ändert sich nichts Sichtbares
             } else if full.is_none() {
                 cv.copy_image(&self.wallpaper, 0, 0);
                 self.draw_player(cv, now);
@@ -2988,7 +3111,7 @@ impl Desktop {
             } else {
                 vec![(self.ws, 0)]
             };
-            for (ws, dx) in layers.into_iter().filter(|_| self.overview.is_none()).collect::<Vec<_>>() {
+            for (ws, dx) in layers.into_iter().filter(|_| self.overview.is_none() && !fogged).collect::<Vec<_>>() {
                 self.draw_dx = dx;
                 for pass in [false, true] {
                     for i in 0..self.windows.len() {
@@ -3005,10 +3128,12 @@ impl Desktop {
             }
             self.draw_dx = 0;
             self.draw_overview(cv, now);
+            self.draw_register_back(cv, now);
             if self.fullscreen().is_none() {
                 self.draw_bar(cv);
                 self.draw_peek(cv, now);
             }
+            self.draw_register(cv, now);
             self.draw_overlay(cv, now);
             self.draw_switcher(cv, now);
             self.draw_mode_confirm(cv);
@@ -3022,6 +3147,9 @@ impl Desktop {
         }
         if self.shot.is_some() {
             self.draw_shot(cv, now);
+        }
+        if !covered {
+            self.draw_countdown(cv, now);
         }
         let dim = self.dim.value(now);
         if dim > 0.001 {
@@ -3101,10 +3229,15 @@ impl Desktop {
             }
         }
         if !matches!(self.overlay, Overlay::None) {
-            let run = self.ov_anim.running(now) || self.ov_closing || self.control.in_motion(now);
+            let fade = self.ov_anim.running(now) || self.ov_closing;
+            let run = fade || self.control.in_motion(now) || self.search_moving(now);
             // Danach noch ein Bild im Endzustand
             if std::mem::replace(&mut self.ov_moving, run) || run {
-                self.overlay_damage();
+                if fade && matches!(self.overlay, Overlay::Search { .. }) {
+                    self.damage_all();
+                } else {
+                    self.overlay_damage();
+                }
             }
             any |= run;
         }
@@ -3112,6 +3245,8 @@ impl Desktop {
             self.damage_all();
             any = true;
         }
+        any |= self.register_tick(now);
+        any |= self.countdown_tick(now);
         if let Some(sw) = &self.switcher {
             if sw.closing && !sw.anim.running(now) {
                 self.switcher = None;
@@ -3186,6 +3321,14 @@ impl Desktop {
             self.trail.pop_front();
         }
         self.update_bar_reveal(now);
+        if self.countdown_open() {
+            // Knopf „Abbrechen“ leuchtet unter dem Zeiger
+            self.damage_all();
+            return;
+        }
+        if self.register_motion(x, y) {
+            return;
+        }
         if self.overview_open() {
             return self.overview_motion(x, y);
         }
@@ -3342,6 +3485,16 @@ impl Desktop {
         }
         if self.shot.is_some() {
             return self.shot_button(code, pressed);
+        }
+        if self.countdown_open() {
+            if pressed && code == 0x110 {
+                let p = self.pointer;
+                self.countdown_input(Some(p), None, now);
+            }
+            return;
+        }
+        if self.register_open() && self.register_button(code, pressed, now) {
+            return;
         }
         if self.switcher_open() {
             if pressed {
@@ -3521,6 +3674,7 @@ impl Desktop {
                     }
                 }
                 BarKind::Search => self.open_search(now),
+                BarKind::Register => self.toggle_register(now),
                 BarKind::Clock => self.open_quick(QuickKind::Center, now),
                 BarKind::Menu(m) => self.open_menu_of(m, now),
                 BarKind::TrayApp(i) if code == 0x111 => {
@@ -3622,6 +3776,9 @@ impl Desktop {
         }
         if self.news_open() {
             self.news_wheel(dy);
+            return;
+        }
+        if self.countdown_open() || self.register_wheel(dx, dy) {
             return;
         }
         let (x, y) = self.pointer;
@@ -3976,6 +4133,18 @@ impl Desktop {
             return false;
         }
         let key = keymap::translate(self.layout, code, &self.mods);
+        if self.countdown_open() {
+            if pressed {
+                self.countdown_input(None, Some(key), now);
+            }
+            return true;
+        }
+        if self.register_open() && !(self.mods.ctrl || self.mods.logo || self.mods.alt) {
+            if pressed {
+                self.register_key(key, now);
+            }
+            return true;
+        }
         if self.mode_confirm.is_some() {
             if pressed {
                 self.mode_confirm_input(None, Some(key));
@@ -4022,15 +4191,19 @@ impl Desktop {
                         self.overlay_damage();
                     }
                     Key::Backspace => {
-                        query.pop();
+                        let had = query.pop().is_some();
                         *all = false;
                         self.update_hits();
+                        if had {
+                            self.search_typed(false, now);
+                        }
                         self.overlay_damage();
                     }
                     Key::Char(c) if !self.mods.ctrl && !self.mods.logo => {
                         query.push(c);
                         *all = false;
                         self.update_hits();
+                        self.search_typed(true, now);
                         self.overlay_damage();
                     }
                     _ => {}
@@ -4270,6 +4443,41 @@ impl Desktop {
     }
 
     /// Für die Vorschau: Suche mit Text füllen.
+    /// Für die Vorschau: App-Register mit vielen Apps, `at` = Zeitpunkt des Öffnens
+    pub fn preview_register(&mut self, view: &str, query: &str, at: u64) {
+        let more = [
+            ("firefox", "Firefox", "network webbrowser"), ("box-steam", "Steam", "game"), ("spotify", "Spotify", "audiovideo"),
+            ("discord", "Discord", "network chat"), ("heroic", "Heroic", "game"), ("obs", "OBS Studio", "audiovideo"),
+            ("prism", "Prism Launcher", "game"), ("vlc", "VLC", "audiovideo"), ("gimp", "GIMP", "graphics"),
+            ("libreoffice", "LibreOffice", "office"), ("telegram", "Telegram", "network"), ("lutris", "Lutris", "game"),
+            ("blender", "Blender", "graphics"), ("audacity", "Audacity", "audiovideo"), ("rechner", "Rechner", "utility"),
+            ("thunderbird", "Thunderbird", "network email"), ("kate", "Kate", "utility"), ("bottles", "Bottles", "game"),
+        ];
+        let mut list = apps::builtin();
+        for (id, name, cat) in more {
+            list.push(App { id: id.into(), name: name.into(), exec: "x".into(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: cat.into() });
+        }
+        list.sort_by_key(|a| a.name.to_lowercase());
+        self.apps = list;
+        self.settings.set("register.view", view);
+        self.open_register(at);
+        if let Some(r) = &mut self.register {
+            r.preview_query(query);
+        }
+    }
+
+    /// Für die Vorschau: Bedenkzeit vor dem Ausschalten, `at` = Zeitpunkt des Klicks
+    pub fn preview_power(&mut self, what: Power, at: u64) {
+        self.ask_power(what, at);
+    }
+
+    /// Für die Vorschau: Suche, deren Buchstaben zu diesen Zeitpunkten getippt wurden
+    pub fn preview_typed(&mut self, q: &str, times: &[u64]) {
+        self.preview_query(q);
+        self.typed = times.to_vec();
+        self.s_active = times.last().copied().unwrap_or(0);
+    }
+
     pub fn preview_query(&mut self, q: &str) {
         if let Overlay::Search { query, .. } = &mut self.overlay {
             *query = q.into();

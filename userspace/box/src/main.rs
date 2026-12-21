@@ -818,6 +818,9 @@ fn export_apps(root: &str, out: &str) {
         if !app.4.is_empty() {
             body.push_str(&format!("wmclass = {}\n", app.4));
         }
+        if let Some(c) = desktop_categories(&text) {
+            body.push_str(&format!("category = {c}\n"));
+        }
         if flat {
             body.push_str(&format!("flatpak = {id}\n"));
         } else if let Some(pkg) = owners.get(&id) {
@@ -1232,6 +1235,21 @@ fn flatpak_store_icon(root: &str, name: &str) -> Option<String> {
 }
 
 /// (Name, Befehl, Symbol, Stichwörter, Fensterklasse) aus einer .desktop-Datei
+/// Kategorien eines .desktop-Eintrags („Game;Network;“ → „game network“)
+fn desktop_categories(text: &str) -> Option<String> {
+    let mut sect = false;
+    for l in text.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            sect = l == "[Desktop Entry]";
+        } else if let (true, Some(v)) = (sect, l.strip_prefix("Categories=")) {
+            let v: Vec<String> = v.split(';').map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+            return (!v.is_empty()).then(|| v.join(" "));
+        }
+    }
+    None
+}
+
 fn desktop_entry(text: &str) -> Option<(String, String, String, String, String)> {
     let mut sect = false;
     let mut kv = std::collections::HashMap::new();

@@ -44,6 +44,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("bar.style", "island"),
     // Player mit Equalizer unten links, wenn etwas läuft
     ("media.desktop", "true"),
+    ("register.view", "kacheln"),
     ("windows.tiling", "false"),
     ("session.login", "true"),
     // Angeheftete Apps (IDs, Reihenfolge); leer = Vorgaben der Apps, „-“ = keine
