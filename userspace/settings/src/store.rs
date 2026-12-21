@@ -1,5 +1,7 @@
 //! Store: Flathub als Schaufenster mit Empfehlungen, Kategorien und einer Seite je App.
 //! Installiert wird mit Flatpak im Arch-Container (`lucent-box flathub …`).
+//! Umgeschaltet auf „Arch“ zeigt dieselbe Oberfläche Pakete aus Arch Linux und dem AUR: IDs und
+//! Listen beginnen dann mit `arch:`, die Auswahl steht in `arch.txt`, Bilder kommen von Flathub.
 
 use super::*;
 use lucent_ui::icons::{Icon, IconCache};
@@ -15,6 +17,95 @@ pub struct StoreApp {
     pub summary: String,
     pub icon: String,
     pub developer: String,
+    /// Arch-Paket: dieselbe App bei Flathub (für Symbol, Beschreibung und Bilder)
+    pub flat: String,
+}
+
+/// Eine Zeile aus `arch.txt`: (Kategorie, App)
+fn catalog() -> impl Iterator<Item = (&'static str, StoreApp)> {
+    include_str!("arch.txt").lines().filter_map(|l| {
+        let mut p = l.split('|');
+        let (cat, pkg, name, flat, text) = (p.next()?, p.next()?, p.next()?, p.next()?, p.next()?);
+        Some((cat, StoreApp { id: format!("arch:{pkg}"), name: name.into(), summary: text.into(), icon: flat_icon(flat), developer: String::new(), flat: flat.into() }))
+    })
+}
+
+fn flat_icon(id: &str) -> String {
+    format!("https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/{id}.png")
+}
+
+/// Fertige Arch-Listen ohne Netz: „arch:popular“, „arch:cat:Game“
+fn arch_list(key: &str) -> Option<Vec<StoreApp>> {
+    if key == "arch:popular" {
+        return Some(ARCH_TOP.iter().filter_map(|n| catalog().map(|x| x.1).find(|a| a.id.strip_prefix("arch:") == Some(n))).collect());
+    }
+    let cat = key.strip_prefix("arch:cat:")?;
+    Some(catalog().filter(|x| x.0 == cat).map(|x| x.1).collect())
+}
+
+/// Treffer der Paketsuche ordnen: genau dieser Name, dann bekannte Apps, dann der Rest
+fn arch_hits(q: &str, found: Vec<Pkg>, flat: &[StoreApp]) -> Vec<StoreApp> {
+    let low = q.to_lowercase();
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let mut seen = HashSet::new();
+    let mut out: Vec<(u8, StoreApp)> = Vec::new();
+    for (_, a) in catalog() {
+        if [&a.name, &a.summary].iter().any(|t| t.to_lowercase().contains(&low)) || a.id[5..].contains(&low) {
+            seen.insert(a.id.clone());
+            out.push((if a.name.to_lowercase() == low || a.id[5..] == low { 0 } else { 1 }, a));
+        }
+    }
+    for p in found {
+        let id = format!("arch:{}", p.name);
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let known = catalog().map(|x| x.1).find(|a| a.id == id);
+        let rank = if p.name == low { 0 } else if known.is_some() { 1 } else { 2 };
+        // Heißt eine Flathub-App genauso, passt ihr Symbol
+        let twin = flat.iter().find(|a| plain(&a.name) == plain(&p.name) || a.id.rsplit('.').next().is_some_and(|l| plain(l) == plain(&p.name)));
+        let aur = p.ver.starts_with("aur/");
+        out.push((rank, known.unwrap_or_else(|| StoreApp {
+            id,
+            name: p.name.clone(),
+            summary: format!("{}{}", if aur { "AUR · " } else { "" }, p.desc),
+            icon: twin.map(|a| a.icon.clone()).unwrap_or_default(),
+            developer: String::new(),
+            flat: twin.map(|a| a.id.clone()).unwrap_or_default(),
+        })));
+    }
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| x.1).take(60).collect()
+}
+
+/// Installierte Arch-Apps mit Eintrag im Startmenü
+#[derive(Clone)]
+pub struct ArchApp {
+    pkg: String,
+    name: String,
+    icon: String,
+    exec: String,
+}
+
+fn arch_apps() -> Vec<ArchApp> {
+    let mut v: Vec<ArchApp> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(BOX_APPS) else { return v };
+    for e in rd.flatten() {
+        let Ok(t) = std::fs::read_to_string(e.path()) else { continue };
+        let get = |k: &str| t.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, b)| b.trim().to_string())).unwrap_or_default();
+        let a = ArchApp { pkg: get("package"), name: get("name"), icon: get("icon"), exec: get("exec") };
+        if a.pkg.is_empty() || a.name.is_empty() {
+            continue;
+        }
+        // Mehrere Einträge je Paket (LibreOffice Calc, Writer …): der kürzeste Name ist die App selbst
+        match v.iter_mut().find(|x| x.pkg == a.pkg) {
+            Some(x) if a.name.len() < x.name.len() => *x = a,
+            Some(_) => {}
+            None => v.push(a),
+        }
+    }
+    v.sort_by_key(|a| a.name.to_lowercase());
+    v
 }
 
 /// Angaben für die Seite einer App
@@ -29,11 +120,15 @@ pub struct Detail {
     /// Byte zum Herunterladen, Installationen im letzten Monat
     size: Option<f64>,
     installs: Option<f64>,
+    /// Arch: Angaben statt der von Flathub
+    facts: Vec<(&'static str, String)>,
 }
 
 enum Msg {
     /// (Liste, Ergebnis)
     List(String, Result<Vec<StoreApp>, String>),
+    /// Pakete, die laut Suche schon da sind
+    Have(Vec<String>),
     Info(StoreApp),
     Detail(String, Result<Box<Detail>, String>),
     Image(String, Image),
@@ -61,7 +156,19 @@ pub const CATS: [(&str, &str, Icon); 6] = [
 /// Bereiche auf „Entdecken“: (Liste, Überschrift, Seite für „Alle“)
 const SHELVES: [(&str, &str, Option<u8>); 4] = [("popular", "Beliebt", None), ("cat:Game", "Spiele", Some(0)), ("recently-added", "Neu dabei", None), ("cat:Graphics", "Kreativ", Some(2))];
 
+const ARCH_SHELVES: [(&str, &str, Option<u8>); 4] = [("arch:popular", "Beliebt", None), ("arch:cat:Game", "Spiele", Some(0)), ("arch:cat:AudioVideo", "Musik & Video", Some(1)), ("arch:cat:Graphics", "Kreativ", Some(2))];
+
+/// „Beliebt“ bei Arch, die ersten wechseln sich als App des Tages ab
+const ARCH_TOP: [&str; 14] = ["firefox", "vlc", "discord", "gimp", "obs-studio", "blender", "spotify", "lutris", "prismlauncher", "krita", "libreoffice-fresh", "code", "kdenlive", "retroarch"];
+
 pub struct Store {
+    /// Zeigt Arch-Pakete statt Flathub
+    pub arch: bool,
+    arch_apps: Vec<ArchApp>,
+    /// Installierte Pakete ohne eigenes Fenster (aus Suche und Aufträgen)
+    have: HashSet<String>,
+    /// Wartet auf das Passwort
+    pub ask: Option<Action>,
     lists: HashMap<String, Load<Vec<StoreApp>>>,
     /// Aktive Suche ("" = keine)
     query: String,
@@ -90,6 +197,10 @@ impl Store {
     pub fn new() -> Store {
         let (tx, rx) = channel();
         Store {
+            arch: false,
+            arch_apps: Vec::new(),
+            have: HashSet::new(),
+            ask: None,
             lists: HashMap::new(),
             query: String::new(),
             images: HashMap::new(),
@@ -112,7 +223,39 @@ impl Store {
     }
 
     pub fn name_of(&self, id: &str) -> String {
-        self.names.get(id).map(|a| a.name.clone()).unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id).to_string())
+        self.names.get(id).map(|a| a.name.clone()).unwrap_or_else(|| id.strip_prefix("arch:").unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id)).to_string())
+    }
+
+    fn has(&self, id: &str) -> bool {
+        match id.strip_prefix("arch:") {
+            Some(p) => self.have.contains(p) || self.arch_apps.iter().any(|a| a.pkg == p),
+            None => self.installed.iter().any(|i| i == id),
+        }
+    }
+
+    /// Nach einem Auftrag: Paket ist da oder weg
+    pub fn mark(&mut self, pkg: &str, on: bool) {
+        if on {
+            self.have.insert(pkg.into());
+        } else {
+            self.have.remove(pkg);
+        }
+        self.read_arch();
+    }
+
+    fn read_arch(&mut self) {
+        self.arch_apps = arch_apps();
+        for a in &self.arch_apps {
+            let id = format!("arch:{}", a.pkg);
+            let app = catalog().map(|x| x.1).find(|x| x.id == id).unwrap_or_else(|| StoreApp { name: a.name.clone(), summary: format!("Paket {}", a.pkg), icon: a.icon.clone(), id: id.clone(), ..Default::default() });
+            self.names.entry(id).or_insert(app);
+        }
+    }
+
+    /// Startbefehl einer installierten Arch-App
+    pub fn exec(&self, id: &str) -> Option<String> {
+        let p = id.strip_prefix("arch:")?;
+        self.arch_apps.iter().find(|a| a.pkg == p).map(|a| a.exec.clone())
     }
 
     fn spawn(&mut self, f: impl FnOnce(&Sender<Msg>) + Send + 'static) {
@@ -131,8 +274,31 @@ impl Store {
             Some(_) => return,
             None => {}
         }
+        if let Some(v) = arch_list(key) {
+            for a in &v {
+                self.names.insert(a.id.clone(), a.clone());
+            }
+            self.lists.insert(key.into(), Load::Ready(v));
+            return;
+        }
         self.lists.insert(key.into(), Load::Busy);
         let key = key.to_string();
+        if let Some(q) = key.strip_prefix("arch:suche:").map(String::from) {
+            let ready = matches!(self.state, Some((true, _)));
+            self.spawn(move |tx| {
+                let flat = std::thread::spawn({
+                    let k = format!("suche:{q}");
+                    move || net::list(&k).unwrap_or_default()
+                });
+                let r = if ready { arch_search(&q) } else { Ok(Vec::new()) };
+                let flat = flat.join().unwrap_or_default();
+                if let Ok(v) = &r {
+                    let _ = tx.send(Msg::Have(v.iter().filter(|p| p.inst).map(|p| p.name.clone()).collect()));
+                }
+                let _ = tx.send(Msg::List(key, r.map(|v| arch_hits(&q, v, &flat))));
+            });
+            return;
+        }
         self.spawn(move |tx| {
             let r = net::list(&key);
             let _ = tx.send(Msg::List(key, r));
@@ -145,7 +311,7 @@ impl Store {
         }
         let url = url.to_string();
         self.spawn(move |tx| {
-            if let Some(img) = net::fetch(&url).ok().and_then(|d| lucent_ui::png::decode(&d)) {
+            if let Some(img) = (if url.starts_with('/') { std::fs::read(&url).map_err(|e| e.to_string()) } else { net::fetch(&url) }).ok().and_then(|d| lucent_ui::png::decode(&d)) {
                 let _ = tx.send(Msg::Image(url, img));
             }
         });
@@ -154,6 +320,20 @@ impl Store {
     fn get(&self, id: &str) -> StoreApp {
         self.names.get(id).cloned().unwrap_or_else(|| StoreApp { id: id.into(), name: self.name_of(id), ..Default::default() })
     }
+}
+
+/// Pakete suchen (`lucent-box suche`): offizielle Quellen und AUR
+fn arch_search(q: &str) -> Result<Vec<Pkg>, String> {
+    let terms: Vec<&str> = q.split_whitespace().filter(|t| !t.starts_with('-')).collect();
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let o = Command::new(box_bin()).arg("suche").args(terms).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !o.status.success() && o.stdout.is_empty() {
+        let e = String::from_utf8_lossy(&o.stderr);
+        return Err(e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("Suche fehlgeschlagen").trim_start_matches("lucent-box: ").to_string());
+    }
+    Ok(parse_search(&o.stdout))
 }
 
 /// Kräftige Grundfarbe eines App-Symbols (für die große Karte)
@@ -221,6 +401,9 @@ mod net {
     pub fn info(_: &str) -> Option<StoreApp> {
         None
     }
+    pub fn arch(_: &StoreApp) -> Result<Detail, String> {
+        Err("nicht verfügbar".into())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -258,6 +441,7 @@ mod net {
             summary: j.str("summary").unwrap_or("").to_string(),
             icon: https(j, "icon"),
             developer: j.str("developer_name").unwrap_or("").to_string(),
+            flat: String::new(),
             id,
         })
     }
@@ -280,6 +464,51 @@ mod net {
     /// Name und Symbol einer installierten App
     pub fn info(id: &str) -> Option<StoreApp> {
         app(&json(&format!("{BASE}/appstream/{id}?locale=de")).ok()?)
+    }
+
+    /// Angaben zu einem Arch-Paket: archlinux.org oder AUR, Text und Bilder von Flathub
+    pub fn arch(a: &StoreApp) -> Result<Detail, String> {
+        let pkg = a.id.strip_prefix("arch:").unwrap_or(&a.id);
+        let esc: String = pkg.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let flat = std::thread::spawn({
+            let f = a.flat.clone();
+            move || if f.is_empty() { None } else { detail(&f).ok() }
+        });
+        let first = |j: Result<Json, String>| j.map(|j| j.get("results").and_then(|r| r.arr().first().cloned()));
+        let list = |j: &Json, k: &str| j.get(k).map(|l| l.arr()).unwrap_or_default().iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect::<Vec<_>>().join(", ");
+        let num = |j: &Json, k: &str| if let Some(Json::Num(n)) = j.get(k) { Some(*n) } else { None };
+        let repo = first(json(&format!("https://archlinux.org/packages/search/json/?name={esc}")));
+        let aur = if matches!(repo, Ok(Some(_))) { Ok(None) } else { first(json(&format!("https://aur.archlinux.org/rpc/v5/info?arg[]={esc}"))) };
+        let mut d = flat.join().ok().flatten().unwrap_or_default();
+        d.app = a.clone();
+        let (text, url);
+        if let Ok(Some(j)) = &repo {
+            d.license = list(j, "licenses");
+            d.facts = vec![("QUELLE", format!("Arch · {}", j.str("repo").unwrap_or("extra"))), ("GRÖSSE", num(j, "compressed_size").map(megabytes).unwrap_or("–".into())), ("VERSION", j.str("pkgver").unwrap_or("–").into()), ("AKTUALISIERT", day(j.str("last_update").unwrap_or("")))];
+            (text, url) = (j.str("pkgdesc").unwrap_or("").to_string(), j.str("url").unwrap_or("").to_string());
+        } else if let Ok(Some(j)) = &aur {
+            d.license = list(j, "License");
+            let ver = j.str("Version").unwrap_or("–");
+            let ver = ver.split_once(':').map_or(ver, |x| x.1).rsplit_once('-').map_or(ver, |x| x.0);
+            d.facts = vec![("QUELLE", "AUR".into()), ("STIMMEN", num(j, "NumVotes").map(count).unwrap_or("–".into())), ("VERSION", ver.into()), ("BETREUT VON", j.str("Maintainer").unwrap_or("niemandem").into())];
+            (text, url) = (j.str("Description").unwrap_or("").to_string(), j.str("URL").unwrap_or("").to_string());
+            d.text.push("Dieses Paket kommt aus dem AUR: Nutzer von Arch pflegen es, nicht Arch selbst.".into());
+        } else {
+            return Err(repo.err().or(aur.err()).unwrap_or("Arch kennt dieses Paket nicht".into()));
+        }
+        if a.flat.is_empty() || d.text.len() < 2 {
+            d.text.insert(0, text);
+        }
+        if !url.is_empty() {
+            d.text.push(url);
+        }
+        Ok(d)
+    }
+
+    /// „2026-12-16T…“ → „16.12.2026“
+    fn day(s: &str) -> String {
+        let p: Vec<&str> = s.get(..10).unwrap_or("").split('-').collect();
+        if let [y, m, d] = p[..] { format!("{d}.{m}.{y}") } else { "–".into() }
     }
 
     pub fn detail(id: &str) -> Result<Detail, String> {
@@ -319,15 +548,53 @@ impl App {
     }
 
     pub fn store_key(&self) -> String {
-        match self.page {
+        let k = match self.page {
             _ if !self.store.query.is_empty() => format!("suche:{}", self.store.query),
             Page::StoreCat(c) => format!("cat:{}", CATS[c as usize].0),
             _ => "popular".into(),
+        };
+        if self.store.arch { format!("arch:{k}") } else { k }
+    }
+
+    /// Umschalten zwischen Flathub und Arch, die Seite bleibt dieselbe
+    pub fn store_source(&mut self, arch: bool) {
+        if self.store.arch == arch {
+            return;
         }
+        self.store.arch = arch;
+        self.store.open = None;
+        self.store_cancel();
+        self.glide.set(0.0);
+        self.store_slide(if arch { 60.0 } else { -60.0 }, true);
+        self.store_open();
+    }
+
+    /// Passwortfrage schließen
+    pub fn store_cancel(&mut self) {
+        if self.store.ask.take().is_some() {
+            wipe(&mut self.fields[4]);
+            self.focus_field = None;
+        }
+    }
+
+    /// Auftrag starten; Arch-Pakete brauchen das Passwort, falls eins gesetzt ist
+    pub fn store_start(&mut self, a: Action) {
+        if self.on_store() && self.has_pw == Some(true) && self.fields[4].is_empty() && matches!(a, Action::Install(_) | Action::Remove(_) | Action::ArchUpdate) {
+            self.store.ask = Some(a);
+            self.status = None;
+            self.focus_field = Some(4);
+            // Die Frage steht oben
+            self.glide.set(0.0);
+            self.dirty = true;
+            return;
+        }
+        self.store.ask = None;
+        self.start(a);
     }
 
     /// Status (Container, Flatpak, installierte Apps) neu lesen und die Listen der Seite laden
     pub fn store_open(&mut self) {
+        self.store.read_arch();
         self.store.spawn(|tx| {
             let out = Command::new(box_bin()).args(["flathub", "status"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
@@ -348,7 +615,7 @@ impl App {
     fn store_lists(&mut self, again: bool) {
         match self.page {
             Page::StoreInstalled => {}
-            Page::Store if self.store.query.is_empty() => SHELVES.iter().for_each(|s| self.store.want_list(s.0, again)),
+            Page::Store if self.store.query.is_empty() => (if self.store.arch { ARCH_SHELVES } else { SHELVES }).iter().for_each(|s| self.store.want_list(s.0, again)),
             _ => {
                 let k = self.store_key();
                 self.store.want_list(&k, again);
@@ -358,6 +625,7 @@ impl App {
 
     /// Seitenwechsel: offene App und Suche schließen. true, wenn es etwas zu schließen gab
     pub fn store_leave(&mut self) -> bool {
+        self.store_cancel();
         let had = self.store.open.take().is_some() | !std::mem::take(&mut self.store.query).is_empty();
         self.store_slide(14.0, false);
         had
@@ -387,8 +655,9 @@ impl App {
                 if !matches!(self.store.details.get(&id), Some(Load::Ready(_) | Load::Busy)) {
                     self.store.details.insert(id.clone(), Load::Busy);
                     let i = id.clone();
+                    let app = self.store.get(&id);
                     self.store.spawn(move |tx| {
-                        let r = net::detail(&i).map(Box::new);
+                        let r = if i.starts_with("arch:") { net::arch(&app) } else { net::detail(&i) }.map(Box::new);
                         let _ = tx.send(Msg::Detail(i, r));
                     });
                 }
@@ -438,6 +707,7 @@ impl App {
                     }
                     self.store.lists.insert(key, r.map_or_else(Load::Failed, Load::Ready));
                 }
+                Msg::Have(v) => self.store.have.extend(v),
                 Msg::Info(a) => {
                     self.store.names.insert(a.id.clone(), a);
                 }
@@ -455,7 +725,12 @@ impl App {
                     self.store.images.insert(url, Rc::new(img));
                 }
                 Msg::Status(c, f, ids) => {
+                    // Eine Suche vor dem ersten Status kannte den Container noch nicht
+                    if c && self.store.state.is_none_or(|s| !s.0) {
+                        self.store.lists.retain(|k, _| !k.starts_with("arch:suche:"));
+                    }
                     self.store.state = Some((c, f));
+                    self.store_lists(false);
                     for id in &ids {
                         if !self.store.names.contains_key(id) && self.store.asked.insert(format!("info:{id}")) {
                             let id = id.clone();
@@ -556,16 +831,31 @@ impl App {
 
     /// Passender Knopf zu einer App: Laden, Lädt …, Öffnen
     fn app_pill(&mut self, cv: &mut Sc, right: f32, cy: f32, id: &str, strong: bool, pal: &Palette) -> f32 {
-        let ready = self.store.state == Some((true, true));
-        let mine = matches!(self.job.as_ref().map(|j| &j.action), Some(Action::FlatInstall(i) | Action::FlatRemove(i)) if i == id);
+        let pkg = id.strip_prefix("arch:");
+        let ready = matches!(self.store.state, Some((true, f)) if f || pkg.is_some());
+        let mine = match self.job.as_ref().map(|j| &j.action) {
+            Some(Action::FlatInstall(i) | Action::FlatRemove(i)) => i == id,
+            Some(Action::Install(p) | Action::Remove(p)) => Some(p.as_str()) == pkg,
+            _ => false,
+        };
         let (label, act) = if mine {
             ("Läuft …", None)
-        } else if self.store.installed.iter().any(|i| i == id) {
-            ("Öffnen", Some(Action::FlatRun(id.into())))
+        } else if self.store.has(id) {
+            // Pakete ohne Fenster (Werkzeuge fürs Terminal) lassen sich nicht öffnen
+            if pkg.is_some() && self.store.exec(id).is_none() { ("Installiert", None) } else { ("Öffnen", Some(Action::FlatRun(id.into()))) }
         } else {
-            ("Laden", (ready && self.job.is_none()).then(|| Action::FlatInstall(id.into())))
+            ("Laden", (ready && self.job.is_none()).then(|| pkg.map_or_else(|| Action::FlatInstall(id.into()), |p| Action::Install(p.into()))))
         };
         self.pill(cv, right, cy, label, act, strong, pal)
+    }
+
+    /// Beschriftung im Ruhezustand (für die Breite linksbündiger Knöpfe)
+    fn pill_label(&self, id: &str) -> &'static str {
+        match self.store.has(id) {
+            true if id.starts_with("arch:") && self.store.exec(id).is_none() => "Installiert",
+            true => "Öffnen",
+            false => "Laden",
+        }
     }
 
     /// Zeile mit Symbol, Name, Beschreibung und Knopf
@@ -581,7 +871,7 @@ impl App {
         }
         self.app_icon(cv, &a, x + 10.0, y + (h - 48.0) / 2.0, 48.0, pal);
         let tw = w - 48.0 - 34.0 - bw - 10.0;
-        let (n, s) = (self.cut(&a.name, 13.5, tw, true), self.cut(if a.summary.is_empty() { &a.id } else { &a.summary }, 11.5, tw, false));
+        let (n, s) = (self.cut(&a.name, 13.5, tw, true), self.cut(if a.summary.is_empty() { a.id.trim_start_matches("arch:") } else { &a.summary }, 11.5, tw, false));
         self.text(cv, x + 70.0, y + h / 2.0 - 4.0, &n, 13.5, pal.text, true);
         self.text(cv, x + 70.0, y + h / 2.0 + 14.0, &s, 11.5, pal.text_dim, false);
         self.hits.push((r, Hit::Act(i)));
@@ -628,7 +918,7 @@ impl App {
             ty += 19.0;
         }
         // Knopf linksbündig: Breite zuerst messen
-        let label = if self.store.installed.iter().any(|i| i == id) { "Öffnen" } else { "Laden" };
+        let label = self.pill_label(id);
         let right = x0 + 24.0 + self.measure(label, 12.5, true) + 28.0;
         self.app_pill(cv, right, y + h - 32.0, id, true, pal);
         cv.fill_rrect_f(x0 + cw - 166.0, y + 24.0, 142.0, 142.0, 32.0, &Paint::Solid(white.with_alpha(0.14)), true);
@@ -646,7 +936,7 @@ impl App {
                 let i = self.add_action(Action::Setup);
                 rows.push(row2("Einmal einrichten", "Apps laufen in einem Arch-Container, lädt etwa 1 GB", Ctl::Act("Einrichten".into(), i)));
             }
-            Some((true, false)) => {
+            Some((true, false)) if !self.store.arch => {
                 let i = self.add_action(Action::FlatSetup);
                 rows.push(row2("Flathub einrichten", "Einmalig, danach geht alles ohne Passwort", Ctl::Act("Einrichten".into(), i)));
                 if self.has_pw == Some(true) {
@@ -654,6 +944,14 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if let Some(a) = &self.store.ask {
+            let what = match a {
+                Action::Install(p) => format!("Zum Installieren von {}", self.store.name_of(&format!("arch:{p}"))),
+                Action::Remove(p) => format!("Zum Entfernen von {}", self.store.name_of(&format!("arch:{p}"))),
+                _ => "Zum Aktualisieren".into(),
+            };
+            rows.push(row2("Dein Passwort", format!("{what}, dann Eingabe"), Ctl::Field(4)));
         }
         for r in rows {
             cv.fill_rrect_f(x0, y, cw, 50.0, 14.0, &Paint::Solid(pal.card), true);
@@ -701,19 +999,19 @@ impl App {
         };
         let t = self.cut(&title, 25.0, cw - 260.0, true);
         self.text(cv, x0 + 2.0, y + 32.0, &t, 25.0, pal.text, true);
-        self.control(cv, &Ctl::Input(9, "Apps und Spiele suchen"), x0 + cw, y + 23.0, pal);
+        self.control(cv, &Ctl::Input(9, if self.store.arch { "Arch-Pakete und AUR suchen" } else { "Apps und Spiele suchen" }), x0 + cw, y + 23.0, pal);
         y += 56.0;
         y = self.store_notes(cv, x0, cw, y, pal);
 
         if self.page == Page::StoreInstalled && self.store.query.is_empty() {
-            let ids = self.store.installed.clone();
+            let ids: Vec<String> = if self.store.arch { self.store.arch_apps.iter().map(|a| format!("arch:{}", a.pkg)).collect() } else { self.store.installed.clone() };
             if ids.is_empty() {
                 let t = if self.store.state.is_none() { "Wird geprüft …" } else { "Noch keine Apps installiert" };
                 self.text(cv, x0 + 4.0, y + 26.0, t, 13.5, pal.text_dim, false);
                 return y + 40.0;
             }
             self.text(cv, x0 + 4.0, y + 19.0, &format!("{} Apps", ids.len()), 13.0, pal.text_dim, false);
-            let act = self.job.is_none().then_some(Action::FlatUpdate);
+            let act = self.job.is_none().then_some(if self.store.arch { Action::ArchUpdate } else { Action::FlatUpdate });
             self.pill(cv, x0 + cw, y + 14.0, "Alle aktualisieren", act, false, pal);
             y += 40.0;
             return y + self.store_grid(cv, x0, cw, y, &ids, pal);
@@ -721,7 +1019,7 @@ impl App {
 
         if self.page == Page::Store && self.store.query.is_empty() {
             let mut shown = HashSet::new();
-            for (n, (key, title, all)) in SHELVES.into_iter().enumerate() {
+            for (n, (key, title, all)) in (if self.store.arch { ARCH_SHELVES } else { SHELVES }).into_iter().enumerate() {
                 let Some(ids) = self.store_ids(key) else {
                     if n == 0 {
                         return self.store_wait(cv, x0, cw, y, key, pal);
@@ -758,7 +1056,7 @@ impl App {
         }
         if self.store.query.is_empty() {
             let id = ids.remove(0);
-            y += self.store_hero(cv, x0, cw, y, &id, "AM BELIEBTESTEN", pal) + 14.0;
+            y += self.store_hero(cv, x0, cw, y, &id, if self.store.arch { "EMPFOHLEN" } else { "AM BELIEBTESTEN" }, pal) + 14.0;
         }
         y + self.store_grid(cv, x0, cw, y, &ids, pal)
     }
@@ -774,7 +1072,7 @@ impl App {
     fn store_wait(&mut self, cv: &mut Sc, x0: f32, cw: f32, y: f32, key: &str, pal: &Palette) -> f32 {
         if let Some(Load::Failed(e)) = self.store.lists.get(key) {
             let e = self.cut(&e.clone(), 12.5, cw - 10.0, false);
-            self.text(cv, x0 + 4.0, y + 26.0, "Flathub ist gerade nicht erreichbar", 15.0, pal.text, true);
+            self.text(cv, x0 + 4.0, y + 26.0, if self.store.arch { "Suche nicht möglich" } else { "Flathub ist gerade nicht erreichbar" }, 15.0, pal.text, true);
             self.text(cv, x0 + 4.0, y + 48.0, &e, 12.5, pal.text_dim, false);
             return y + 70.0;
         }
@@ -810,20 +1108,20 @@ impl App {
         self.text(cv, x0 + 124.0, y + 26.0, &n, 25.0, pal.text, true);
         let s = self.cut(&a.summary, 13.5, tw, false);
         self.text(cv, x0 + 124.0, y + 48.0, &s, 13.5, pal.text_dim, false);
-        let inst = self.store.installed.iter().any(|i| i == id);
+        let inst = self.store.has(id);
         let busy = self.job.is_some();
-        let label = if inst { "Öffnen" } else { "Laden" };
+        let label = self.pill_label(id);
         let right = x0 + 124.0 + self.measure(label, 12.5, true) + 28.0;
         self.app_pill(cv, right, y + 82.0, id, true, pal);
         if inst {
             let r = right + 10.0 + self.measure("Entfernen", 12.5, true) + 28.0;
-            self.pill(cv, r, y + 82.0, "Entfernen", (!busy).then(|| Action::FlatRemove(id.into())), false, pal);
+            self.pill(cv, r, y + 82.0, "Entfernen", (!busy).then(|| id.strip_prefix("arch:").map_or_else(|| Action::FlatRemove(id.into()), |p| Action::Remove(p.into()))), false, pal);
         }
         y += 124.0;
 
         let Some(d) = d else {
             let t = match self.store.details.get(id) {
-                Some(Load::Failed(e)) => format!("Flathub ist gerade nicht erreichbar: {e}"),
+                Some(Load::Failed(e)) => format!("{} ist gerade nicht erreichbar: {e}", if self.store.arch { "Arch Linux" } else { "Flathub" }),
                 _ => "Lädt …".into(),
             };
             let t = self.cut(&t, 13.0, cw, false);
@@ -831,7 +1129,7 @@ impl App {
             return y + 40.0;
         };
         // Angaben nebeneinander
-        let facts = [("DOWNLOADS IM MONAT", d.installs.map(count).unwrap_or("–".into())), ("GRÖSSE", d.size.map(megabytes).unwrap_or("–".into())), ("VERSION", if d.version.is_empty() { "–".into() } else { d.version.clone() }), ("ANBIETER", if d.app.developer.is_empty() { "–".into() } else { d.app.developer.clone() })];
+        let facts = if !d.facts.is_empty() { d.facts.clone() } else { vec![("DOWNLOADS IM MONAT", d.installs.map(count).unwrap_or("–".into())), ("GRÖSSE", d.size.map(megabytes).unwrap_or("–".into())), ("VERSION", if d.version.is_empty() { "–".into() } else { d.version.clone() }), ("ANBIETER", if d.app.developer.is_empty() { "–".into() } else { d.app.developer.clone() })] };
         cv.fill_rect(Rect::new(x0 as i32, y as i32, cw as i32, 1), pal.line);
         let fw = cw / facts.len() as f32;
         for (i, (k, v)) in facts.iter().enumerate() {
@@ -894,7 +1192,7 @@ impl App {
             y += if ind > 0.0 { 3.0 } else { 9.0 };
         }
         if !d.license.is_empty() {
-            let t = self.cut(&format!("Lizenz: {}  ·  {}", d.license, d.app.id), 11.5, cw, false);
+            let t = self.cut(&format!("Lizenz: {}  ·  {}", d.license, d.app.id.replace("arch:", "Paket ")), 11.5, cw, false);
             self.text(cv, x0 + 4.0, y + 16.0, &t, 11.5, pal.text_dim, false);
             y += 24.0;
         }
@@ -904,7 +1202,17 @@ impl App {
     /// Vorschau: auf echte Flathub-Daten und Symbole warten (braucht Netz)
     pub fn store_preview(&mut self, show: Option<&str>) {
         self.store_mode = true;
+        self.store.arch = std::env::var("LUCENT_ARCH").is_ok();
         self.store_open();
+        // LUCENT_SUCHE=begriff: Suchergebnisse zeigen (erst der Status, dann die Suche)
+        if let Ok(q) = std::env::var("LUCENT_SUCHE") {
+            while self.store.state.is_none() && self.store_busy() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                self.poll_store();
+            }
+            self.fields[9] = q;
+            self.store_search();
+        }
         if let Some(id) = show {
             self.store_action(Action::StoreShow(id.into()));
         }
@@ -965,5 +1273,54 @@ mod tests {
         a.store.state = Some((true, false));
         a.draw(&mut img.px, STORE_W, H);
         assert!(!a.actions.iter().any(|x| matches!(x, Action::FlatInstall(_))));
+    }
+
+    #[test]
+    fn arch_sieht_aus_wie_flathub() {
+        // Auswahl vollständig und eindeutig
+        let all: Vec<_> = catalog().collect();
+        assert_eq!(all.len(), include_str!("arch.txt").lines().count());
+        assert_eq!(all.iter().map(|x| &x.1.id).collect::<HashSet<_>>().len(), all.len());
+        assert!(all.iter().all(|x| CATS.iter().any(|c| c.0 == x.0) && valid_flat_id(&x.1.flat)));
+        assert_eq!(arch_list("arch:popular").unwrap().len(), ARCH_TOP.len());
+
+        let mut a = App::new("");
+        a.store_mode = true;
+        a.page = Page::StoreCat(0);
+        a.store.state = Some((true, false));
+        a.has_pw = Some(true);
+        let mut img = Image::new(STORE_W, H);
+        a.draw(&mut img.px, STORE_W, H);
+        // Umschalter in der Seitenleiste
+        let (r, h) = *a.hits.iter().find(|h| h.1 == Hit::Source(true)).unwrap();
+        assert_eq!(a.hit_at(r.x as f32 + 5.0, r.y as f32 + 5.0), Some(h));
+        a.click(h);
+        assert_eq!((a.store.arch, a.store_key()), (true, "arch:cat:Game".to_string()));
+        a.store.state = Some((true, false));
+        a.draw(&mut img.px, STORE_W, H);
+        // Ohne Flathub-Einrichtung ladbar, vorher wird nach dem Passwort gefragt
+        let i = a.actions.iter().position(|x| matches!(x, Action::Install(_))).expect("Laden");
+        a.click(Hit::Act(i));
+        assert!(a.job.is_none() && matches!(a.store.ask, Some(Action::Install(_))) && a.focus_field == Some(4));
+        a.draw(&mut img.px, STORE_W, H);
+        assert!(a.hits.iter().any(|h| h.1 == Hit::Field(4)));
+        a.fields[4] = "geheim".into();
+        a.click(Hit::Nav(Page::Store));
+        assert!(a.store.ask.is_none() && a.fields[4].is_empty(), "Passwort bleibt nicht liegen");
+        // Installiert, aber ohne Fenster: nichts zu öffnen
+        a.store.mark("htop", true);
+        assert_eq!(a.pill_label("arch:htop"), "Installiert");
+        a.store.mark("htop", false);
+        assert_eq!(a.pill_label("arch:htop"), "Laden");
+    }
+
+    #[test]
+    fn arch_treffer_ordnen() {
+        let p = |n: &str, v: &str| Pkg { name: n.into(), ver: v.into(), inst: false, desc: "x".into() };
+        let twin = StoreApp { id: "org.x.Vlcplus".into(), name: "VLC Plus".into(), icon: "https://x/i.png".into(), ..Default::default() };
+        let v = arch_hits("vlc", vec![p("libvlc", "1"), p("vlc", "3"), p("vlc-plus", "aur/1")], &[twin]);
+        assert_eq!(v.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["arch:vlc", "arch:libvlc", "arch:vlc-plus"]);
+        assert_eq!((v[0].name.as_str(), v[2].icon.as_str()), ("VLC", "https://x/i.png"));
+        assert!(v[2].summary.starts_with("AUR · ") && v[1].icon.is_empty());
     }
 }

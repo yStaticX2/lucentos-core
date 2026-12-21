@@ -26,7 +26,7 @@ cp "$VARS_SRC" "$DIR/vars.fd"
 
 ACCEL="tcg"
 [ -w /dev/kvm ] && ACCEL="kvm"
-WAIT=25
+WAIT=33 # davon 5 s Startmenü
 [ "$ACCEL" = "tcg" ] && WAIT=70
 
 MON="$DIR/monitor.sock"
@@ -96,6 +96,7 @@ shot 1-installiert
 stop
 grep "lucent-install" "$DIR/serial-1.log" || true
 grep -q "lucent-install: fertig" "$DIR/serial-1.log" || { cat "$DIR/serial-1.log"; fail "Installation nicht abgeschlossen"; }
+grep -q "lucent-install: Startmenü eingerichtet" "$DIR/serial-1.log" || fail "Startmenü fehlt"
 grep -q "lucent-install: Starteintrag Boot" "$DIR/serial-1.log" || fail "kein UEFI-Starteintrag"
 
 echo "== Platte prüfen"
@@ -104,6 +105,8 @@ du -h --apparent-size "$ZIEL"; du -h "$ZIEL"
 sfdisk -d "$ZIEL"
 mdir -i "$ZIEL@@1M" ::/EFI/LucentOS
 mdir -i "$ZIEL@@1M" ::/EFI/BOOT
+mdir -i "$ZIEL@@1M" ::/EFI/LucentOS/grub
+mtype -i "$ZIEL@@1M" ::/EFI/LucentOS/grub/grub.cfg
 START=$(sfdisk -d "$ZIEL" | awk -F'[=,]' '/ziel.img2/ {gsub(/ /,"",$2); print $2}')
 dd if="$ZIEL" of="$DIR/daten.ext4" bs=1M iflag=skip_bytes skip=$(( START * 512 )) conv=sparse status=none
 e2fsck -fn "$DIR/daten.ext4" || fail "Dateisystem der Datenpartition fehlerhaft"
@@ -180,5 +183,42 @@ start "$DIR/serial-3.log" "$LIVE" "$ZIEL"
 stop
 grep -q "Update wird erprobt" "$DIR/serial-3.log" && fail "nach dem Übernehmen startet wieder das Update"
 grep -q "Datenpartition /dev/vdb2 eingehängt" "$DIR/serial-3.log" || { grep lucent-init "$DIR/serial-3.log"; fail "falsche Datenpartition gewählt"; }
+# Im System „reboot bios“: die Firmware öffnet ihre Einstellungen
+start "$DIR/serial-4.log" "$ZIEL"
+mon "sendkey ret"; sleep 3; mon "sendkey ret"; sleep 2
+mon "sendkey alt-r"; sleep 2; tippe t e; sleep 2; mon "sendkey ret"; sleep 6
+text "reboot bios"
+sleep 15
+shot 4-bios-aus-vitreos
+stop
+grep -q "Neustart ins BIOS" "$DIR/serial-4.log" || fail "„reboot bios“ hat nicht geklappt"
+[ "$(grep -ac "lucent-init: LucentOS Core startet" "$DIR/serial-4.log")" = 1 ] || fail "nach „reboot bios“ startet VitreOS statt des BIOS"
+
+echo "== 4. Startmenü: Countdown, Anhalten mit Pfeiltaste, Einträge, BIOS"
+W="$WAIT"; WAIT=0
+start "$DIR/serial-5.log" "$ZIEL"
+# Bilder während des Countdowns (die Firmware braucht je nach Rechner 1–5 s)
+for i in 1 2 3 4 5; do sleep 0.5; shot "5-menue-$i"; done
+stop
+start "$DIR/serial-6.log" "$ZIEL"
+for _ in $(seq 24); do sleep 0.5; mon "sendkey down"; done
+sleep 8 # länger als der Countdown: das Menü muss stehen bleiben
+mon "sendkey home"; sleep 1
+shot 6-menue-angehalten
+grep -aq "lucent-init" "$DIR/serial-6.log" && fail "Startmenü hält nach einem Tastendruck nicht an"
+mon "sendkey down"; sleep 1
+shot 6-menue-vorherige
+mon "sendkey ret"
+for _ in $(seq 40); do sleep 1; grep -aq "lucent-shell: " "$DIR/serial-6.log" && break; done
+grep -aq "lucent-shell: " "$DIR/serial-6.log" || fail "vorherige Version startet nicht aus dem Menü"
+grep -aq "Datenpartition laut Starteintrag gewählt" "$DIR/serial-6.log" || fail "vorherige Version ohne Datenpartition"
+stop
+start "$DIR/serial-7.log" "$ZIEL"
+for _ in $(seq 24); do sleep 0.5; mon "sendkey down"; done
+mon "sendkey home"; sleep 0.5; mon "sendkey down"; sleep 0.5; mon "sendkey down"; sleep 0.5
+mon "sendkey ret"; sleep 8
+shot 7-menue-bios
+stop
+WAIT="$W"
 echo "Installer-Test: ok"
 rm -f "$LIVE" "$ZIEL"

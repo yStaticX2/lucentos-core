@@ -102,7 +102,7 @@ impl Input {
     pub fn new() -> Input {
         let notify_fd = lsys::inotify_init().unwrap_or(-1);
         if notify_fd >= 0 {
-            let _ = lsys::inotify_add_watch(notify_fd, "/dev/input", lsys::IN_CREATE | lsys::IN_DELETE);
+            let _ = lsys::inotify_add_watch(notify_fd, "/dev/input", lsys::IN_CREATE | lsys::IN_DELETE | lsys::IN_ATTRIB);
         }
         let mut i = Input { devices: Vec::new(), notify_fd, natural_scroll: false, speed: 1.0 };
         i.rescan();
@@ -136,6 +136,7 @@ impl Input {
                 continue;
             }
             if let Some(d) = open_device(&p) {
+                eprintln!("lucent-shell: {} bereit ({:?}), {} s nach dem Einschalten", p.trim_start_matches("/dev/input/"), d.kind, uptime());
                 self.devices.push(d);
             }
         }
@@ -143,8 +144,8 @@ impl Input {
 
     pub fn device_hotplug(&mut self) {
         let _ = lsys::inotify_drain(self.notify_fd);
-        // Gerätedateien brauchen einen Moment, bis init die Rechte gesetzt hat.
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        // Neue Geräte gehören erst root. Sobald init die Rechte setzt, kommt die nächste
+        // Meldung (IN_ATTRIB) und das Gerät lässt sich öffnen – egal, wie lange das dauert.
         self.rescan();
     }
 
@@ -177,6 +178,11 @@ impl Input {
             }
         }
     }
+}
+
+/// Sekunden seit dem Start des Kernels
+fn uptime() -> String {
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split(' ').next().map(String::from)).unwrap_or_default()
 }
 
 fn open_device(path: &str) -> Option<Device> {

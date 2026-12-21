@@ -15,6 +15,7 @@ use lucent_ui::glass;
 use lucent_ui::icons::{Icon, IconCache};
 use lucent_ui::keymap::{self, Key, Layout, Mods};
 use lucent_ui::settings::Settings;
+use lucent_ui::shortcuts::{self, Combo};
 use lucent_ui::theme::Palette;
 use lucent_ui::time::{DateTime, Zone};
 use dock::MenuEntry;
@@ -55,6 +56,8 @@ pub enum Action {
     Launch(String),
     PowerOff,
     Reboot,
+    /// Neu starten und dabei ins BIOS
+    Bios,
     /// Ruhemodus: sperren, dann schlafen
     Sleep,
     Lock,
@@ -122,6 +125,11 @@ pub const WORKSPACES: u8 = 5;
 const MIN_W: i32 = 320;
 const MIN_H: i32 = 200;
 
+/// Umschalt, Strg, Alt, AltGr, Super, Feststelltaste
+fn is_modifier(code: u16) -> bool {
+    matches!(code, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126)
+}
+
 /// Ziehen mit der Maus: verschieben oder Größe ändern
 #[derive(Clone, Copy)]
 enum Drag {
@@ -159,6 +167,8 @@ pub struct Window {
     pending: Option<(i32, i32)>,
     /// In die Leiste verkleinert; Ziel der Animation (Mitte des Leisten-Symbols)
     pub minimized: bool,
+    /// Verkleinert, weil der Desktop gezeigt wird: steht neben dem Bildschirm
+    aside: bool,
     min_target: (i32, i32),
     /// Fliegt zum Leisten-Symbol oder von dort zurück
     fly: bool,
@@ -188,6 +198,11 @@ impl Window {
     /// Ändert sich gerade die gezeigte Größe?
     fn resizing(&self, now: u64) -> bool {
         self.off[2].running(now) || self.off[3].running(now)
+    }
+
+    /// Zu zeichnen? Verkleinerte nur, solange sie noch unterwegs sind
+    fn drawn(&self, now: u64) -> bool {
+        !self.minimized || self.open.running(now) || (self.aside && self.gliding(now))
     }
 
     /// Unterwegs zum Leisten-Symbol oder zurück?
@@ -328,6 +343,10 @@ pub struct Desktop {
     layout: Layout,
     /// Mac-Bedienung (input.mac): ⌘ und ⌥ gehören dem Compositor, er übersetzt sie
     mac_cmd: bool,
+    /// Verbrauchte Tasten: ihr Loslassen geht auch nicht an die App
+    short_held: Vec<u16>,
+    /// Wartet auf eine neue Kombination für dieses Kürzel
+    capture: Option<&'static str>,
     mac_opt: bool,
     /// Taste → beim Loslassen zu sendende Ereignisse
     mac_held: Vec<(u16, Vec<(u16, bool)>)>,
@@ -476,6 +495,8 @@ impl Desktop {
             title_click: (0, 0),
             mods: Mods::default(),
             mac_cmd: false,
+            short_held: Vec::new(),
+            capture: None,
             mac_opt: false,
             mac_held: Vec::new(),
             switcher: None,
@@ -995,7 +1016,7 @@ impl Desktop {
                     // Symbol unter dem Zeiger wird etwas größer (federnd)
                     let lift = [&self.bar_lift, &self.bar_drop].iter().filter(|l| l.0 == Some(i)).map(|l| l.1.value(self.frame_now)).fold(0.0, f32::max);
                     let sz = self.bpx((20.0 + 4.0 * lift) * grow, k).max(1);
-                    apps::draw_icon(cv, &self.fonts, &self.apps[a].icon, &self.apps[a].name, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
+                    apps::draw_icon(cv, self.fonts.bold(), &self.apps[a].icon, &self.apps[a].name, self.apps[a].image.as_deref(), r.x + (r.w - sz) / 2, cy - sz / 2, sz);
                     // Punkt unter geöffneten Apps
                     if self.windows.iter().any(|w| self.apps[a].matches(&w.app_id)) && !active {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(2.0, k)) as f32, 1.5 * s, self.pal.fg.with_alpha(0.7));
@@ -1182,15 +1203,19 @@ impl Desktop {
             hits.push(Hit { title: a.name.clone(), sub: "App", icon: HitIcon::App(a.icon.clone(), a.name.clone(), a.image.clone()), action: Some(Action::Launch(a.exec.clone())) });
         }
         let ql = q.to_lowercase();
-        let sys: [(&str, &str, Icon, Action); 6] = [
+        let sys: [(&str, &str, Icon, Action); 7] = [
             ("Alle Fenster zeigen", "alle fenster mission control übersicht", Icon::Apps, Action::Overview),
             ("Bildschirmfoto", "bildschirmfoto screenshot foto aufnahme", Icon::Image, Action::Shot),
             ("Sperren", "sperren lock bildschirm", Icon::Lock, Action::Lock),
             ("Ruhemodus", "ruhemodus schlafen energie sparen standby suspend sleep", Icon::Moon, Action::Sleep),
             ("Neu starten", "neu starten neustart reboot restart", Icon::Restart, Action::Reboot),
+            ("Neustart ins BIOS", "bios uefi firmware neustart setup", Icon::Cpu, Action::Bios),
             ("Ausschalten", "ausschalten herunterfahren shutdown poweroff", Icon::Power, Action::PowerOff),
         ];
         for (t, kw, ic, act) in sys {
+            if act == Action::Bios && !dock::bios_ready() {
+                continue;
+            }
             if t.to_lowercase().starts_with(&ql) || kw.split_whitespace().any(|w| w.starts_with(&ql)) {
                 hits.push(Hit { title: t.into(), sub: "System", icon: HitIcon::Sym(ic), action: Some(act) });
             }
@@ -1234,7 +1259,7 @@ impl Desktop {
             let ix = row.x + self.px(10.0);
             let iy = row.y + (rowh - isz) / 2;
             match &hit.icon {
-                HitIcon::App(icon, name, img) => apps::draw_icon(cv, &self.fonts, icon, name, img.as_deref(), ix, iy, isz),
+                HitIcon::App(icon, name, img) => apps::draw_icon(cv, self.fonts.bold(), icon, name, img.as_deref(), ix, iy, isz),
                 HitIcon::Sym(ic) => {
                     cv.fill_rrect(Rect::new(ix, iy, isz, isz), isz as f32 * 0.23, &Paint::Solid(self.pal.fg.with_alpha(0.12 * opacity)), true);
                     let ss = self.px(16.0);
@@ -1296,8 +1321,8 @@ impl Desktop {
                 let size = 14.0 * s;
                 let base = row.y as f32 + row.h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
                 let hs = 12.0 * s;
-                let hw = f.measure(e.hint, hs);
-                f.draw(cv, row.right() as f32 - self.px(10.0) as f32 - hw, base, e.hint, hs, (if hot { Color::WHITE.with_alpha(0.8) } else { self.pal.text_dim }).mul_alpha(opacity));
+                let hw = f.measure(&e.hint, hs);
+                f.draw(cv, row.right() as f32 - self.px(10.0) as f32 - hw, base, &e.hint, hs, (if hot { Color::WHITE.with_alpha(0.8) } else { self.pal.text_dim }).mul_alpha(opacity));
                 f.draw(cv, tx as f32, base, &f.ellipsize(&e.label, size, row.right() as f32 - tx as f32 - hw - self.px(18.0) as f32), size, fg.mul_alpha(opacity));
             }
             y += row.h;
@@ -1699,7 +1724,7 @@ impl Desktop {
         let a = app.map(|i| &self.apps[i]);
         let image = a.and_then(|a| a.image.clone()).or_else(|| w.icon.clone());
         let name = a.map(|a| a.name.as_str()).unwrap_or(if w.title.is_empty() { &w.app_id } else { &w.title });
-        apps::draw_icon(cv, &self.fonts, a.map(|a| a.icon.as_str()).unwrap_or(&w.app_id), name, image.as_deref(), x, y, sz);
+        apps::draw_icon(cv, self.fonts.bold(), a.map(|a| a.icon.as_str()).unwrap_or(&w.app_id), name, image.as_deref(), x, y, sz);
     }
 
     pub fn set_icon(&mut self, id: u32, img: Rc<Image>) {
@@ -1753,6 +1778,7 @@ impl Desktop {
             opaque: false,
             open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(OPEN_MS), anim::FLUID),
             minimized: false,
+            aside: false,
             min_target: (0, 0),
             fly: true,
             off: [Anim::fixed(0.0); 4],
@@ -1794,6 +1820,7 @@ impl Desktop {
             opaque: false,
             open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(140), anim::FLUID),
             minimized: false,
+            aside: false,
             min_target: (0, 0),
             fly: false,
             off: [Anim::fixed(0.0); 4],
@@ -2339,7 +2366,7 @@ impl Desktop {
     fn toggle_tiling(&mut self, now: u64) {
         let on = !self.tiling();
         self.settings.set("windows.tiling", if on { "true" } else { "false" });
-        let _ = self.settings.save();
+        self.save_settings();
         self.notify("settings", if on { "Tiling an" } else { "Tiling aus" }, if on { "Fenster teilen sich den Platz automatisch" } else { "Fenster frei verschiebbar" }, now);
         self.retile();
     }
@@ -2565,8 +2592,54 @@ impl Desktop {
         self.retile();
     }
 
+    /// Desktop zeigen: alle Fenster gleiten zur nächsten Seite hinaus, beim zweiten Mal zurück
+    pub fn show_desktop(&mut self, now: u64) {
+        if !matches!(self.overlay, Overlay::None) {
+            self.close_overlay(now);
+        }
+        let here = |w: &Window, ws: u8| w.ws == ws && w.popup.is_none() && !w.closing;
+        let out: Vec<u32> = self.windows.iter().filter(|w| here(w, self.ws) && !w.minimized).map(|w| w.id).collect();
+        if out.is_empty() {
+            let back: Vec<u32> = self.windows.iter().filter(|w| here(w, self.ws) && w.aside).map(|w| w.id).collect();
+            for id in back {
+                self.slide_back(id, now);
+            }
+        }
+        let (ms, pad, mid) = (self.anim_ms(460), self.px(60.0), self.w / 2);
+        for id in &out {
+            let Some(w) = self.windows.iter_mut().find(|w| w.id == *id) else { continue };
+            let f = w.frame;
+            let to = if f.x + f.w / 2 <= mid { -(f.right() + pad) } else { self.w - f.x + pad };
+            (w.minimized, w.aside, w.fly) = (true, true, false);
+            w.open = Anim::fixed(1.0);
+            w.genie = None;
+            w.off[0].go(to as f32, now, ms, anim::SOFT);
+        }
+        for w in self.windows.iter_mut().filter(|w| w.shown.is_none() && w.gliding(now)) {
+            w.shown = Some(w.frame);
+        }
+        self.drag = None;
+        self.actions.push(Action::DismissPopups);
+        let f = self.focused();
+        self.actions.push(Action::Focus(f));
+        self.damage_all();
+        self.bar_changed();
+        self.retile();
+    }
+
+    /// Ein zur Seite geschobenes Fenster gleitet an seinen Platz zurück
+    fn slide_back(&mut self, id: u32, now: u64) {
+        let ms = self.anim_ms(460);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.aside) {
+            (w.minimized, w.aside) = (false, false);
+            w.off[0].go(0.0, now, ms, anim::SOFT);
+        }
+        self.damage_all();
+    }
+
     /// Verkleinertes Fenster zurückholen (oder einfach nach vorn)
     pub fn restore(&mut self, id: u32, now: u64) {
+        self.slide_back(id, now);
         let d = self.anim_ms(OPEN_MS);
         let spot = self.windows.iter().find(|w| w.id == id && w.minimized).map(|w| w.app_id.clone()).map(|a| self.icon_spot(&a));
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -2591,7 +2664,7 @@ impl Desktop {
         let m = self.px(48.0);
         self.windows[..idx]
             .iter()
-            .filter(|w| w.ws == ws && (!w.minimized || w.open.running(self.frame_now)))
+            .filter(|w| w.ws == ws && w.drawn(self.frame_now))
             .map(|w| {
                 // Unterwegs zur Leiste kann es überall auf dem Weg sein
                 if w.flying(self.frame_now) { r } else { self.visual_frame_of(w, self.frame_now).inset(-m).intersect(&r) }
@@ -2912,7 +2985,7 @@ impl Desktop {
                             continue;
                         }
                         // verkleinerte Fenster nur, solange die Animation läuft
-                        if w.ws == ws && w.popup.is_some() == pass && (!w.minimized || w.open.running(now)) {
+                        if w.ws == ws && w.popup.is_some() == pass && w.drawn(now) {
                             self.draw_window(cv, i, now);
                         }
                     }
@@ -3581,6 +3654,15 @@ impl Desktop {
 
     /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        if !pressed {
+            if let Some(i) = self.short_held.iter().position(|c| *c == code) {
+                self.short_held.remove(i);
+                return true;
+            }
+            self.switcher_release(code, now);
+        } else if !is_modifier(code) && self.capture_key(code) {
+            return true;
+        }
         if self.shot_hotkey(code, pressed) {
             return true;
         }
@@ -3588,10 +3670,151 @@ impl Desktop {
             self.shot_key(keymap::translate(self.layout, code, &Mods::default()));
             return true;
         }
+        if pressed && !is_modifier(code) && self.shortcut_key(code, now) {
+            self.short_held.push(code);
+            return true;
+        }
         if self.settings.bool("input.mac") {
             return self.mac_key(code, pressed, now);
         }
         self.key_inner(code, pressed, now)
+    }
+
+    /// Gedrückte Taste mit allem, was gerade gehalten wird
+    pub(super) fn combo(&self, code: u16) -> Combo {
+        let m = &self.mods;
+        let key = match keymap::translate(self.layout, code, &Mods::default()) {
+            Key::Char(c) => Key::Char(c.to_lowercase().next().unwrap_or(c)),
+            k => k,
+        };
+        Combo { logo: m.logo || self.mac_cmd, ctrl: m.ctrl, alt: m.alt || self.mac_opt, shift: m.shift, key }
+    }
+
+    /// Tests schreiben nichts in die Einstellungen des Entwicklers
+    pub(super) fn save_settings(&self) {
+        if cfg!(test) {
+            return;
+        }
+        if let Err(e) = self.settings.save() {
+            eprintln!("lucent-shell: Einstellungen nicht gespeichert: {e}");
+        }
+    }
+
+    /// Einstellungen → Tastenkürzel: die nächste Kombination gehört diesem Kürzel ("" = doch nicht)
+    pub fn capture_shortcut(&mut self, id: &str) {
+        self.capture = shortcuts::LIST.iter().find(|s| s.id == id).map(|s| s.id);
+    }
+
+    fn capture_key(&mut self, code: u16) -> bool {
+        let Some(id) = self.capture else { return false };
+        // Nur solange die Einstellungen vorn sind
+        let there = self.lock.is_none() && self.focused().is_some_and(|f| self.windows.iter().any(|w| w.id == f && w.app_id == "settings"));
+        let c = self.combo(code);
+        let r = if there { shortcuts::record(&mut self.settings, id, c) } else { shortcuts::Taken::Cancel };
+        match r {
+            // Escape erreicht die Einstellungen, dort endet die Eingabe auch
+            shortcuts::Taken::Cancel => {
+                self.capture = None;
+                return false;
+            }
+            shortcuts::Taken::Wait => {}
+            shortcuts::Taken::Done => {
+                self.save_settings();
+                self.capture = None;
+            }
+        }
+        self.short_held.push(code);
+        true
+    }
+
+    /// Kürzel aus der Liste ausführen. true = verbraucht
+    fn shortcut_key(&mut self, code: u16, now: u64) -> bool {
+        if self.lock.is_some() || self.mode_confirm.is_some() || self.news_open() {
+            return false;
+        }
+        let c = self.combo(code);
+        let id = shortcuts::find(&self.settings, &c);
+        // Beim Wechseln geht es mit Umschalt rückwärts
+        let back = c.shift && id.is_none() && shortcuts::find(&self.settings, &Combo { shift: false, ..c }) == Some("switch");
+        let Some(id) = id.or(back.then_some("switch")) else { return false };
+        // Diese Ansichten haben eigene Tasten
+        if self.switcher_open() && id != "switch" {
+            return false;
+        }
+        if self.overview_open() && id != "overview" && !(self.settings.bool("input.mac") && id.starts_with("ws")) {
+            return false;
+        }
+        self.run_shortcut(id, back, now);
+        true
+    }
+
+    fn run_shortcut(&mut self, id: &str, back: bool, now: u64) {
+        let start = |d: &mut Self, cmd: &str| d.actions.push(Action::Launch(cmd.into()));
+        match id {
+            "close" => {
+                if let Some(id) = self.focused() {
+                    self.actions.push(Action::Close(id));
+                }
+            }
+            "desktop" => self.show_desktop(now),
+            "switch" => self.switcher_step(back, now),
+            "overview" => self.open_overview(now),
+            "full" => self.toggle_full(),
+            "max" => self.toggle_tile(Tile::Max),
+            "left" => self.toggle_tile(Tile::Left),
+            "right" => self.toggle_tile(Tile::Right),
+            "down" => {
+                // Angedockt → frei, frei → in die Leiste
+                if let Some(id) = self.focused() {
+                    match self.windows.iter().find(|w| w.id == id).map(|w| w.tile) {
+                        Some(Tile::Full) => self.set_full(id, false),
+                        Some(Tile::Free) | None => self.minimize(id, now),
+                        // ⌘M verkleinert wie am Mac immer
+                        _ if self.settings.bool("input.mac") => self.minimize(id, now),
+                        _ => self.set_tile(id, Tile::Free),
+                    }
+                }
+            }
+            "tiling" => self.toggle_tiling(now),
+            "search" if matches!(self.overlay, Overlay::Search { .. }) && !self.ov_closing => self.close_overlay(now),
+            "search" => self.open_search(now),
+            "monitor" => self.task_manager(now),
+            "menu" => self.open_menu(now),
+            "control" => self.open_quick(QuickKind::Control, now),
+            "center" => self.open_quick(QuickKind::Center, now),
+            "clipboard" => self.open_quick(QuickKind::Clipboard, now),
+            "terminal" => start(self, "/bin/lucent-term"),
+            "settings" => start(self, "/bin/lucent-settings"),
+            "files" => start(self, "/bin/lucent-files"),
+            "lock" => self.actions.push(Action::Lock),
+            _ => {
+                let n = match &id[2..] {
+                    "-" => self.ws.wrapping_sub(1),
+                    "+" => self.ws + 1,
+                    n => n.parse::<u8>().unwrap_or(1) - 1,
+                };
+                if n < WORKSPACES {
+                    if id.starts_with("to") {
+                        self.move_to_ws(n);
+                    } else {
+                        self.switch_ws(n);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Haltetaste des Fensterwechslers losgelassen: gewähltes Fenster nach vorn
+    fn switcher_release(&mut self, code: u16, now: u64) {
+        let held = |c: &Combo| match code {
+            56 | 100 => c.alt,
+            125 | 126 => c.logo,
+            29 | 97 => c.ctrl,
+            _ => false,
+        };
+        if self.switcher_open() && shortcuts::of(&self.settings, "switch").iter().any(held) {
+            self.switcher_commit(now);
+        }
     }
 
     /// Bedienung wie auf dem Mac: ⌘ ist die Befehlstaste (⌘C = Kopieren usw.), ⌥ die
@@ -3605,16 +3828,10 @@ impl Desktop {
         match code {
             125 | 126 => {
                 self.mac_cmd = pressed;
-                if !pressed {
-                    self.switcher_commit(now);
-                }
                 return true;
             }
             56 | 100 => {
                 self.mac_opt = pressed;
-                if !pressed {
-                    self.switcher_commit(now);
-                }
                 // Sperrbildschirm: ⌥ als AltGr (Passwörter mit @ usw.)
                 if self.lock.is_some() {
                     return self.key_inner(ALTGR, pressed, now);
@@ -3636,6 +3853,10 @@ impl Desktop {
         if self.lock.is_some() {
             return self.key_inner(code, true, now);
         }
+        // Umschalt und Strg zu ⌘ oder ⌥ dazu: einfach durchreichen
+        if is_modifier(code) {
+            return self.key_inner(code, true, now);
+        }
         let key = keymap::translate(self.layout, code, &Mods::default());
         if self.switcher_open() && self.switcher_key(key, now) {
             return true;
@@ -3651,50 +3872,12 @@ impl Desktop {
             true
         };
         if self.mac_cmd {
-            // Systemkürzel
-            match key {
-                Key::Char(' ') => {
-                    self.open_search(now);
-                    return true;
+            // ⌘H verkleinert wie ⌘M
+            if key == Key::Char('h') && !ctrl && !shift {
+                if let Some(id) = self.focused() {
+                    self.minimize(id, now);
                 }
-                Key::Tab => {
-                    self.switcher_step(shift, now);
-                    return true;
-                }
-                Key::Char('q') if ctrl => {
-                    self.actions.push(Action::Lock);
-                    return true;
-                }
-                Key::Char('q') => {
-                    if let Some(id) = self.focused() {
-                        self.actions.push(Action::Close(id));
-                    }
-                    return true;
-                }
-                Key::Char('m') | Key::Char('h') => {
-                    if let Some(id) = self.focused() {
-                        self.minimize(id, now);
-                    }
-                    return true;
-                }
-                Key::Char('f') if ctrl => {
-                    self.toggle_full();
-                    return true;
-                }
-                // ⌘V allein bleibt Einfügen
-                Key::Char('v') if shift => {
-                    self.open_quick(QuickKind::Clipboard, now);
-                    return true;
-                }
-                Key::Char('t') if ctrl => {
-                    self.toggle_tiling(now);
-                    return true;
-                }
-                Key::Char(',') => {
-                    self.actions.push(Action::Launch("/bin/lucent-settings".into()));
-                    return true;
-                }
-                _ => {}
+                return true;
             }
             // Textbewegung wie am Mac
             let c_down = if ctrl { vec![] } else { vec![(CTRL, true)] };
@@ -3735,38 +3918,25 @@ impl Desktop {
                 _ => return send(self, vec![(ALT, true), (code, true)], vec![(code, false), (ALT, false)]),
             }
         }
-        // ⌃← / ⌃→ / ⌃1…4: Arbeitsflächen wie die Spaces am Mac
-        if ctrl && !shift {
-            match key {
-                Key::Left if self.ws > 0 => {
-                    self.switch_ws(self.ws - 1);
-                    return true;
-                }
-                Key::Right if self.ws + 1 < WORKSPACES => {
-                    self.switch_ws(self.ws + 1);
-                    return true;
-                }
-                Key::Left | Key::Right => return true,
-                Key::Up => {
-                    self.open_overview(now);
-                    return true;
-                }
-                _ => {}
-            }
-            if (2..2 + WORKSPACES as u16).contains(&code) {
-                self.switch_ws((code - 2) as u8);
-                return true;
-            }
-        }
         self.key_inner(code, true, now)
+    }
+
+    /// Super+Escape: Aufgabenmanager starten, ein offenes Fenster nach vorn holen
+    fn task_manager(&mut self, now: u64) {
+        if !matches!(self.overlay, Overlay::None) {
+            self.close_overlay(now);
+        }
+        match self.windows.iter().find(|w| w.app_id == "monitor" && !w.closing).map(|w| (w.id, w.ws)) {
+            Some((id, ws)) => {
+                self.switch_ws(ws);
+                self.restore(id, now);
+            }
+            None => self.actions.push(Action::Launch("/bin/lucent-apps monitor".into())),
+        }
     }
 
     fn key_inner(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
-        // Alt losgelassen: gewähltes Fenster nach vorn
-        if !pressed && matches!(code, 56 | 100) && !self.settings.bool("input.mac") {
-            self.switcher_commit(now);
-        }
         if self.lock.is_some() {
             if was_mod {
                 self.actions.push(Action::ModKey(code, pressed));
@@ -3799,10 +3969,6 @@ impl Desktop {
             return true;
         }
 
-        if pressed && self.mods.logo && key == Key::Tab {
-            self.open_overview(now);
-            return true;
-        }
         if self.overview_open() {
             if pressed {
                 self.overview_key(key, now);
@@ -3810,112 +3976,6 @@ impl Desktop {
             return true;
         }
 
-        // Systemweite Kürzel
-        if pressed && self.mods.logo {
-            match key {
-                Key::Char('n') | Key::Char('N') => {
-                    self.open_quick(QuickKind::Center, now);
-                    return true;
-                }
-                Key::Enter => {
-                    self.actions.push(Action::Launch("/bin/lucent-term".into()));
-                    return true;
-                }
-                Key::Char(',') => {
-                    self.actions.push(Action::Launch("/bin/lucent-settings".into()));
-                    return true;
-                }
-                Key::Char('q') | Key::Char('Q') => {
-                    if let Some(id) = self.focused() {
-                        self.actions.push(Action::Close(id));
-                    }
-                    return true;
-                }
-                Key::Char('l') | Key::Char('L') => {
-                    self.actions.push(Action::Lock);
-                    return true;
-                }
-                Key::Escape => {
-                    self.open_menu(now);
-                    return true;
-                }
-                Key::Left => {
-                    self.toggle_tile(Tile::Left);
-                    return true;
-                }
-                Key::Right => {
-                    self.toggle_tile(Tile::Right);
-                    return true;
-                }
-                Key::Up => {
-                    self.toggle_tile(Tile::Max);
-                    return true;
-                }
-                Key::Char('f') | Key::Char('F') => {
-                    self.toggle_full();
-                    return true;
-                }
-                Key::Char('a') | Key::Char('A') => {
-                    self.open_quick(QuickKind::Control, now);
-                    return true;
-                }
-                Key::Char('v') | Key::Char('V') => {
-                    self.open_quick(QuickKind::Clipboard, now);
-                    return true;
-                }
-                Key::Char('t') | Key::Char('T') => {
-                    self.toggle_tiling(now);
-                    return true;
-                }
-                Key::Down => {
-                    // Super+↓: angedockt → frei, frei → in die Leiste
-                    if let Some(id) = self.focused() {
-                        if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Free) {
-                            self.minimize(id, now);
-                        } else if self.windows.iter().any(|w| w.id == id && w.tile == Tile::Full) {
-                            self.set_full(id, false);
-                        } else {
-                            self.set_tile(id, Tile::Free);
-                        }
-                    }
-                    return true;
-                }
-                _ => {}
-            }
-            // Super+1…5: Arbeitsfläche, mit Umschalt: Fenster dorthin schieben (Tasten 1–5 = Code 2–6)
-            if (2..2 + WORKSPACES as u16).contains(&code) {
-                let n = (code - 2) as u8;
-                if self.mods.shift {
-                    self.move_to_ws(n);
-                } else {
-                    self.switch_ws(n);
-                }
-                return true;
-            }
-        }
-        // Alt+R: Suche, Alt+1…5: Arbeitsfläche, mit Umschalt: Fenster dorthin
-        if pressed && self.mods.alt && !self.mods.ctrl && !self.mods.logo && !self.settings.bool("input.mac") {
-            if matches!(key, Key::Char('r') | Key::Char('R')) {
-                if matches!(self.overlay, Overlay::Search { .. }) && !self.ov_closing {
-                    self.close_overlay(now);
-                } else {
-                    self.open_search(now);
-                }
-                return true;
-            }
-            if (2..2 + WORKSPACES as u16).contains(&code) {
-                if self.mods.shift {
-                    self.move_to_ws((code - 2) as u8);
-                } else {
-                    self.switch_ws((code - 2) as u8);
-                }
-                return true;
-            }
-        }
-        if pressed && self.mods.alt && key == Key::Tab {
-            self.switcher_step(self.mods.shift, now);
-            return true;
-        }
         if pressed && self.switcher_open() && self.switcher_key(key, now) {
             return true;
         }
@@ -4217,8 +4277,9 @@ impl Desktop {
         }
         for w in &mut self.windows {
             w.open = Anim::fixed(1.0);
-            w.off = [Anim::fixed(0.0); 4];
-            w.fly = w.minimized;
+            // Zur Seite geschobene bleiben neben dem Bildschirm
+            w.off = w.off.map(|a| Anim::fixed(a.to));
+            w.fly = w.minimized && !w.aside;
         }
     }
 }
@@ -4396,6 +4457,81 @@ mod mac_tests {
         d.settings.set("bar.height", "76");
         let r = d.bar_rect();
         assert!(r.x >= 0 && r.right() <= 800, "{r:?}");
+    }
+
+    #[test]
+    fn desktop_zeigen_und_kuerzel_aendern() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "false");
+        d.layout = Layout::De;
+        let l = d.add_window("L", "files", 300, 300, true, 0);
+        let r = d.add_window("R", "settings", 300, 300, true, 0);
+        d.set_frame(l, Rect::new(100, 100, 300, 300));
+        d.set_frame(r, Rect::new(800, 100, 300, 300));
+        let alt = |d: &mut Desktop, c: u16| keys(d, &[(56, true), (c, true), (c, false), (56, false)]);
+        let seen = |d: &Desktop, id: u32, t: u64| d.visual_frame_of(d.windows.iter().find(|w| w.id == id).unwrap(), t);
+        // Alt+D: links nach links, rechts nach rechts, nichts ist mehr zu treffen
+        assert!(!alt(&mut d, 32).iter().any(|k| k.0 == 32), "D kommt nicht bei der App an");
+        assert!(seen(&d, l, 60).x < 100 && seen(&d, r, 60).x > 800 && seen(&d, r, 60).x < 1280, "gleitet");
+        assert!(seen(&d, l, 5000).right() <= 0 && seen(&d, r, 5000).x >= 1280);
+        assert_eq!((d.focused(), d.window_at(850.0, 150.0).is_some()), (None, false));
+        // Noch einmal: beide zurück, das vordere bleibt vorn
+        alt(&mut d, 32);
+        assert_eq!((d.focused(), seen(&d, l, 5000).x, seen(&d, r, 5000).x), (Some(r), 100, 800));
+        // Einzeln über die Leiste zurückholen
+        alt(&mut d, 32);
+        d.restore(l, 0);
+        assert_eq!((d.focused(), seen(&d, l, 5000).x, seen(&d, r, 5000).x >= 1280), (Some(l), 100, true));
+        // Jetzt schiebt Alt+D wieder alle weg, danach kommen beide
+        alt(&mut d, 32);
+        alt(&mut d, 32);
+        assert_eq!(d.windows.iter().filter(|w| !w.minimized).count(), 2);
+        // Von Hand verkleinerte bleiben unten
+        d.minimize(l, 0);
+        alt(&mut d, 32);
+        alt(&mut d, 32);
+        assert_eq!(d.windows.iter().filter(|w| !w.minimized).map(|w| w.id).collect::<Vec<_>>(), [r]);
+        // Alt+Q schließt
+        alt(&mut d, 16);
+        assert!(d.actions.contains(&Action::Close(r)));
+        // Neues Kürzel aufnehmen: Buchstabe allein zählt nicht, Alt+W gilt sofort
+        d.capture_shortcut("close");
+        keys(&mut d, &[(17, true), (17, false)]);
+        assert!(d.capture.is_some());
+        alt(&mut d, 17);
+        assert!(d.capture.is_none() && !d.actions.contains(&Action::Close(r)));
+        alt(&mut d, 17);
+        assert!(d.actions.contains(&Action::Close(r)));
+        alt(&mut d, 16);
+        assert!(!d.actions.contains(&Action::Close(r)), "altes Kürzel gilt nicht mehr");
+        // Escape bricht ab, Rücktaste schaltet ab
+        d.capture_shortcut("close");
+        keys(&mut d, &[(1, true), (1, false)]);
+        assert!(d.capture.is_none());
+        d.capture_shortcut("close");
+        keys(&mut d, &[(14, true), (14, false)]);
+        alt(&mut d, 17);
+        assert!(!d.actions.contains(&Action::Close(r)));
+    }
+
+    #[test]
+    fn aufgabenmanager_mit_super_escape() {
+        for mac in ["false", "true"] {
+            let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+            d.settings.set("input.mac", mac);
+            let starts = |d: &Desktop| d.actions.iter().filter(|a| matches!(a, Action::Launch(c) if c.ends_with("monitor"))).count();
+            let press = [(125, true), (1, true), (1, false), (125, false)];
+            d.open_search(0);
+            keys(&mut d, &press);
+            assert_eq!((starts(&d), d.ov_closing), (1, true), "auch aus der Suche");
+            d.add_window("Aufgabenmanager", "monitor", 400, 300, true, 0);
+            let m = d.focused();
+            d.add_window("Text", "gedit", 400, 300, true, 0);
+            keys(&mut d, &press);
+            assert_eq!((starts(&d), d.focused()), (0, m), "kein zweites Fenster");
+            keys(&mut d, &[(125, true), (42, true), (1, true), (1, false), (42, false), (125, false)]);
+            assert!(matches!(d.overlay, Overlay::Menu { .. }) && starts(&d) == 0);
+        }
     }
 
     #[test]
@@ -4707,6 +4843,7 @@ mod wechsler_tests {
     #[test]
     fn alt_tab_im_kreis() {
         let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "false");
         let a = d.add_window("A", "files", 400, 300, true, 0);
         let b = d.add_window("B", "settings", 400, 300, true, 0);
         let c = d.add_window("C", "terminal", 400, 300, true, 0);

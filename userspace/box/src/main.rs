@@ -996,6 +996,7 @@ t Grafik 5 'ls -l /dev/dri; for c in /sys/class/drm/card?/device; do cat $c/vend
 t Kernelmeldungen 5 'dmesg | grep -iE "amdgpu|drm|segfault|oom|hung|timeout|error|fail" | grep -viE "register" | tail -30'
 t Anzeige 5 'echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix'
 t Eingabe 5 'grep -E "^(N|U|H):" /proc/bus/input/devices; ls -l /dev/hidraw* /dev/uhid /dev/ntsync'
+t Eingabe-beim-Start 5 'dmesg | grep -iE "lucent-init: LucentOS|usb [0-9.-]+: (new|device|can|string)|input:|usbhid|logitech|xhci.*(error|timeout|died)" | head -45; grep -hE "bereit|hing" /run/log/shell.log 2>/dev/null | head -20'
 t Einhängungen 5 'grep -E "fuse|nfs|doc" /proc/mounts'
 t Prozesse 5 'ps -eo pid,etimes,stat,wchan:20,comm | grep -iE "heroic|umu|python|wine|proton|pv-|pressure|bwrap|portal|flatpak|xwayland|rocket|reaper|steam|dbus|fuse|rclone|blue|pipewire| D" | head -60'
 t Sitzungsbus 10 'dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'

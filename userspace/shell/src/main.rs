@@ -352,8 +352,13 @@ fn run() -> Result<(), String> {
 
     // Bis dahin gelten Tastendrücke als Wecken aus dem Ruhemodus
     let mut wake_until = 0u64;
+    let mut woke = 0u64;
     loop {
         let now = now_ms();
+        // Für die Fehlersuche: so lange bekam der Zeiger nichts mit
+        if woke > 0 && now.saturating_sub(woke) > 400 {
+            eprintln!("lucent-shell: hing {} ms", now - woke);
+        }
         let animating = desk.animating(now);
         // Angemeldet und der Schriftzug ist weg: gewählte Apps starten, einmal je Einschalten
         if autostart && desk.lock.is_none() && !desk.splash_open() && !desk.entering() {
@@ -425,6 +430,7 @@ fn run() -> Result<(), String> {
             continue;
         }
         let now = now_ms();
+        woke = now;
         desk.tick(now);
 
         if fds[0].readable() && drm.handle_events() && !std::mem::replace(&mut on_screen, true) {
@@ -474,6 +480,10 @@ fn run() -> Result<(), String> {
                 }
                 if buf[..m.len].starts_with(b"!tray") {
                     desk.set_tray(read_tray());
+                    continue;
+                }
+                if let Some(id) = buf[..m.len].strip_prefix(b"!kuerzel ") {
+                    desk.capture_shortcut(std::str::from_utf8(id).unwrap_or(""));
                     continue;
                 }
                 if buf[..m.len].starts_with(b"!neuigkeiten") {
@@ -588,6 +598,11 @@ fn run() -> Result<(), String> {
             }
             Action::PowerOff => init_command("poweroff"),
             Action::Reboot => init_command("reboot"),
+            Action::Bios => {
+                if init_request("bios").as_deref() != Some("ok") {
+                    desk.notify("system", "Neustart ins BIOS", "Das BIOS hat es nicht angenommen. Beim Einschalten Entf oder F2 drücken.", now_ms());
+                }
+            }
             Action::Sleep => {
                 if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
                     desk.lock(true, now_ms(), false);

@@ -35,7 +35,7 @@ und mit deutlich unter 100 MB RAM auskommen.
 
 | Teil | Sprache | Aufgabe | Ressourcen-Idee |
 |---|---|---|---|
-| `kernel/` | Konfig | Linux-Kernel mit nur den nötigen Treibern, als EFI-Datei (EFI-Stub) | Kein Bootloader nötig: Die UEFI-Firmware startet den Kernel direkt |
+| `kernel/` | Konfig | Linux-Kernel mit nur den nötigen Treibern, als EFI-Datei (EFI-Stub) | Kein Bootloader nötig: Die UEFI-Firmware startet den Kernel direkt. Auf der Platte liegt davor nur ein Startmenü (GRUB, `install/src/grub.rs`), das dieselbe Datei lädt; Updates laufen über BootNext daran vorbei |
 | `lucent-init` | Rust | PID 1: `/proc`, `/sys`, `/dev` einhängen, Geräte vorbereiten, Shell starten, sauber herunterfahren | Statisch gelinkt, wenige hundert KB, schläft bis ein Signal kommt |
 | `lucent-shell` | Rust | Eigener Wayland-Compositor: Fenster, Leiste, Spotlight, Glas | Zeichnet nur, wenn sich etwas ändert (Damage-Tracking); Leiste und Suche laufen im selben Prozess statt als eigene Programme |
 | `lucent-ui` | Rust | Toolkit: TrueType-Rasterizer, Glas, Knöpfe, Schalter, Listen | Gemeinsam genutzt von Shell und Apps |

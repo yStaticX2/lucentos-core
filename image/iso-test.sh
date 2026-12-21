@@ -23,7 +23,7 @@ cp "$VARS_SRC" "$DIR/vars.fd"
 
 ACCEL="tcg"
 [ -w /dev/kvm ] && ACCEL="kvm"
-WAIT=25
+WAIT=33 # davon 5 s Startmenü
 [ "$ACCEL" = "tcg" ] && WAIT=70
 
 MON="$DIR/monitor.sock"

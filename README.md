@@ -119,7 +119,7 @@ Fehler kannst du unter [Issues](https://github.com/yStaticX2/lucentos-core/issue
 
 ## Tastenkürzel
 
-„Super“ ist die Windows-Taste.
+„Super“ ist die Windows-Taste. Alle Kürzel lassen sich unter Einstellungen → Tastenkürzel ändern.
 
 | Tasten | Wirkung |
 |---|---|
@@ -132,7 +132,10 @@ Fehler kannst du unter [Issues](https://github.com/yStaticX2/lucentos-core/issue
 | Super+V | Verlauf der Zwischenablage |
 | Super+F | Vollbild |
 | Super+T | Fenster automatisch anordnen |
-| Super+Q | Fenster schließen |
+| Alt+Q | Fenster schließen |
+| Alt+D | Desktop zeigen, Fenster zur Seite |
+| Super+Escape | Aufgabenmanager |
+| Super+Umschalt+Escape | Systemmenü |
 | Super+L | Sperren |
 | Druck oder Pos1 | Bildschirmfoto |
 

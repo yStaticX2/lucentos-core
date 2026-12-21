@@ -1,0 +1,62 @@
+Game|lutris|Lutris|net.lutris.Lutris|Alle Spiele an einem Ort, auch von Epic und GOG
+Game|prismlauncher|Prism Launcher|org.prismlauncher.PrismLauncher|Minecraft mit Mods und mehreren Fassungen
+Game|heroic-games-launcher-bin|Heroic|com.heroicgameslauncher.hgl|Spiele von Epic, GOG und Amazon
+Game|retroarch|RetroArch|org.libretro.RetroArch|Klassische Konsolenspiele
+Game|dolphin-emu|Dolphin|org.DolphinEmu.dolphin-emu|GameCube- und Wii-Spiele
+Game|supertuxkart|SuperTuxKart|net.supertuxkart.SuperTuxKart|Buntes Kartrennen, auch zu mehreren
+Game|0ad|0 A.D.|com.play0ad.zeroad|Strategie in der Antike
+Game|luanti|Luanti|org.luanti.luanti|Offene Welt aus Blöcken
+Game|xonotic|Xonotic|org.xonotic.Xonotic|Schneller Arena-Shooter
+Game|openttd|OpenTTD|org.openttd.OpenTTD|Baue dein Verkehrsnetz
+Game|wesnoth|Battle for Wesnoth|org.wesnoth.Wesnoth|Rundenstrategie in einer Fantasywelt
+Game|scummvm|ScummVM|org.scummvm.ScummVM|Klassische Abenteuerspiele
+Game|protonup-qt|ProtonUp-Qt|net.davidotek.pupgui2|Proton-GE für Steam verwalten
+AudioVideo|vlc|VLC|org.videolan.VLC|Spielt fast jedes Video ab
+AudioVideo|spotify|Spotify|com.spotify.Client|Musik und Podcasts streamen
+AudioVideo|obs-studio|OBS Studio|com.obsproject.Studio|Bildschirm aufnehmen und streamen
+AudioVideo|mpv|mpv|io.mpv.Mpv|Schlanker Videoplayer
+AudioVideo|audacity|Audacity|org.audacityteam.Audacity|Ton aufnehmen und schneiden
+AudioVideo|kdenlive|Kdenlive|org.kde.kdenlive|Videos schneiden
+AudioVideo|shotcut|Shotcut|org.shotcut.Shotcut|Einfacher Videoschnitt
+AudioVideo|handbrake|HandBrake|fr.handbrake.ghb|Videos umwandeln
+AudioVideo|lmms|LMMS|io.lmms.LMMS|Eigene Musik bauen
+AudioVideo|strawberry|Strawberry|org.strawberrymusicplayer.strawberry|Deine Musiksammlung abspielen
+AudioVideo|easyeffects|Easy Effects|com.github.wwmm.easyeffects|Equalizer und Klangeffekte
+Graphics|gimp|GIMP|org.gimp.GIMP|Fotos und Bilder bearbeiten
+Graphics|blender|Blender|org.blender.Blender|3D-Modelle, Animation und Film
+Graphics|krita|Krita|org.kde.krita|Digital malen und zeichnen
+Graphics|inkscape|Inkscape|org.inkscape.Inkscape|Vektorgrafiken zeichnen
+Graphics|darktable|darktable|org.darktable.Darktable|RAW-Fotos entwickeln
+Graphics|rawtherapee|RawTherapee|com.rawtherapee.RawTherapee|Fotos aus der Kamera entwickeln
+Graphics|digikam|digiKam|org.kde.digikam|Fotos sortieren und verwalten
+Graphics|freecad|FreeCAD|org.freecad.FreeCAD|Bauteile in 3D konstruieren
+Graphics|scribus|Scribus|net.scribus.Scribus|Hefte und Plakate gestalten
+Office|libreoffice-fresh|LibreOffice|org.libreoffice.LibreOffice|Texte, Tabellen und Präsentationen
+Office|obsidian|Obsidian|md.obsidian.Obsidian|Notizen, die miteinander verknüpft sind
+Office|okular|Okular|org.kde.okular|PDFs lesen und markieren
+Office|xournalpp|Xournal++|com.github.xournalpp.xournalpp|Handschriftliche Notizen, PDFs ausfüllen
+Office|calibre|calibre|com.calibre_ebook.calibre|E-Books verwalten
+Office|zathura|Zathura|org.pwmt.zathura|Sehr schlanker PDF-Leser
+Office|gnucash|GnuCash|org.gnucash.GnuCash|Ausgaben und Konten im Blick
+Office|keepassxc|KeePassXC|org.keepassxc.KeePassXC|Passwörter sicher aufbewahren
+Network|firefox|Firefox|org.mozilla.firefox|Browser von Mozilla
+Network|chromium|Chromium|org.chromium.Chromium|Freie Grundlage von Chrome
+Network|google-chrome|Google Chrome|com.google.Chrome|Browser von Google
+Network|brave-bin|Brave|com.brave.Browser|Browser mit Werbeblocker
+Network|discord|Discord|com.discordapp.Discord|Chat und Sprache mit Freunden
+Network|telegram-desktop|Telegram|org.telegram.desktop|Schnelle Nachrichten
+Network|signal-desktop|Signal|org.signal.Signal|Verschlüsselte Nachrichten
+Network|thunderbird|Thunderbird|org.mozilla.Thunderbird|E-Mail und Kalender
+Network|qbittorrent|qBittorrent|org.qbittorrent.qBittorrent|Torrents laden
+Network|filezilla|FileZilla|org.filezillaproject.Filezilla|Dateien per FTP übertragen
+Network|element-desktop|Element|im.riot.Riot|Chat über Matrix
+Development|code|Code – OSS|com.visualstudio.code-oss|Freie Fassung von VS Code
+Development|visual-studio-code-bin|Visual Studio Code|com.visualstudio.code|Der Editor von Microsoft
+Development|zed|Zed|dev.zed.Zed|Sehr schneller Editor
+Development|godot|Godot|org.godotengine.Godot|Eigene Spiele entwickeln
+Development|arduino-ide|Arduino IDE|cc.arduino.IDE2|Mikrocontroller programmieren
+Development|geany|Geany|org.geany.Geany|Kleine Entwicklungsumgebung
+Development|dbeaver|DBeaver|io.dbeaver.DBeaverCommunity|Datenbanken ansehen und bearbeiten
+Development|wireshark-qt|Wireshark|org.wireshark.Wireshark|Netzwerkverkehr untersuchen
+Development|virt-manager|Virtuelle Maschinen|org.virt_manager.virt-manager|Andere Systeme im Fenster starten
+Development|meld|Meld|org.gnome.meld|Dateien und Ordner vergleichen

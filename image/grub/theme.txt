@@ -1,0 +1,65 @@
+# Startmenü von VitreOS (GRUB gfxmenu)
+title-text: ""
+desktop-image: "hintergrund.png"
+desktop-image-scale-method: "crop"
+desktop-color: "#070b16"
+terminal-font: "VitreOS Regular 16"
+
++ image {
+  left = 50%-160
+  top = 11%
+  width = 320
+  height = 150
+  file = "logo.png"
+}
+
++ boot_menu {
+  left = 50%-330
+  top = 33%
+  width = 660
+  height = 46%
+  item_font = "VitreOS Regular 22"
+  item_color = "#aebbd6"
+  selected_item_color = "#ffffff"
+  item_height = 32
+  item_padding = 6
+  item_spacing = 26
+  item_icon_space = 18
+  icon_width = 32
+  icon_height = 32
+  selected_item_pixmap_style = "auswahl_*.png"
+  scrollbar = false
+}
+
++ label {
+  id = "__timeout__"
+  left = 0
+  top = 84%
+  width = 100%
+  align = "center"
+  color = "#aebbd6"
+  font = "VitreOS Regular 16"
+  text = "VitreOS startet in %d s"
+}
+
++ progress_bar {
+  id = "__timeout__"
+  left = 50%-160
+  top = 88%
+  width = 320
+  height = 4
+  show_text = false
+  border_color = "#1a2540"
+  bg_color = "#1a2540"
+  fg_color = "#3d8bff"
+}
+
++ label {
+  left = 0
+  top = 92%
+  width = 100%
+  align = "center"
+  color = "#7f8db0"
+  font = "VitreOS Regular 16"
+  text = "Pfeiltasten wählen, Eingabe startet"
+}

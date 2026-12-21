@@ -196,6 +196,7 @@ fn run(mut words: Vec<String>) -> i32 {
             writeln!(out, "{} {} {:02}:{:02}:{:02}", d.date_de(), d.year, d.hour, d.minute, d.second).map_err(|e| e.to_string())
         }
         "fetch" => fetch(&mut out),
+        "reboot" if args.first().map(|a| a.as_ref()) == Some("bios") => init_command("bios"),
         "poweroff" | "reboot" => init_command(cmd),
         "passwd" => passwd(),
         "notify" => notify(args),

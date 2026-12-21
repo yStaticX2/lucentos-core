@@ -222,7 +222,7 @@ impl Desktop {
     fn flip_setting(&mut self, key: &str, a: &str, b: &str) {
         let v = if self.settings.get(key) == a { b } else { a };
         self.settings.set(key, v);
-        let _ = self.settings.save();
+        self.save_settings();
         self.pal = Palette::from_settings(&self.settings);
         self.damage_all();
     }

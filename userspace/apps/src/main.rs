@@ -58,6 +58,12 @@ fn preview(out: &str, app: &str, fonts: &str) {
         }
         "kalender" => kit::preview(&mut calendar::Calendar::demo(d.join("k.ics")), out, fonts, 980, 660),
         "mail" | "mail-konto" => kit::preview(&mut mail::Mail::demo(app != "mail"), out, fonts, 1080, 680),
+        "mail-auswahl" => kit::preview(&mut mail::Mail::new("/nirgends/mail.conf".into()), out, fonts, 1080, 680),
+        "mail-webde" => {
+            let mut m = mail::Mail::new("/nirgends/mail.conf".into());
+            m.pick = Some(1);
+            kit::preview(&mut m, out, fonts, 1080, 680)
+        }
         _ => kit::preview(&mut monitor::Monitor::demo(app == "monitor-prozesse"), out, fonts, 900, 640),
     }
     let _ = std::fs::remove_dir_all(&d);

@@ -18,12 +18,15 @@ impl Desktop {
         if !pressed {
             return self.shot_held.take_if(|c| *c == code).is_some();
         }
-        if self.lock.is_some() || self.mac_cmd || self.mac_opt {
+        if self.lock.is_some() {
             return false;
         }
         let m = &self.mods;
-        let home = code == HOME && self.settings.bool("input.home_shot") && !(m.ctrl || m.alt || m.shift || m.logo);
-        if code != PRINT && !home {
+        let home = code == HOME && self.settings.bool("input.home_shot") && !(self.mac_cmd || self.mac_opt || m.ctrl || m.alt || m.shift || m.logo);
+        // Druck geht auch mit gehaltener Umschalt- oder Strg-Taste, solange es das Kürzel ist
+        let own = lucent_ui::shortcuts::of(&self.settings, "shot");
+        let print = code == PRINT && !(self.mac_cmd || self.mac_opt) && own.iter().any(|c| c.text() == "print");
+        if !print && !home && !own.contains(&self.combo(code)) {
             return false;
         }
         self.shot_held = Some(code);

@@ -123,6 +123,49 @@ pub fn install_entry(opt: &[u8], desc: &str) -> Result<u16, String> {
     Ok(num)
 }
 
+/// Eintrag ersetzen; ein neuer kommt in der Reihenfolge direkt vor `other` (sonst an den Anfang)
+pub fn entry_before(opt: &[u8], desc: &str, other: &str) -> Result<u16, String> {
+    let num = set_entry(opt, desc)?;
+    let order: Vec<u16> = read("BootOrder").unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let new = insert_before(order.clone(), num, find_entry(other).0);
+    if new != order {
+        let bytes: Vec<u8> = new.iter().flat_map(|n| n.to_le_bytes()).collect();
+        write("BootOrder", &bytes)?;
+    }
+    Ok(num)
+}
+
+fn insert_before(mut order: Vec<u16>, num: u16, other: Option<u16>) -> Vec<u16> {
+    if !order.contains(&num) {
+        let at = other.and_then(|o| order.iter().position(|n| *n == o)).unwrap_or(0);
+        order.insert(at, num);
+    }
+    order
+}
+
+pub fn has_entry(desc: &str) -> bool {
+    find_entry(desc).0.is_some()
+}
+
+const TO_SETUP: u64 = 1; // EFI_OS_INDICATIONS_BOOT_TO_FW_UI
+
+fn bits(name: &str) -> u64 {
+    read(name).and_then(|d| d.get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))).unwrap_or(0)
+}
+
+/// Kann die Firmware nach einem Neustart von selbst ihre Einstellungen öffnen?
+pub fn setup_supported() -> bool {
+    bits("OsIndicationsSupported") & TO_SETUP != 0
+}
+
+/// Beim nächsten Start ins BIOS (einmalig, die Firmware löscht das Bit wieder)
+pub fn boot_to_setup() -> Result<(), String> {
+    if !setup_supported() {
+        return Err("dieses BIOS lässt sich nicht aus dem System heraus öffnen".into());
+    }
+    write("OsIndications", &(bits("OsIndications") | TO_SETUP).to_le_bytes())
+}
+
 /// Nur beim nächsten Start diesen Eintrag nehmen (danach gilt wieder BootOrder)
 pub fn boot_next(num: u16) -> Result<(), String> {
     write("BootNext", &num.to_le_bytes())
@@ -148,6 +191,14 @@ pub fn ensure_mounted() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reihenfolge() {
+        assert_eq!(insert_before(vec![3, 1, 2], 9, Some(1)), [3, 9, 1, 2]);
+        assert_eq!(insert_before(vec![3, 9, 1], 9, Some(3)), [3, 9, 1], "vorhandener bleibt, wo er ist");
+        assert_eq!(insert_before(vec![3, 1], 9, None), [9, 3, 1]);
+        assert_eq!(insert_before(vec![], 9, Some(4)), [9]);
+    }
 
     #[test]
     fn eintrag() {

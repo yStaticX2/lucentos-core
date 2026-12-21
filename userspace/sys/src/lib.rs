@@ -465,6 +465,7 @@ pub const IN_MODIFY: u32 = 0x2;
 pub const IN_CLOSE_WRITE: u32 = 0x8;
 pub const IN_MOVED_TO: u32 = 0x80;
 pub const IN_CREATE: u32 = 0x100;
+pub const IN_ATTRIB: u32 = 0x4;
 pub const IN_DELETE: u32 = 0x200;
 
 pub fn inotify_init() -> Result<i32> {

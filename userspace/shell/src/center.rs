@@ -143,7 +143,7 @@ impl Desktop {
             Spot::Quiet => {
                 let on = !self.settings.bool("notifications.dnd");
                 self.settings.set("notifications.dnd", if on { "true" } else { "false" });
-                let _ = self.settings.save();
+                self.save_settings();
             }
             Spot::Remove(id) => self.notes.history.retain(|n| n.id != id),
             Spot::Group(id) => {
@@ -252,8 +252,8 @@ impl Desktop {
     /// Symbol der App, zu der eine Mitteilung gehört
     pub(super) fn draw_note_icon(&self, cv: &mut Canvas, app: &str, x: i32, y: i32, sz: i32) {
         match self.note_app(app).map(|a| &self.apps[a]) {
-            Some(a) => apps::draw_icon(cv, &self.fonts, &a.icon, &a.name, a.image.as_deref(), x, y, sz),
-            None => apps::draw_icon(cv, &self.fonts, if matches!(app, "update" | "network") { "system" } else { app }, app, None, x, y, sz),
+            Some(a) => apps::draw_icon(cv, self.fonts.bold(), &a.icon, &a.name, a.image.as_deref(), x, y, sz),
+            None => apps::draw_icon(cv, self.fonts.bold(), if matches!(app, "update" | "network") { "system" } else { app }, app, None, x, y, sz),
         }
     }
 }

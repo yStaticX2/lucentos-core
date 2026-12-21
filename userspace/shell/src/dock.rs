@@ -28,6 +28,8 @@ pub(super) enum Do {
     Close,
     Quit,
     Overview,
+    /// Alle Fenster zur Seite oder zurück
+    Desktop,
     Center,
     /// Hintergrund-App öffnen oder beenden
     CtxOpen(Ctx),
@@ -37,18 +39,23 @@ pub(super) enum Do {
 pub(super) struct MenuEntry {
     pub label: String,
     /// Kürzel am rechten Rand
-    pub hint: &'static str,
+    pub hint: String,
     pub icon: Option<Icon>,
     /// None = Trennlinie
     pub act: Option<Do>,
 }
 
-fn e(label: impl Into<String>, hint: &'static str, act: Do) -> MenuEntry {
-    MenuEntry { label: label.into(), hint, icon: None, act: Some(act) }
+fn e(label: impl Into<String>, hint: impl Into<String>, act: Do) -> MenuEntry {
+    MenuEntry { label: label.into(), hint: hint.into(), icon: None, act: Some(act) }
+}
+
+/// lucent-init hat geprüft, dass die Firmware das kann
+pub(super) fn bios_ready() -> bool {
+    std::path::Path::new("/run/lucent/bios").exists() || std::env::var("LUCENT_BIOS").is_ok()
 }
 
 fn sep() -> MenuEntry {
-    MenuEntry { label: String::new(), hint: "", icon: None, act: None }
+    MenuEntry { label: String::new(), hint: String::new(), icon: None, act: None }
 }
 
 fn launch(cmd: &str) -> Do {
@@ -175,7 +182,7 @@ impl Desktop {
             Ghost::App(a) => {
                 let sz = (size as f32 * t) as i32;
                 if sz > 1 {
-                    apps::draw_icon(cv, &self.fonts, &a.icon, &a.name, a.image.as_deref(), r.x + (r.w - sz) / 2, r.y + (r.h - sz) / 2, sz);
+                    apps::draw_icon(cv, self.fonts.bold(), &a.icon, &a.name, a.image.as_deref(), r.x + (r.w - sz) / 2, r.y + (r.h - sz) / 2, sz);
                 }
             }
             Ghost::Text(text, bold, size) => {
@@ -246,7 +253,7 @@ impl Desktop {
             match it.kind {
                 BarKind::App(a) => {
                     let app = &self.apps[a];
-                    apps::draw_icon(cv, &self.fonts, &app.icon, &app.name, app.image.as_deref(), x, y, sz);
+                    apps::draw_icon(cv, self.fonts.bold(), &app.icon, &app.name, app.image.as_deref(), x, y, sz);
                     if self.windows.iter().any(|w| w.popup.is_none() && !w.closing && app.matches(&w.app_id)) {
                         cv.fill_circle((r.x + r.w / 2) as f32, (r.bottom() - self.bpx(1.5, k)) as f32, 2.0 * s, self.pal.fg.with_alpha(0.85));
                     }
@@ -464,28 +471,34 @@ impl Desktop {
     // ------------------------------------------------------------------ Menüs
 
     pub(super) fn menu_entries(&self, which: u8) -> Vec<MenuEntry> {
-        let icon = |label: &str, icon, act| MenuEntry { label: label.into(), hint: "", icon: Some(icon), act: Some(Do::Act(act)) };
+        let key = |id: &str| lucent_ui::shortcuts::hint(&self.settings, id);
+        let icon = |label: &str, icon, act| MenuEntry { label: label.into(), hint: String::new(), icon: Some(icon), act: Some(Do::Act(act)) };
         if which == CTX {
             let Some((c, _, _)) = &self.ctx else { return Vec::new() };
             let name = self.ctx_name(c);
             let quit = if name.is_empty() { "Beenden".to_string() } else { format!("{name} beenden") };
             return vec![
-                MenuEntry { label: "Öffnen".into(), hint: "", icon: Some(Icon::Maximize), act: Some(Do::CtxOpen(c.clone())) },
+                MenuEntry { label: "Öffnen".into(), hint: String::new(), icon: Some(Icon::Maximize), act: Some(Do::CtxOpen(c.clone())) },
                 sep(),
-                MenuEntry { label: quit, hint: "", icon: Some(Icon::Power), act: Some(Do::CtxQuit(c.clone())) },
+                MenuEntry { label: quit, hint: String::new(), icon: Some(Icon::Power), act: Some(Do::CtxQuit(c.clone())) },
             ];
         }
         if which == 0 {
-            return vec![
+            let mut v = vec![
                 e("Einstellungen …", "", launch("/bin/lucent-settings")),
-                e("Terminal", "Super+Enter", launch("/bin/lucent-term")),
-                e("Alle Fenster zeigen", "Super+Tab", Do::Overview),
+                e("Terminal", key("terminal"), launch("/bin/lucent-term")),
+                e("Alle Fenster zeigen", key("overview"), Do::Overview),
+                e("Desktop zeigen", key("desktop"), Do::Desktop),
                 sep(),
                 icon("Sperren", Icon::Lock, Action::Lock),
                 icon("Ruhemodus", Icon::Moon, Action::Sleep),
                 icon("Neu starten …", Icon::Restart, Action::Reboot),
                 icon("Ausschalten …", Icon::Power, Action::PowerOff),
             ];
+            if bios_ready() {
+                v.insert(v.len() - 1, icon("Neustart ins BIOS …", Icon::Cpu, Action::Bios));
+            }
+            return v;
         }
         let app = self.menu_app();
         let title = self.menu_titles().get(which as usize).cloned().unwrap_or_default();
@@ -496,14 +509,14 @@ impl Desktop {
         match title.as_str() {
             _ if which == 1 && !window => vec![
                 e("Über VitreOS", "", launch("/bin/lucent-settings about")),
-                e("Einstellungen …", "Super+,", launch("/bin/lucent-settings")),
+                e("Einstellungen …", key("settings"), launch("/bin/lucent-settings")),
                 sep(),
                 e("Dateien", "", launch("/bin/lucent-files")),
                 e("Apps laden …", "", launch("/bin/lucent-settings store")),
             ],
             _ if which == 1 => vec![
-                e("In die Leiste verkleinern", "Super+↓", Do::Minimize),
-                e("Alle Fenster zeigen", "Super+Tab", Do::Overview),
+                e("In die Leiste verkleinern", key("down"), Do::Minimize),
+                e("Alle Fenster zeigen", key("overview"), Do::Overview),
                 sep(),
                 e(format!("{title} beenden"), "", Do::Quit),
             ],
@@ -518,7 +531,7 @@ impl Desktop {
                 if !v.is_empty() {
                     v.push(sep());
                 }
-                v.push(e("Fenster schließen", "Super+Q", Do::Close));
+                v.push(e("Fenster schließen", key("close"), Do::Close));
                 v
             }
             "Bearbeiten" if term => vec![e("Kopieren", "Strg+Umschalt+C", Do::Keys('c', true)), e("Einfügen", "Strg+Umschalt+V", Do::Keys('v', true))],
@@ -536,23 +549,23 @@ impl Desktop {
                 e("Kleiner darstellen", "Strg+-", Do::Keys('-', false)),
                 e("Originalgröße", "Strg+0", Do::Keys('0', false)),
                 sep(),
-                e("Vollbild", "Super+F", Do::Full),
+                e("Vollbild", key("full"), Do::Full),
             ],
             "Fenster" => {
                 let mut v = Vec::new();
                 if window {
                     v.extend([
-                        e("Verkleinern", "Super+↓", Do::Minimize),
-                        e("Maximieren", "Super+↑", Do::Tile(Tile::Max)),
-                        e("Linke Hälfte", "Super+←", Do::Tile(Tile::Left)),
-                        e("Rechte Hälfte", "Super+→", Do::Tile(Tile::Right)),
+                        e("Verkleinern", key("down"), Do::Minimize),
+                        e("Maximieren", key("max"), Do::Tile(Tile::Max)),
+                        e("Linke Hälfte", key("left"), Do::Tile(Tile::Left)),
+                        e("Rechte Hälfte", key("right"), Do::Tile(Tile::Right)),
                         sep(),
                     ]);
                 }
-                v.push(e("Alle Fenster zeigen", "Super+Tab", Do::Overview));
+                v.push(e("Alle Fenster zeigen", key("overview"), Do::Overview));
                 v
             }
-            "Hilfe" => vec![e("Einstellungen durchsuchen …", "", launch("/bin/lucent-settings")), e("Mitteilungen zeigen", "Super+N", Do::Center)],
+            "Hilfe" => vec![e("Einstellungen durchsuchen …", "", launch("/bin/lucent-settings")), e("Mitteilungen zeigen", key("center"), Do::Center)],
             _ => Vec::new(),
         }
     }
@@ -561,6 +574,7 @@ impl Desktop {
         let win = self.focused();
         match act {
             Do::Act(a) => self.actions.push(a),
+            Do::Desktop => self.show_desktop(now),
             Do::Overview => self.open_overview(now),
             Do::Center => self.open_quick(QuickKind::Center, now),
             Do::CtxOpen(Ctx::Tray(key)) => {
@@ -612,7 +626,7 @@ impl Desktop {
             Some(a) if t.image.is_none() => (a.name.as_str(), a.icon.as_str(), a.image.as_deref()),
             _ => (t.name.as_str(), "", t.image.as_ref()),
         };
-        apps::draw_icon(cv, &self.fonts, icon, name, img, x, y, sz);
+        apps::draw_icon(cv, self.fonts.bold(), icon, name, img, x, y, sz);
     }
 
     fn ctx_name(&self, c: &Ctx) -> String {

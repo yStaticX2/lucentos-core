@@ -48,6 +48,8 @@ fn main() {
     log("LucentOS Core startet");
 
     let _ = lsys::sethostname("lucentos");
+    // Vor den Rechten zuhören: was dazwischen auftaucht (Maus, Tastatur), käme sonst nie dran
+    let uevent = lsys::uevent_socket().ok();
     let persistent = prepare_runtime();
     let mut auth = auth::Auth::new(if persistent { "/data/system/shadow" } else { "/run/lucent/shadow" });
     fix_device_permissions();
@@ -57,7 +59,6 @@ fn main() {
     // Strg+Alt+Entf nicht sofort neu starten, sondern als SIGINT an uns schicken.
     let _ = lsys::reboot(lsys::RB_DISABLE_CAD);
 
-    let uevent = lsys::uevent_socket().ok();
     // Erst zuhören, dann suchen: dazwischen eingestecktes geht nicht verloren
     let (sound, input) = udev::scan();
     log(&format!("Gerätedatenbank: {sound} Ton, {input} Eingabe"));
@@ -66,6 +67,8 @@ fn main() {
 
     let mut sup = Supervisor::load(SERVICES_FILE);
     sup.start_all();
+    // Merken, ob „Neustart ins BIOS“ hier geht (für das Menü der Oberfläche)
+    let _ = std::process::Command::new("/bin/lucent-install").args(["bios", "--geht"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn();
 
     // Läuft gerade ein Update zum ersten Mal? Dann nach einer Weile bestätigen, sofern der
     // Desktop läuft. Startet das neue System nicht bis hierher, bleibt das alte der Standard.
@@ -228,7 +231,14 @@ fn handle_control(fd: i32, sup: &mut Supervisor, auth: &mut auth::Auth) -> Optio
             continue;
         }
         // Ruhemodus: kehrt erst nach dem Aufwachen zurück
-        let answer = if cmd.trim() == "ruhe" {
+        let answer = if cmd.trim() == "bios" {
+            let ok = std::process::Command::new("/bin/lucent-install").arg("bios").stdin(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            if ok {
+                log("Neustart ins BIOS");
+                result = Some(Halt::Reboot);
+            }
+            Some(if ok { "ok" } else { "fehler" }.to_string())
+        } else if cmd.trim() == "ruhe" {
             let r = ruhe::sleep();
             // WLAN und Adresse frisch holen, Geräte können neu angemeldet sein
             fix_device_permissions();
@@ -338,9 +348,15 @@ fn fix_device_permissions() {
                 if p.is_dir() {
                     continue;
                 }
+                // Schon richtig: in Ruhe lassen (jede Änderung weckt die Oberfläche)
+                use std::os::unix::fs::MetadataExt;
+                if e.metadata().is_ok_and(|m| (m.uid(), m.gid(), m.mode() & 0o777) == (USER_UID, USER_GID, 0o660)) {
+                    continue;
+                }
                 let s = p.to_string_lossy();
-                chown(&s, USER_UID, USER_GID);
+                // Erst der Modus: mit dem Besitzer kann die Oberfläche es sofort öffnen
                 chmod(&s, 0o660);
+                chown(&s, USER_UID, USER_GID);
             }
         }
     }

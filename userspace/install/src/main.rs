@@ -12,6 +12,7 @@
 mod efi;
 mod fat;
 mod gpt;
+mod grub;
 mod update;
 mod online;
 
@@ -382,6 +383,7 @@ fn install(disk: &str, keep_data: bool, kernel: Option<String>) {
             die(&format!("Kernel kopieren: {e}"));
         }
     }
+    let menu = grub::wanted() && grub::files(&esp, &efi::guid_text(&data_guid)).map_err(|e| klog(&e)).is_ok();
     umount(&esp);
     let src = format!("{WORK}/quelle");
     if is_mounted(&src) {
@@ -438,6 +440,12 @@ fn install(disk: &str, keep_data: bool, kernel: Option<String>) {
         Ok(n) => {
             println!("starteintrag=Boot{n:04X}");
             klog(&format!("Starteintrag Boot{n:04X}"));
+            if menu {
+                match grub::entry(&grub::Esp { num: 1, start: esp_first, size: esp_last - esp_first + 1, guid: esp_guid }) {
+                    Ok(n) => klog(&format!("Startmenü eingerichtet (Boot{n:04X})")),
+                    Err(e) => klog(&format!("Startmenü nicht eingerichtet: {e}")),
+                }
+            }
         }
         // Ohne Eintrag startet die Firmware trotzdem über dem Standardpfad \EFI\BOOT
         Err(e) => println!("hinweis=Starteintrag nicht gesetzt ({e}); die Platte startet trotzdem über den Standardpfad"),
@@ -503,7 +511,21 @@ fn main() {
             }
             println!("ok");
         }
-        Some(cmd @ ("aktualisieren" | "bestaetigen" | "zurueck")) => {
+        // Nur für lucent-init: Neustart ins BIOS vorbereiten; `--geht` prüft nur und merkt es sich
+        Some("bios") => {
+            if lsys::getuid() != 0 {
+                die("nur für lucent-init");
+            }
+            efi::ensure_mounted();
+            if args.iter().any(|a| a == "--geht") {
+                if efi::setup_supported() {
+                    let _ = std::fs::write("/run/lucent/bios", "1\n");
+                }
+                return;
+            }
+            efi::boot_to_setup().unwrap_or_else(|e| die(&e));
+        }
+        Some(cmd @ ("aktualisieren" | "bestaetigen" | "zurueck" | "startmenue")) => {
             if lsys::getuid() != 0 {
                 if cmd == "bestaetigen" {
                     die("nur für lucent-init");
@@ -517,11 +539,16 @@ fn main() {
             match cmd {
                 "aktualisieren" => update::apply(args.get(1).map(String::as_str)),
                 "bestaetigen" => update::confirm(),
+                "startmenue" => match args.get(1).map(String::as_str) {
+                    Some("an") => update::boot_menu(true),
+                    Some("aus") => update::boot_menu(false),
+                    _ => die("startmenue an oder startmenue aus"),
+                },
                 _ => update::rollback(),
             }
         }
         _ => {
-            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten] | pruefen | aktualisieren [online|DATEI|URL] | zurueck | zugang (Token auf stdin) | quelle [URL]");
+            eprintln!("lucent-install liste | auf DISK --ja [--ohne-daten] | pruefen | aktualisieren [online|DATEI|URL] | zurueck | startmenue an|aus | zugang (Token auf stdin) | quelle [URL]");
             std::process::exit(2);
         }
     }

@@ -6,6 +6,14 @@
 - Gemessen am Mac (1080p): 0,1–0,5 % eines Kerns, 515–893 kleine Teilbilder je Minute.
 - Zwei Bilder des Nutzers sind fremde Werke: NICHT ins öffentliche Repo. Fertig unter `work/hintergruende/` (nur lokal),
   er kopiert sie nach ~/Bilder/Hintergründe.
+- Tastenkürzel: Liste und Standards in `ui/src/shortcuts.rs`, gespeichert als `keys.<id>`. Aufnahme macht die Shell
+  (`!kuerzel ID` von den Einstellungen), denn sie bekommt die Tasten zuerst. Alt+D = `show_desktop` (Fenster `aside`).
+- Startmenü: GRUB lädt den Kernel per chainloader. Eintrag „VitreOS“ vor „LucentOS“; \\EFI\\BOOT bleibt der Kernel.
+  Updates gehen über BootNext am Menü vorbei; `confirm()` richtet es bei vorhandenen Systemen ein. Bilder:
+  `ui/examples/startmenue.rs` + `image/grub/packen.py`. Neustart ins BIOS: OsIndications, `lucent-install bios`.
+- Maus tot nach dem Start (Nutzer: gut 5 s): gefunden und behoben ist nur das Rennen um die Geräterechte (IN_ATTRIB, uevent
+  vor den Rechten). Ob es das war, ist offen; `lucent-box bericht` hat dafür den Abschnitt „Eingabe-beim-Start“.
+- Einstellungen → Leiste: Ziehen (`row_grab`/`row_release`), Vorschau `LUCENT_ZIEHEN=m,1,110`, `LUCENT_TASTE=close`.
 - Bilder prüfen: `LUCENT_SZENEN=ordner` bzw. `LUCENT_LEBEND=bild:ordner cargo test -p lucent-ui`, Vorschau `bild=winterhuette`.
 
 ---

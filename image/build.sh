@@ -13,7 +13,8 @@
 # gcc-aarch64-linux-gnu; ergibt out/lucentos-core-arm64.img mit EFI/BOOT/BOOTAA64.EFI.
 #
 # Benötigt: rustup (Ziel x86_64-unknown-linux-musl), gcc, make, flex, bison, bc, libelf-dev,
-#           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio, xorriso
+#           libssl-dev, curl, jq, git, dosfstools, mtools, fdisk (sfdisk), zstd, cpio, xorriso,
+#           grub-common, grub-efi-amd64-bin (Startmenü)
 
 set -euo pipefail
 
@@ -75,6 +76,19 @@ truncate -s 64M "$WORK/vorlage.ext4"
 mkfs.ext4 -q -F -L lucent-data -b 4096 -T default -m 1 -O ^resize_inode,meta_bg "$WORK/vorlage.ext4"
 zstd -q -19 -f "$WORK/vorlage.ext4" -o "$RFS/usr/share/lucent/data.ext4.zst"
 ls -l "$RFS/usr/share/lucent/data.ext4.zst"
+# Startmenü (GRUB, GPLv3, aus dem Paket grub-efi-amd64-bin von Ubuntu): liegt im System bereit,
+# lucent-install richtet es auf der Platte ein. Der USB-Stick und die ISO starten ohne Menü.
+if [ "$LARCH" = x86_64 ]; then
+  log "Startmenü bauen"
+  GRUB="$RFS/usr/share/lucent/grub"
+  mkdir -p "$GRUB"
+  cp -r "$ROOT/image/grub/." "$GRUB/"
+  rm -f "$GRUB/packen.py"
+  grub-mkimage -O x86_64-efi -o "$GRUB/grubx64.efi" -p /EFI/LucentOS/grub \
+    part_gpt part_msdos fat normal configfile chain gfxterm gfxterm_background gfxmenu png \
+    all_video efi_gop efi_uga test search search_fs_file echo halt reboot efifwsetup font sleep true minicmd
+  dpkg-query -W -f='GRUB ${Version}, Quelltext: https://packages.ubuntu.com/source/noble/grub2\n' grub-efi-amd64-bin > "$GRUB/LIESMICH.txt"
+fi
 # Update-Schlüssel (öffentlich, ECDSA P-256, Hex): nur so signierte Updates werden angenommen
 if [ -n "${LUCENT_UPDATE_PUBKEY:-}" ]; then
   mkdir -p "$RFS/etc/lucent"
@@ -116,6 +130,12 @@ if [ ! -f "$FONTS/Inter-Regular.ttf" ]; then
   find "$FONTS/dl/jbm" -name 'JetBrainsMono-Regular.ttf' | head -1 | xargs -I{} cp {} "$FONTS/JetBrainsMono-Regular.ttf"
 fi
 cp "$FONTS"/*.ttf "$RFS/usr/share/fonts/lucent/"
+if [ "$LARCH" = x86_64 ]; then
+  for g in 16 22; do
+    grub-mkfont -s "$g" -n VitreOS -r 0x20-0x17f,0x2013-0x2026 -o "$RFS/usr/share/lucent/grub/schrift$g.pf2" "$FONTS/Inter-Regular.ttf"
+  done
+  du -sh "$RFS/usr/share/lucent/grub"
+fi
 
 # Zeitzone
 cp /usr/share/zoneinfo/Europe/Berlin "$RFS/etc/localtime"

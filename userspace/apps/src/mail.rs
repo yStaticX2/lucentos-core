@@ -31,6 +31,9 @@ const SERVERS: u32 = 17;
 const LOGOUT: u32 = 18;
 const STAY: u32 = 19;
 const FORM: u32 = 20; // 20..25
+const OTHER: u32 = 26;
+const OPEN: u32 = 27;
+const PICK: u32 = 40; // 40..46
 const LIST: u32 = 30;
 const FOLDERS: u32 = 31;
 const FOLDER: u32 = 100;
@@ -43,6 +46,73 @@ const SIDE: f32 = 180.0;
 const MID: f32 = 300.0;
 const ROW_H: f32 = 68.0;
 const CHECK: u64 = 120_000;
+
+/// Anbieter zur Auswahl: Name, Farbe, Endung, Schritte bis zur Anmeldung, Knopf und Adresse dazu
+struct Guide {
+    name: &'static str,
+    color: Color,
+    domain: &'static str,
+    steps: &'static [&'static str],
+    link: (&'static str, &'static str),
+    /// Beschriftung des Passwortfelds, Meldung bei abgelehntem Passwort
+    pass: &'static str,
+    wrong: &'static str,
+}
+
+const GUIDES: [Guide; 6] = [
+    Guide {
+        name: "Gmail",
+        color: Color::rgb(0xEA, 0x43, 0x35),
+        domain: "gmail.com",
+        steps: &["Bei Google die Bestätigung in zwei Schritten einschalten", "Ein App-Passwort erstellen, Name z. B. „VitreOS“", "Die 16 Buchstaben unten eintragen"],
+        link: ("App-Passwort erstellen", "https://myaccount.google.com/apppasswords"),
+        pass: "App-Passwort (16 Buchstaben)",
+        wrong: "Google hat das Passwort abgelehnt. Hier geht nur das App-Passwort mit 16 Buchstaben, nicht dein normales Google-Passwort.",
+    },
+    Guide {
+        name: "WEB.DE",
+        color: Color::rgb(0xF5, 0xB8, 0x00),
+        domain: "web.de",
+        steps: &["Bei WEB.DE im Browser anmelden und E-Mail öffnen", "Einstellungen → POP3/IMAP Abruf → Zugriff erlauben", "Unten dein WEB.DE-Passwort eintragen. Mit Zwei-Faktor-Anmeldung brauchst du ein eigenes Passwort für Mail-Programme"],
+        link: ("WEB.DE öffnen", "https://web.de"),
+        pass: "Passwort",
+        wrong: "WEB.DE hat die Anmeldung abgelehnt. Ist „POP3/IMAP Abruf“ dort eingeschaltet? Mit Zwei-Faktor-Anmeldung brauchst du ein Passwort für Mail-Programme.",
+    },
+    Guide {
+        name: "GMX",
+        color: Color::rgb(0x1C, 0x44, 0x9B),
+        domain: "gmx.de",
+        steps: &["Bei GMX im Browser anmelden und E-Mail öffnen", "Einstellungen → POP3/IMAP Abruf → Zugriff erlauben", "Unten dein GMX-Passwort eintragen. Mit Zwei-Faktor-Anmeldung brauchst du ein eigenes Passwort für Mail-Programme"],
+        link: ("GMX öffnen", "https://www.gmx.net"),
+        pass: "Passwort",
+        wrong: "GMX hat die Anmeldung abgelehnt. Ist „POP3/IMAP Abruf“ dort eingeschaltet? Mit Zwei-Faktor-Anmeldung brauchst du ein Passwort für Mail-Programme.",
+    },
+    Guide {
+        name: "iCloud",
+        color: Color::rgb(0x2F, 0x8D, 0xF5),
+        domain: "icloud.com",
+        steps: &["Bei Apple anmelden", "Anmeldung und Sicherheit → App-spezifische Passwörter", "Das neue Passwort unten eintragen"],
+        link: ("App-Passwort erstellen", "https://account.apple.com/account/manage"),
+        pass: "App-spezifisches Passwort",
+        wrong: "Apple hat das Passwort abgelehnt. Hier geht nur ein App-spezifisches Passwort, nicht das deines Apple Accounts.",
+    },
+    Guide {
+        name: "Yahoo",
+        color: Color::rgb(0x6A, 0x1B, 0xD8),
+        domain: "yahoo.com",
+        steps: &["Bei Yahoo anmelden, Kontosicherheit öffnen", "Ein App-Passwort erstellen", "Das neue Passwort unten eintragen"],
+        link: ("App-Passwort erstellen", "https://login.yahoo.com/account/security"),
+        pass: "App-Passwort",
+        wrong: "Yahoo hat das Passwort abgelehnt. Hier geht nur ein App-Passwort, nicht dein normales.",
+    },
+    Guide { name: "Andere", color: Color::rgb(0x6E, 0x74, 0x82), domain: "", steps: &[], link: ("", ""), pass: "Passwort", wrong: "" },
+];
+
+/// Adresse im Browser aus dem Arch-Container öffnen
+fn browse(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+    Path::new("/data/arch/usr/bin/xdg-open").exists() && Command::new("/bin/lucent-box").args(["run", "xdg-open", url]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+}
 
 enum Cmd {
     Login(Account),
@@ -82,6 +152,8 @@ pub struct Mail {
     path: PathBuf,
     acc: Option<Account>,
     form: [Field; 5],
+    /// Gewählter Anbieter (GUIDES), None = Auswahl
+    pub pick: Option<usize>,
     focus: u32,
     adjust: bool,
     folders: Vec<Folder>,
@@ -237,6 +309,7 @@ impl Mail {
             path,
             acc: None,
             form: Default::default(),
+            pick: None,
             focus: FORM,
             adjust: false,
             folders: Vec::new(),
@@ -270,6 +343,7 @@ impl Mail {
     pub fn demo(form: bool) -> Mail {
         let mut m = Mail::new(PathBuf::from("/nirgends/mail.conf"));
         if form {
+            m.pick = Some(0);
             m.form[0].set("Alex");
             m.form[1].set("alex@gmail.com");
             m.form[2].set("geheim");
@@ -315,12 +389,23 @@ impl Mail {
 
     fn login(&mut self) {
         let t = |i: usize| self.form[i].text.trim().to_string();
-        let (imap, smtp, hint) = post::servers(&t(1));
+        let guide = self.pick.map(|p| &GUIDES[p]).filter(|g| !g.domain.is_empty());
+        // „alex“ genügt, wenn der Anbieter feststeht
+        if let Some(g) = guide.filter(|_| !t(1).is_empty() && !t(1).contains('@')) {
+            let full = format!("{}@{}", t(1), g.domain);
+            self.form[1].set(&full);
+        }
+        let t = |i: usize| self.form[i].text.trim().to_string();
+        let (mut imap, mut smtp, mut hint) = post::servers(&t(1));
+        // Eigene Adresse bei Google & Co.: der gewählte Anbieter zählt
+        if let Some(g) = guide.filter(|_| !post::known(&t(1))) {
+            (imap, smtp, hint) = post::servers(&format!("x@{}", g.domain));
+        }
         if mime::addresses(&t(1)).map(|a| a.len()) != Ok(1) {
             self.status = Some(("Bitte eine vollständige Mail-Adresse eingeben".into(), false));
             return;
         }
-        let a = Account { name: t(0), mail: t(1), password: self.form[2].text.clone(), imap: if self.adjust { t(3) } else { imap }, smtp: if self.adjust { t(4) } else { smtp } };
+        let a = Account { name: t(0), mail: t(1), password: post::tidy(&self.form[2].text, if self.adjust { &self.form[3].text } else { &imap }), imap: if self.adjust { t(3) } else { imap }, smtp: if self.adjust { t(4) } else { smtp } };
         if a.imap.is_empty() || a.smtp.is_empty() {
             self.status = Some((if hint.is_empty() { "Bitte die Server eintragen" } else { hint }.into(), false));
             return;
@@ -493,38 +578,100 @@ impl Mail {
                 }
                 self.status = Some((format!("Nicht gesendet: {e}"), false));
             }
-            Note::LoginFailed(e) => self.status = Some((e, false)),
+            Note::LoginFailed(e) => {
+                let own = if e.starts_with(post::REJECTED) { self.guide().map_or("", |g| g.wrong) } else { "" };
+                self.status = Some((if own.is_empty() { e } else { own.into() }, false));
+            }
             Note::Failed(e) => self.status = Some((e, false)),
             _ => {}
         }
     }
 
-    fn draw_form(&mut self, ui: &mut Ui, cv: &mut Canvas) {
+    /// Anleitung zur eingetippten Adresse, sonst zum gewählten Anbieter
+    fn guide(&self) -> Option<&'static Guide> {
+        let imap = post::servers(&self.form[1].text).0;
+        let own = GUIDES.iter().find(|g| !g.domain.is_empty() && post::known(&self.form[1].text) && post::servers(&format!("x@{}", g.domain)).0 == imap);
+        own.or(self.pick.filter(|_| !post::known(&self.form[1].text)).map(|p| &GUIDES[p]))
+    }
+
+    /// Erster Schritt: Wo ist dein Postfach?
+    fn draw_pick(&mut self, ui: &mut Ui, cv: &mut Canvas) {
         let pal = ui.pal.clone();
-        let (w, hh) = (400.0, if self.adjust { 470.0 } else { 390.0 });
+        let (w, hh) = (460.0, 330.0);
         let (x, y) = ((ui.w - w) / 2.0, ((ui.h - hh) / 2.0).max(8.0));
         ui.round(cv, rect(x, y, w, hh), 18.0, pal.card);
-        ui.label(cv, F::Bold, rect(x, y + 20.0, w, 30.0), "Mail-Konto hinzufügen", 20.0, pal.text, 1);
+        ui.label(cv, F::Bold, rect(x, y + 20.0, w, 30.0), "Wo ist dein Postfach?", 20.0, pal.text, 1);
         ui.label(cv, F::Ui, rect(x, y + 50.0, w, 20.0), "Deine Daten bleiben auf diesem Rechner", 12.5, pal.text_dim, 1);
-        let hints = ["Dein Name", "Mail-Adresse", "Passwort", "Eingang (IMAP), z. B. imap.firma.de:993", "Ausgang (SMTP), z. B. smtp.firma.de:465"];
-        let mut fy = y + 86.0;
-        for (i, hint) in hints.iter().enumerate().take(if self.adjust { 5 } else { 3 }) {
-            let on = self.focus == FORM + i as u32;
-            self.form[i].draw(ui, cv, rect(x + 24.0, fy, w - 48.0, 34.0), hint, None, FORM + i as u32, on);
-            fy += 42.0;
+        for (i, g) in GUIDES.iter().enumerate() {
+            let (tw, th) = ((w - 48.0 - 24.0) / 3.0, 100.0);
+            let r = rect(x + 24.0 + (i % 3) as f32 * (tw + 12.0), y + 88.0 + (i / 3) as f32 * (th + 12.0), tw, th);
+            let id = PICK + i as u32;
+            let glow = ui.glow(id);
+            ui.round(cv, r, 14.0, pal.fg.with_alpha(0.06 + 0.07 * glow));
+            let (cx, cy) = (x + 24.0 + (i % 3) as f32 * (tw + 12.0) + tw / 2.0, r.y as f32 + 38.0);
+            ui.circle(cv, cx, cy, 20.0 + glow, g.color);
+            if g.domain.is_empty() {
+                ui.icon(cv, Icon::Plus, cx - 9.0, cy - 9.0, 18.0, Color::WHITE);
+            } else {
+                ui.label(cv, F::Bold, rect(cx - 20.0, cy - 20.0, 40.0, 40.0), &g.name[..1], 18.0, Color::WHITE, 1);
+            }
+            ui.label(cv, F::Bold, rect(r.x as f32, r.y as f32 + 66.0, tw, 20.0), g.name, 13.0, pal.text, 1);
+            ui.hit(r, id);
         }
-        let info = post::servers(&self.form[1].text).2;
+    }
+
+    fn draw_form(&mut self, ui: &mut Ui, cv: &mut Canvas) {
+        if self.pick.is_none() {
+            return self.draw_pick(ui, cv);
+        }
+        let pal = ui.pal.clone();
+        let w = 440.0;
+        let inner = w - 48.0;
+        let guide = self.guide().unwrap_or(&GUIDES[5]);
+        let steps: Vec<Vec<String>> = guide.steps.iter().map(|t| lines(ui, t, 12.5, inner - 30.0)).collect();
+        let steps_h: f32 = steps.iter().map(|l| l.len() as f32 * 17.0 + 8.0).sum::<f32>() + if steps.is_empty() { 0.0 } else { 48.0 };
         let (t, c) = match &self.status {
             Some((t, ok)) => (t.clone(), if *ok { pal.text_dim } else { RED }),
-            None => (info.to_string(), pal.text_dim),
+            None if steps.is_empty() => (post::servers(&self.form[1].text).2.to_string(), pal.text_dim),
+            None => Default::default(),
         };
-        for l in lines(ui, &t, 12.0, w - 48.0).iter().take(3) {
-            ui.label(cv, F::Ui, rect(x + 24.0, fy, w - 48.0, 17.0), l, 12.0, c, 1);
+        let note = lines(ui, &t, 12.0, inner);
+        let fields = if self.adjust { 5.0 } else { 3.0 };
+        let hh = ui.place("konto:hoehe", 86.0 + steps_h + fields * 42.0 + 4.0 * 17.0 + 8.0 + 92.0);
+        let (x, y) = ((ui.w - w) / 2.0, ((ui.h - hh) / 2.0).max(8.0));
+        ui.round(cv, rect(x, y, w, hh), 18.0, pal.card);
+        ui.button(cv, rect(x + 16.0, y + 16.0, 72.0, 28.0), "Zurück", OTHER, false);
+        let title = if guide.domain.is_empty() { "Mail-Konto".to_string() } else { format!("{} anmelden", guide.name) };
+        ui.label(cv, F::Bold, rect(x, y + 20.0, w, 30.0), &title, 20.0, pal.text, 1);
+        ui.label(cv, F::Ui, rect(x, y + 50.0, w, 20.0), "Deine Daten bleiben auf diesem Rechner", 12.5, pal.text_dim, 1);
+        let mut fy = y + 86.0;
+        for (i, l) in steps.iter().enumerate() {
+            ui.circle(cv, x + 33.0, fy + 8.5, 9.0, pal.accent);
+            ui.label(cv, F::Bold, rect(x + 24.0, fy, 18.0, 17.0), &(i + 1).to_string(), 11.0, Color::WHITE, 1);
+            for t in l {
+                ui.label(cv, F::Ui, rect(x + 54.0, fy, inner - 30.0, 17.0), t, 12.5, pal.text, 0);
+                fy += 17.0;
+            }
+            fy += 8.0;
+        }
+        if !steps.is_empty() {
+            ui.button(cv, rect(x + 24.0, fy, inner, 30.0), guide.link.0, OPEN, false);
+            fy += 48.0;
+        }
+        let mail = if guide.domain.is_empty() { "Mail-Adresse".to_string() } else { format!("Mail-Adresse, z. B. name@{}", guide.domain) };
+        let hints = ["Dein Name", &mail, guide.pass, "Eingang (IMAP), z. B. imap.firma.de:993", "Ausgang (SMTP), z. B. smtp.firma.de:465"];
+        for (i, hint) in hints.iter().enumerate().take(fields as usize) {
+            let on = self.focus == FORM + i as u32;
+            self.form[i].draw(ui, cv, rect(x + 24.0, fy, inner, 34.0), hint, None, FORM + i as u32, on);
+            fy += 42.0;
+        }
+        for l in note.iter().take(4) {
+            ui.label(cv, F::Ui, rect(x + 24.0, fy, inner, 17.0), l, 12.0, c, 1);
             fy += 17.0;
         }
         let by = y + hh - 92.0;
-        ui.button(cv, rect(x + 24.0, by, w - 48.0, 36.0), if self.busy > 0 { "Anmelden …" } else { "Anmelden" }, LOGIN, true);
-        ui.button(cv, rect(x + 24.0, by + 46.0, w - 48.0, 30.0), if self.adjust { "Server automatisch wählen" } else { "Server selbst eintragen" }, SERVERS, false);
+        ui.button(cv, rect(x + 24.0, by, inner, 36.0), if self.busy > 0 { "Anmelden …" } else { "Anmelden" }, LOGIN, true);
+        ui.button(cv, rect(x + 24.0, by + 46.0, inner, 30.0), if self.adjust { "Server automatisch wählen" } else { "Server selbst eintragen" }, SERVERS, false);
     }
 
     fn draw_folders(&mut self, ui: &mut Ui, cv: &mut Canvas) {
@@ -704,6 +851,11 @@ impl Mail {
     }
 }
 
+fn wipe_field(f: &mut Field) {
+    *f = Field::default();
+    f.secret = true;
+}
+
 fn lines(ui: &Ui, t: &str, px: f32, w: f32) -> Vec<String> {
     let mut out = vec![String::new()];
     for wd in t.split_whitespace() {
@@ -807,6 +959,19 @@ impl App for Mail {
             _ if (FORM..FORM + 5).contains(&id) => {
                 self.focus = id;
                 self.form[(id - FORM) as usize].press(ui);
+            }
+            _ if (PICK..PICK + GUIDES.len() as u32).contains(&id) => {
+                (self.pick, self.status, self.focus) = (Some((id - PICK) as usize), None, FORM);
+            }
+            OTHER if self.busy == 0 => {
+                (self.pick, self.status, self.adjust) = (None, None, false);
+                wipe_field(&mut self.form[2]);
+            }
+            OPEN => {
+                if let Some(g) = self.guide() {
+                    let at = g.link.1.trim_start_matches("https://");
+                    self.status = Some(if browse(g.link.1) { (format!("{at} öffnet sich im Browser"), true) } else { (format!("Kein Browser gefunden. Öffne diese Adresse z. B. am Handy: {at}"), true) });
+                }
             }
             LOGIN if self.busy == 0 => self.login(),
             SERVERS => {
@@ -939,6 +1104,9 @@ impl App for Mail {
             if matches!(key, Key::Escape | Key::Enter) {
                 self.ask = None;
             }
+            return;
+        }
+        if self.acc.is_none() && self.pick.is_none() {
             return;
         }
         if self.acc.is_none() {
@@ -1080,5 +1248,26 @@ mod tests {
         m.form[2].set("x");
         m.login();
         assert!(m.status.as_ref().unwrap().0.contains("Microsoft") && m.busy == 0);
+    }
+
+    #[test]
+    fn anbieter_fuehrt_zur_anmeldung() {
+        let mut ui = Ui::new("");
+        let mut m = Mail::demo(true);
+        m.press(&mut ui, OTHER);
+        assert!(m.pick.is_none() && m.form[2].text.is_empty() && m.form[2].secret);
+        m.press(&mut ui, PICK + 1);
+        m.form[1].set("alex");
+        m.login();
+        assert_eq!((m.form[1].text.as_str(), m.busy), ("alex@web.de", 0), "ohne Passwort geht nichts raus");
+        m.on(&mut ui, Note::LoginFailed(format!("{}: LOGIN failed", post::REJECTED)));
+        assert!(m.status.as_ref().unwrap().0.contains("POP3/IMAP"));
+        m.on(&mut ui, Note::LoginFailed("imap.web.de antwortet nicht".into()));
+        assert!(m.status.as_ref().unwrap().0.contains("antwortet nicht"));
+        // Die Adresse zählt mehr als die Auswahl, bei eigener Adresse die Auswahl
+        m.form[1].set("a@gmail.com");
+        assert_eq!(m.guide().unwrap().name, "Gmail");
+        m.form[1].set("a@firma.de");
+        assert_eq!(m.guide().unwrap().name, "WEB.DE");
     }
 }

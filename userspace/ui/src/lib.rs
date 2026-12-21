@@ -29,6 +29,7 @@ pub mod raster;
 pub mod living;
 pub mod scenes;
 pub mod settings;
+pub mod shortcuts;
 pub mod textedit;
 pub mod wallpaper;
 pub mod theme;

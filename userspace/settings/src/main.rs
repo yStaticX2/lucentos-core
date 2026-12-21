@@ -9,6 +9,7 @@ use lucent_ui::anim::{self, Anim};
 use lucent_ui::canvas::{Canvas, Color, Image, Paint, Rect};
 use lucent_ui::font::{Font, Fonts};
 use lucent_ui::settings::Settings;
+use lucent_ui::shortcuts;
 use lucent_ui::textedit::{Caret, MouseSel, Out};
 use lucent_ui::theme::Palette;
 use lucent_ui::keymap::{self, Key, Layout, Mods};
@@ -36,6 +37,7 @@ enum Page {
     Windows,
     Display,
     Input,
+    Keys,
     Sound,
     Network,
     Bluetooth,
@@ -51,7 +53,7 @@ enum Page {
 }
 
 /// Seiten, wenn die App als „Store“ läuft
-const STORE_PAGES: [(Page, &str); 9] = [
+const STORE_PAGES: [(Page, &str); 8] = [
     (Page::Store, "Entdecken"),
     (Page::StoreCat(0), store::CATS[0].1),
     (Page::StoreCat(1), store::CATS[1].1),
@@ -60,16 +62,16 @@ const STORE_PAGES: [(Page, &str); 9] = [
     (Page::StoreCat(4), store::CATS[4].1),
     (Page::StoreCat(5), store::CATS[5].1),
     (Page::StoreInstalled, "Installiert"),
-    (Page::Apps, "Arch-Pakete"),
 ];
 
-const PAGES: [(Page, &str); 13] = [
+const PAGES: [(Page, &str); 14] = [
     (Page::Look, "Darstellung"),
     (Page::Wallpaper, "Hintergrund"),
     (Page::Display, "Bildschirm"),
     (Page::Bar, "Leiste"),
     (Page::Windows, "Fenster"),
     (Page::Input, "Maus & Tastatur"),
+    (Page::Keys, "Tastenkürzel"),
     (Page::Sound, "Ton"),
     (Page::Network, "Netzwerk"),
     (Page::Bluetooth, "Bluetooth"),
@@ -99,6 +101,8 @@ enum Ctl {
     Badge(&'static str, Tone),
     /// Ladebalken (0..1) mit Prozent
     Progress(f32),
+    /// Tastenkürzel (Kennung aus lucent_ui::shortcuts): Klick nimmt ein neues auf
+    Keys(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,13 +112,31 @@ enum Tone {
     Bad,
 }
 
+enum Pic {
+    Glyph(lucent_ui::icons::Icon),
+    App(BarApp),
+}
+
 struct Row {
-    /// Symbol links (z. B. App-Symbol im Store)
-    icon: Option<std::rc::Rc<Image>>,
+    /// Symbol links
+    icon: Option<Pic>,
     label: String,
     /// zweite, kleinere Zeile (z. B. Paketbeschreibung)
     sub: String,
     ctl: Ctl,
+    /// Mit der Maus verschiebbar: (angeheftete App statt Modul, Stelle)
+    grip: Option<(bool, usize)>,
+}
+
+/// Zeile, die gerade gezogen wird
+#[derive(Clone, Copy)]
+struct RowDrag {
+    pins: bool,
+    from: usize,
+    /// Hierhin käme sie beim Loslassen
+    at: usize,
+    /// Zeiger relativ zur Oberkante der Zeile
+    grab: f32,
 }
 
 struct Group {
@@ -125,11 +147,11 @@ struct Group {
 }
 
 fn row(label: impl Into<String>, ctl: Ctl) -> Row {
-    Row { icon: None, label: label.into(), sub: String::new(), ctl }
+    Row { icon: None, label: label.into(), sub: String::new(), ctl, grip: None }
 }
 
 fn row2(label: impl Into<String>, sub: impl Into<String>, ctl: Ctl) -> Row {
-    Row { icon: None, label: label.into(), sub: sub.into(), ctl }
+    Row { icon: None, label: label.into(), sub: sub.into(), ctl, grip: None }
 }
 
 // ---------------------------------------------------------------- Apps (lucent-box)
@@ -218,20 +240,22 @@ enum Action {
     Install(String),
     Remove(String),
     /// Leiste: Modul an Stelle i verschieben / entfernen / hinzufügen
-    BarMove(usize, i32),
+    BarMove(usize, usize),
     BarRemove(usize),
     BarAdd(&'static str),
     /// Abstandhalter breiter oder schmaler
     BarSpace(usize, i32),
     /// Leiste: App anheften/lösen, angeheftete App verschieben
     PinToggle(String),
-    PinMove(usize, i32),
+    PinMove(usize, usize),
     /// Flathub: einrichten, App installieren, entfernen, alle aktualisieren
     FlatSetup,
     FlatInstall(String),
     FlatRemove(String),
     FlatUpdate,
     FlatRun(String),
+    /// Alle Arch-Pakete aktualisieren
+    ArchUpdate,
     /// Store: Seite einer App, zurück, Bilder um so viele Pixel weiter
     StoreShow(String),
     StoreBack,
@@ -468,7 +492,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw, sorted: false },
             ]
         }
-        Page::Apps | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled => Vec::new(),
+        Page::Apps | Page::Keys | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -559,6 +583,13 @@ enum Hit {
     /// Hintergrund (Index in Gallery::cells), Galerie-Kategorie
     Wall(u16),
     GalCat(u8),
+    /// Store: Arch statt Flathub
+    Source(bool),
+    /// Verschiebbare Zeile (wie Row::grip)
+    Row(bool, u16),
+    /// Kürzel neu aufnehmen; auf den Standard zurück ("" = alle)
+    Keys(&'static str),
+    KeysReset(&'static str),
 }
 
 /// Zeichenfläche in logischen Pixeln: rechnet bei Bildschirmskalierung auf physische um,
@@ -672,6 +703,13 @@ struct App {
     store: Store,
     bt: Bt,
     pads: Pads,
+    row_drag: Option<RowDrag>,
+    /// Verschiebbare Zeilen im letzten Bild: Schlüssel ohne Nummer, Höhe in der Liste
+    row_seen: Vec<(String, f32, usize)>,
+    /// Eben losgelassene Zeile (setzt sich noch ab)
+    row_drop: String,
+    /// Dieses Kürzel wartet auf eine Taste
+    capture: Option<&'static str>,
 }
 
 impl App {
@@ -727,6 +765,10 @@ impl App {
             store: Store::new(),
             bt: Bt::default(),
             pads: Pads::default(),
+            row_drag: None,
+            row_seen: Vec::new(),
+            row_drop: String::new(),
+            capture: None,
         }
     }
 
@@ -819,11 +861,27 @@ impl App {
 
         // Seitenleiste
         cv.fill_rect(Rect::new(NAV_W as i32, 0, 1, h), pal.line);
+        let mut top = 12.0;
+        if self.store_mode {
+            // Woher die Apps kommen: das Feld gleitet zur gewählten Seite
+            let half = (NAV_W - 16.0) / 2.0;
+            let at = self.ease("quelle", self.store.arch as u8 as f32, 380, anim::SOFT);
+            cv.fill_rrect_f(8.0, top, NAV_W - 16.0, 32.0, 9.0, &Paint::Solid(pal.card), true);
+            cv.fill_rrect_f(10.0 + half * at, top + 2.0, half - 4.0, 28.0, 7.0, &Paint::Solid(pal.accent), true);
+            for (i, name) in ["Flathub", "Arch"].into_iter().enumerate() {
+                let on = self.store.arch == (i == 1);
+                let hov = self.hover == Some(Hit::Source(i == 1));
+                let tw = self.measure(name, 13.0, true);
+                self.text(&mut cv, 8.0 + half * (i as f32 + 0.5) - tw / 2.0, top + 20.5, name, 13.0, if on { Color::WHITE } else if hov { pal.text } else { pal.text_dim }, true);
+                self.hits.push((Rect::new((8.0 + half * i as f32) as i32, top as i32, half as i32, 32), Hit::Source(i == 1)));
+            }
+            top += 44.0;
+        }
         if let Some(i) = self.pages().iter().position(|(p, _)| *p == self.page) {
-            let y = self.ease("nav", 12.0 + 36.0 * i as f32, 380, anim::SOFT);
+            let y = self.ease("nav", top + 36.0 * i as f32, 380, anim::SOFT);
             cv.fill_rrect_f(8.0, y, NAV_W - 16.0, 34.0, 8.0, &Paint::Solid(pal.hover), true);
         }
-        let mut y = 12.0;
+        let mut y = top;
         for &(p, label) in self.pages() {
             let r = Rect::new(8, y as i32, NAV_W as i32 - 16, 34);
             let on = p == self.page;
@@ -836,7 +894,6 @@ impl App {
                 _ if !self.store_mode => None,
                 Page::StoreCat(c) => Some(store::CATS[c as usize].2),
                 Page::StoreInstalled => Some(lucent_ui::icons::Icon::Download),
-                Page::Apps => Some(lucent_ui::icons::Icon::Archive),
                 _ => Some(lucent_ui::icons::Icon::Sparkle),
             };
             if let Some(i) = icon {
@@ -875,6 +932,7 @@ impl App {
         let groups = match self.page {
             Page::Apps => self.apps_groups(),
             Page::Bar => self.bar_groups(),
+            Page::Keys => self.key_groups(),
             Page::Network => self.network_groups(),
             Page::Bluetooth => self.bt_groups(),
             Page::Display => self.display_groups(),
@@ -895,25 +953,84 @@ impl App {
             y += 32.0;
             let gh = self.ease(&format!("zeile:{}:h", g.title), g.rows.len() as f32 * 48.0, 360, anim::SOFT);
             cv.fill_rrect_f(x0, y, cw, gh, 12.0, &Paint::Solid(pal.card), true);
-            for (i, r) in g.rows.iter().enumerate() {
+            // Beim Ziehen machen die anderen Zeilen Platz
+            let base = g.rows.iter().position(|r| r.grip.is_some()).unwrap_or(0);
+            let count = g.rows.iter().filter(|r| r.grip.is_some()).count();
+            let held = self.row_drag.filter(|d| g.rows.iter().any(|r| r.grip == Some((d.pins, d.from))));
+            if let Some(d) = held {
+                let at = (self.pointer.1 - d.grab - y) / 48.0 - base as f32;
+                self.row_drag = Some(RowDrag { at: (at.round().max(0.0) as usize).min(count - 1), ..d });
+                self.row_seen.clear();
+            }
+            let held = held.and(self.row_drag);
+            // Die gezogene Zeile liegt oben, also zuletzt
+            let on_top = |r: &Row| held.is_some_and(|d| r.grip == Some((d.pins, d.from)));
+            let order = (0..g.rows.len()).filter(|&i| !on_top(&g.rows[i])).chain((0..g.rows.len()).filter(|&i| on_top(&g.rows[i])));
+            let mut keys: Vec<String> = Vec::new();
+            for r in g.rows.iter().filter(|_| g.sorted) {
+                let key = format!("zeile:{}:{}", g.title, r.label);
+                let n = names.entry(key.clone()).or_default();
+                *n += 1;
+                keys.push(format!("{key}:{n}"));
+            }
+            for i in order {
+                let r = &g.rows[i];
                 let ry = y + i as f32 * 48.0;
                 if i > 0 && ry < y + gh - 4.0 {
                     cv.fill_rect(Rect::new((x0 + 14.0) as i32, ry as i32, (cw - 28.0) as i32, 1), pal.line);
                 }
-                let ry = if g.sorted {
-                    let n = names.entry(r.label.clone()).or_default();
-                    *n += 1;
-                    let key = format!("zeile:{}:{}:{n}", g.title, r.label);
-                    y + self.ease(&key, i as f32 * 48.0, 380, anim::SOFT)
+                let mut slot = i;
+                if let (Some(d), Some((_, j))) = (held, r.grip) {
+                    slot = base + if j == d.from { d.at } else if d.from < j && j <= d.at { j - 1 } else if d.at <= j && j < d.from { j + 1 } else { j };
+                }
+                let ry = if on_top(r) {
+                    // Folgt dem Zeiger, an den Enden der Liste zäh
+                    let (lo, hi) = (y + base as f32 * 48.0, y + (base + count - 1) as f32 * 48.0);
+                    let p = self.pointer.1 - held.map_or(0.0, |d| d.grab);
+                    p.clamp(lo, hi) + anim::rubber(p - p.clamp(lo, hi), 16.0)
+                } else if g.sorted {
+                    y + self.ease(&keys[i], slot as f32 * 48.0, 380, anim::SOFT)
                 } else {
                     ry
                 };
-                let lx = match &r.icon {
-                    Some(img) => {
-                        cv.draw_image_scaled(img, Rect::new((x0 + 14.0) as i32, (ry + 8.0) as i32, 32, 32), 1.0);
-                        x0 + 56.0
+                if let Some((_, j)) = r.grip.filter(|_| held.is_some()) {
+                    let at = self.row_seen.partition_point(|s| s.2 < j);
+                    self.row_seen.insert(at, (format!("zeile:{}:{}", g.title, r.label), ry - y, j));
+                }
+                // Angehoben: eigene Fläche mit Schatten
+                let up = if on_top(r) || (g.sorted && keys[i] == self.row_drop) { self.springs.get("ziehen", now).unwrap_or(0.0).clamp(0.0, 1.0) } else { 0.0 };
+                if up > 0.01 {
+                    for n in 1..=6 {
+                        let e = n as f32 * 2.0 * up;
+                        cv.fill_rrect_f(x0 + 6.0 - e, ry + 5.0 - e, cw - 12.0 + 2.0 * e, 42.0 + 2.0 * e, 10.0 + e, &Paint::Solid(Color::BLACK.with_alpha(0.035 * up)), true);
                     }
-                    None => x0 + 14.0,
+                    cv.fill_rrect_f(x0 + 6.0, ry + 3.0, cw - 12.0, 42.0, 10.0, &Paint::Solid(pal.window_solid.with_alpha(up)), true);
+                    cv.fill_rrect_f(x0 + 6.0, ry + 3.0, cw - 12.0, 42.0, 10.0, &Paint::Solid(pal.hover.mul_alpha(up)), true);
+                }
+                let lx = x0 + 14.0;
+                let lx = if let Some((pins, j)) = r.grip {
+                    // Griff: sechs Punkte
+                    let c = if self.hover == Some(Hit::Row(pins, j as u16)) || on_top(r) { pal.text } else { pal.text_dim.mul_alpha(0.7) };
+                    for n in 0..6 {
+                        cv.fill_circle(lx + 3.0 + (n % 2) as f32 * 6.0, ry + 18.0 + (n / 2) as f32 * 6.0, 1.6, c);
+                    }
+                    lx + 22.0
+                } else {
+                    lx
+                };
+                let lx = match &r.icon {
+                    Some(Pic::Glyph(g)) => {
+                        cv.fill_rrect_f(lx, ry + 9.0, 30.0, 30.0, 8.0, &Paint::Solid(pal.hover), true);
+                        self.store_icon(&mut cv, *g, lx + 6.0, ry + 15.0, 18.0, if matches!(g, lucent_ui::icons::Icon::Logo) { pal.accent } else { pal.text });
+                        lx + 42.0
+                    }
+                    Some(Pic::App(a)) => {
+                        let p = |v: f32| (v * cv.k).round() as i32;
+                        let (px, py, sz) = (p(lx), p(ry + 9.0), p(30.0));
+                        lucent_ui::icons::draw_app(&mut cv.cv, self.bold.as_ref(), &a.icon, &a.name, a.image.as_deref(), px, py, sz);
+                        lx + 42.0
+                    }
+                    None => lx,
                 };
                 if r.sub.is_empty() {
                     self.text(&mut cv, lx, ry + 29.0, &r.label, 13.5, pal.text, false);
@@ -932,11 +1049,92 @@ impl App {
                     self.text(&mut cv, lx, ry + 38.0, &d, 11.5, pal.text_dim, false);
                 }
                 self.control(&mut cv, &r.ctl, x0 + cw - 14.0, ry + 24.0, &pal);
+                // Nach den Knöpfen: die gehen beim Klicken vor
+                if let Some((pins, j)) = r.grip {
+                    self.hits.push((Rect::new(x0 as i32, ry as i32, cw as i32, 48), Hit::Row(pins, j as u16)));
+                }
             }
             y += gh + 6.0;
         }
         self.content_h = y + self.scroll + 16.0 - shift;
         cv.reset_clip();
+        // Am Rand gehalten: Liste rollt mit
+        if self.row_drag.is_some() {
+            let (p, max) = (self.pointer.1, (self.content_h - h as f32).max(0.0));
+            let push = ((p - (h as f32 - 44.0)).max(0.0) - (44.0 - p).max(0.0)).clamp(-44.0, 44.0) / 44.0;
+            if (push > 0.0 && self.scroll < max - 1.0) || (push < 0.0 && self.scroll > 1.0) {
+                self.glide.scroll(push * 14.0, max, now, self.settings.bool("anim.enabled"));
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Zeile anfassen
+    fn row_grab(&mut self, pins: bool, from: usize) {
+        let Some((r, _)) = self.hits.iter().find(|h| h.1 == Hit::Row(pins, from as u16)) else { return };
+        self.row_drag = Some(RowDrag { pins, from, at: from, grab: self.pointer.1 - r.y as f32 });
+        self.row_drop.clear();
+        let ms = self.ms(260);
+        self.springs.start("ziehen", 0.0, 1.0, lucent_ui::time::ticks(), ms, anim::SOFT);
+        self.dirty = true;
+    }
+
+    /// Losgelassen: neue Reihenfolge speichern, alles gleitet von da, wo es gerade zu sehen ist
+    fn row_release(&mut self) {
+        let Some(d) = self.row_drag.take() else { return };
+        let (now, ms) = (lucent_ui::time::ticks(), self.ms(380));
+        let mut seen = std::mem::take(&mut self.row_seen);
+        if d.from < seen.len() && d.at < seen.len() {
+            let first = if d.pins { 1 } else { 0 };
+            let row = seen.remove(d.from);
+            seen.insert(d.at, row);
+            let mut names: std::collections::HashMap<&str, usize> = Default::default();
+            for (i, (key, y, _)) in seen.iter().enumerate() {
+                let n = names.entry(key).or_default();
+                *n += 1;
+                let key = format!("{key}:{n}");
+                self.springs.start(&key, *y, (first + i) as f32 * 48.0, now, ms, anim::SOFT);
+                if i == d.at {
+                    self.row_drop = key;
+                }
+            }
+        }
+        let up = self.springs.get("ziehen", now).unwrap_or(1.0);
+        self.springs.start("ziehen", up, 0.0, now, ms, anim::FLUID);
+        if d.from != d.at {
+            self.bar_action(if d.pins { Action::PinMove(d.from, d.at) } else { Action::BarMove(d.from, d.at) });
+        }
+        self.dirty = true;
+    }
+
+    /// Seite „Tastenkürzel“
+    fn key_groups(&mut self) -> Vec<Group> {
+        let mut g = vec![Group {
+            title: "Ändern",
+            rows: vec![
+                row2("Kürzel anklicken und neue Tasten drücken", "Escape bricht ab, Rücktaste schaltet das Kürzel aus", Ctl::Text(String::new())),
+                row2("Tastenkürzel wie am Mac", "Eigene Änderungen bleiben erhalten", Ctl::Switch("input.mac")),
+            ],
+            sorted: false,
+        }];
+        if shortcuts::changed(&self.settings) {
+            g[0].rows.push(row2("Standard", "Alle Kürzel wie anfangs", Ctl::Keys("")));
+        }
+        for title in shortcuts::GROUPS {
+            let rows = shortcuts::LIST.iter().filter(|s| s.group == title).map(|s| row(s.title, Ctl::Keys(s.id))).collect();
+            g.push(Group { title, rows, sorted: false });
+        }
+        g
+    }
+
+    /// Aufnahme beginnen oder (None) beenden. Die Tasten fängt die Oberfläche ab, denn viele
+    /// Kombinationen kämen hier gar nicht an
+    fn capture_keys(&mut self, id: Option<&'static str>) {
+        if self.capture != id {
+            self.capture = id;
+            shell_message(&format!("!kuerzel {}", id.unwrap_or("")));
+            self.dirty = true;
+        }
     }
 
     /// Zeichnet ein Bedienelement rechtsbündig bis `right`, vertikal mittig um `cy`.
@@ -1134,6 +1332,34 @@ impl App {
                     x -= 6.0;
                 }
             }
+            Ctl::Keys("") => {
+                let (label, bw) = ("Alle zurücksetzen", self.measure("Alle zurücksetzen", 12.5, true) + 24.0);
+                let hov = self.hover == Some(Hit::KeysReset(""));
+                cv.fill_rrect_f(right - bw, cy - 14.0, bw, 28.0, 8.0, &Paint::Solid(if hov { pal.hover.mix(pal.text, 0.08) } else { pal.hover }), true);
+                self.text(cv, right - bw + 12.0, cy + 4.5, label, 12.5, pal.text, true);
+                self.hits.push((Rect::new((right - bw) as i32, cy as i32 - 14, bw as i32, 28), Hit::KeysReset("")));
+            }
+            Ctl::Keys(id) => {
+                let wait = self.capture == Some(*id);
+                let t = shortcuts::label(&self.settings, id);
+                let label = if wait { "Tasten drücken …" } else if t.is_empty() { "Nicht belegt" } else { &t };
+                let tw = self.measure(label, 12.5, true);
+                let bw = self.ease(&format!("kuerzel:{id}"), (tw + 24.0).max(96.0), 300, anim::SOFT);
+                let glow = self.ease(&format!("kuerzel:{id}:an"), wait as u8 as f32, 240, anim::FLUID).clamp(0.0, 1.0);
+                let hov = self.hover == Some(Hit::Keys(id));
+                let bg = if hov { pal.hover.mix(pal.text, 0.08) } else { pal.hover };
+                let x = right - bw;
+                cv.fill_rrect_f(x, cy - 14.0, bw, 28.0, 8.0, &Paint::Solid(bg.mix(pal.accent, glow)), true);
+                let fg = if wait { Color::WHITE } else if t.is_empty() { pal.text_dim } else { pal.text };
+                self.text(cv, x + (bw - tw) / 2.0, cy + 4.5, label, 12.5, fg, true);
+                self.hits.push((Rect::new(x as i32, cy as i32 - 14, bw as i32, 28), Hit::Keys(id)));
+                if shortcuts::is_changed(&self.settings, id) && !wait {
+                    let w = self.measure("Zurücksetzen", 12.0, false);
+                    let hov = self.hover == Some(Hit::KeysReset(id));
+                    self.text(cv, x - 14.0 - w, cy + 4.5, "Zurücksetzen", 12.0, if hov { pal.text } else { pal.text_dim }, false);
+                    self.hits.push((Rect::new((x - 20.0 - w) as i32, cy as i32 - 14, w as i32 + 12, 28), Hit::KeysReset(id)));
+                }
+            }
             Ctl::Badge(t, tone) => {
                 let c = match tone {
                     Tone::Ok => Color::rgb(0x30, 0xD1, 0x58),
@@ -1184,7 +1410,19 @@ impl App {
     }
 
     fn click(&mut self, h: Hit) {
+        if !matches!(h, Hit::Keys(_)) {
+            self.capture_keys(None);
+        }
         match h {
+            Hit::Row(pins, i) => self.row_grab(pins, i as usize),
+            Hit::Keys(id) => self.capture_keys(Some(id).filter(|_| self.capture != Some(id))),
+            Hit::KeysReset(id) => {
+                shortcuts::reset(&mut self.settings, Some(id).filter(|i| !i.is_empty()));
+                if let Err(e) = self.settings.save() {
+                    eprintln!("lucent-settings: speichern fehlgeschlagen: {e}");
+                }
+                self.dirty = true;
+            }
             Hit::Nav(p) => {
                 // Zweiter Klick auf dieselbe Seite schließt die offene App oder Suche
                 let left = self.on_store() && self.store_leave();
@@ -1224,6 +1462,7 @@ impl App {
                     }
                 }
             }
+            Hit::Source(a) => self.store_source(a),
             Hit::Seg(k, v) | Hit::Swatch(k, v) => self.set(k, v),
             Hit::Wall(i) => self.click_wallpaper(i as usize),
             Hit::GalCat(c) => {
@@ -1287,11 +1526,16 @@ impl App {
                 Some(a @ (Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_))) => self.store_action(a),
                 Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
-                    let _ = Command::new(box_bin()).args(["flathub", "starten", &id]).stdin(Stdio::null()).spawn();
+                    if let Some(e) = self.store.exec(&id) {
+                        let mut p = e.split_whitespace();
+                        let _ = p.next().map(|c| Command::new(c).args(p).stdin(Stdio::null()).spawn());
+                    } else {
+                        let _ = Command::new(box_bin()).args(["flathub", "starten", &id]).stdin(Stdio::null()).spawn();
+                    }
                     self.status = Some((format!("{} startet …", self.store.name_of(&id)), true));
                     self.dirty = true;
                 }
-                Some(a) => self.start(a),
+                Some(a) => self.store_start(a),
                 None => {}
             },
         }
@@ -1328,6 +1572,20 @@ impl App {
 
     fn key(&mut self, code: u16, pressed: bool) {
         if self.mods.update(code, pressed) || !pressed {
+            return;
+        }
+        if let Some(id) = self.capture {
+            let key = keymap::translate(self.layout, code, &Mods::default());
+            // Ohne die Oberfläche (Vorschau im Browser) selbst aufnehmen
+            if cfg!(target_arch = "wasm32") {
+                let m = self.mods;
+                let done = shortcuts::record(&mut self.settings, id, shortcuts::Combo { logo: m.logo, ctrl: m.ctrl, alt: m.alt, shift: m.shift, key });
+                if done != shortcuts::Taken::Wait {
+                    self.capture_keys(None);
+                }
+            } else if key == Key::Escape {
+                self.capture_keys(None);
+            }
             return;
         }
         if keymap::translate(self.layout, code, &self.mods) == Key::Escape && self.store_escape() {
@@ -1379,6 +1637,15 @@ impl App {
             Key::Enter if self.on_store() && i == 9 => {
                 self.store_search();
             }
+            Key::Enter if self.on_store() && self.store.ask.is_some() => {
+                if !self.fields[4].is_empty() {
+                    if let Some(a) = self.store.ask.take() {
+                        self.focus_field = None;
+                        self.store_start(a);
+                    }
+                }
+            }
+            Key::Escape if self.on_store() && self.store.ask.is_some() => self.store_cancel(),
             Key::Enter if self.page == Page::Apps => {
                 if i == 3 {
                     self.start(Action::Search);
@@ -1836,15 +2103,13 @@ impl App {
         let pinned = pinned_apps(&self.settings, &apps);
         let mut rows = vec![row2("Geöffnete Apps zeigen", "Auch nicht angeheftete Apps, solange ein Fenster offen ist", Switch("bar.running"))];
         for (i, id) in pinned.iter().enumerate() {
-            let name = apps.iter().find(|a| &a.0 == id).map(|a| a.1.clone()).unwrap_or_else(|| id.clone());
-            let up = if i > 0 { Some(self.add_action(Action::PinMove(i, -1))) } else { None };
-            let down = if i + 1 < pinned.len() { Some(self.add_action(Action::PinMove(i, 1))) } else { None };
+            let Some(app) = apps.iter().find(|a| &a.id == id) else { continue };
             let del = Some(self.add_action(Action::PinToggle(id.clone())));
-            rows.push(row2(name, if classic { "In der Leiste" } else { "Im Dock" }, Tools(vec![("↑", up), ("↓", down), ("Lösen", del)])));
+            rows.push(Row { grip: Some((true, i)), icon: Some(Pic::App(app.clone())), ..row2(app.name.clone(), if classic { "In der Leiste" } else { "Im Dock" }, Tools(vec![("Lösen", del)])) });
         }
-        for (id, name, _) in apps.iter().filter(|a| !pinned.contains(&a.0)) {
-            let i = self.add_action(Action::PinToggle(id.clone()));
-            rows.push(row(name.clone(), Act("Anheften".into(), i)));
+        for a in apps.iter().filter(|a| !pinned.contains(&a.id)) {
+            let i = self.add_action(Action::PinToggle(a.id.clone()));
+            rows.push(Row { icon: Some(Pic::App(a.clone())), ..row(a.name.clone(), Act("Anheften".into(), i)) });
         }
         Group { title: if classic { "Apps in der Leiste" } else { "Apps im Dock" }, rows, sorted: true }
     }
@@ -1855,14 +2120,11 @@ impl App {
         let menu = self.settings.get("bar.design") != "classic";
         let (all, _) = bar_parts(&self.settings);
         let layout = bar_layout(&self.settings);
-        let n = layout.len();
         let mut mods = Vec::new();
         for (i, m) in layout.iter().enumerate() {
-            let up = if i > 0 { Some(self.add_action(Action::BarMove(i, -1))) } else { None };
-            let down = if i + 1 < n { Some(self.add_action(Action::BarMove(i, 1))) } else { None };
             let del = Some(self.add_action(Action::BarRemove(i)));
             let (name, sub) = module_name(m);
-            let mut tools = vec![("↑", up), ("↓", down), ("Entfernen", del)];
+            let mut tools = vec![("Entfernen", del)];
             let sub = match lucent_ui::settings::spacer(m) {
                 Some(w) => {
                     let less = (w > 4).then(|| self.add_action(Action::BarSpace(i, -8)));
@@ -1872,7 +2134,7 @@ impl App {
                 }
                 None => sub.to_string(),
             };
-            mods.push(row2(name, sub, Tools(tools)));
+            mods.push(Row { grip: Some((false, i)), icon: Some(Pic::Glyph(module_icon(m))), ..row2(name, sub, Tools(tools)) });
         }
         if mods.is_empty() {
             mods.push(row2("Keine Module", if menu { "Die Leiste ist leer" } else { "Das Logo bleibt trotzdem sichtbar" }, Text(String::new())));
@@ -1885,7 +2147,7 @@ impl App {
             }
             let i = self.add_action(Action::BarAdd(m));
             let (name, sub) = module_name(m);
-            add.push(row2(name, sub, Act("Hinzufügen".into(), i)));
+            add.push(Row { icon: Some(Pic::Glyph(module_icon(m))), ..row2(name, sub, Act("Hinzufügen".into(), i)) });
         }
         let reset = self.add_action(Action::BarAdd("*"));
         add.push(row2("Standard", "Alle Module wie anfangs", Tools(vec![("Zurücksetzen", Some(reset))])));
@@ -1931,9 +2193,9 @@ impl App {
         match a {
             Action::BarMove(i, d) => {
                 let mut l = bar_layout(&self.settings);
-                let j = i as i32 + d;
-                if i < l.len() && j >= 0 && (j as usize) < l.len() {
-                    l.swap(i, j as usize);
+                if i < l.len() && d < l.len() {
+                    let m = l.remove(i);
+                    l.insert(d, m);
                     self.set_layout(&l);
                 }
             }
@@ -1985,9 +2247,9 @@ impl App {
             Action::PinMove(i, d) => {
                 let apps = bar_apps();
                 let mut p = pinned_apps(&self.settings, &apps);
-                let j = i as i32 + d;
-                if i < p.len() && j >= 0 && (j as usize) < p.len() {
-                    p.swap(i, j as usize);
+                if i < p.len() && d < p.len() {
+                    let a = p.remove(i);
+                    p.insert(d, a);
                     self.set("bar.pinned", &p.join(","));
                 }
             }
@@ -2014,6 +2276,7 @@ impl App {
                 Action::FlatSetup => "Flathub wird eingerichtet".to_string(),
                 Action::FlatInstall(id) => format!("Installiere {}", self.store.name_of(id)),
                 Action::FlatRemove(id) => format!("Entferne {}", self.store.name_of(id)),
+                Action::ArchUpdate => "Arch-Pakete werden aktualisiert".to_string(),
                 Action::FlatUpdate => "Flathub-Apps werden aktualisiert".to_string(),
                 Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) => String::new(),
             };
@@ -2029,13 +2292,15 @@ impl App {
         let on: Vec<String> = self.settings.get("session.autostart").split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
         let mut all = bar_apps();
         // Gewählte zuerst
-        all.sort_by_key(|(id, ..)| !on.contains(id));
+        all.sort_by_key(|a| !on.contains(&a.id));
         let rows = all
             .into_iter()
-            .map(|(id, name, _)| {
-                let chosen = on.contains(&id);
-                let i = self.add_action(Action::AutoToggle(id));
-                row2(name, if chosen { "Startet nach dem Anmelden" } else { "" }, Ctl::Act(if chosen { "Nicht mehr starten" } else { "Hinzufügen" }.into(), i))
+            .map(|a| {
+                let chosen = on.contains(&a.id);
+                let i = self.add_action(Action::AutoToggle(a.id.clone()));
+                let name = a.name.clone();
+                let r = row2(name, if chosen { "Startet nach dem Anmelden" } else { "" }, Ctl::Act(if chosen { "Nicht mehr starten" } else { "Hinzufügen" }.into(), i));
+                Row { icon: Some(Pic::App(a)), ..r }
             })
             .collect();
         Group { title: "Autostart", rows, sorted: false }
@@ -2179,8 +2444,12 @@ impl App {
                 c.arg("suche").args(terms);
             }
             Action::WifiScan | Action::WifiConnect(..) | Action::WifiSubmit | Action::WifiCancel | Action::WifiDisconnect | Action::WifiForget(_) | Action::BtPower(_) | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtRemove(_) => return,
-            Action::Install(p) | Action::Remove(p) => {
-                c.arg(if matches!(a, Action::Install(_)) { "installieren" } else { "entfernen" }).arg(p);
+            Action::Install(_) | Action::Remove(_) | Action::ArchUpdate => {
+                match &a {
+                    Action::Install(p) => c.args(["installieren", p]),
+                    Action::Remove(p) => c.args(["entfernen", p]),
+                    _ => c.arg("aktualisieren"),
+                };
                 needs_pw = self.has_pw == Some(true);
                 if needs_pw && self.fields[4].is_empty() {
                     self.status = Some(("Bitte zuerst das Passwort eingeben".into(), false));
@@ -2305,10 +2574,12 @@ impl App {
                 }
             }
             (Action::Install(p), true) => {
+                self.store.mark(p, true);
                 self.results.iter_mut().filter(|r| r.name == *p).for_each(|r| r.inst = true);
                 (format!("{p} ist installiert und im Startmenü"), true)
             }
             (Action::Remove(p), true) => {
+                self.store.mark(p, false);
                 self.results.iter_mut().filter(|r| r.name == *p).for_each(|r| r.inst = false);
                 (format!("{p} wurde entfernt"), true)
             }
@@ -2350,10 +2621,12 @@ impl App {
                 (format!("{n} wurde entfernt"), true)
             }
             (Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_), true) => (String::new(), true),
+            (Action::ArchUpdate, true) => ("Arch-Pakete sind auf dem neuesten Stand".into(), true),
             (Action::FlatUpdate, true) => ("Flathub-Apps sind auf dem neuesten Stand".into(), true),
             (_, false) => (err, false),
         });
-        if ok && matches!(j.action, Action::Install(_) | Action::Remove(_)) {
+        // Im Store auch nach einem Fehler: sonst liefe der nächste Versuch mit dem falschen Passwort
+        if (ok || self.store_mode) && matches!(j.action, Action::Install(_) | Action::Remove(_) | Action::ArchUpdate) {
             wipe(&mut self.fields[4]);
         }
         // Nach neuem Zugang gleich prüfen
@@ -2421,6 +2694,10 @@ impl App {
                     self.dirty = true;
                 }
             }
+            return;
+        }
+        if self.row_drag.is_some() {
+            self.dirty = true;
             return;
         }
         if self.drag.is_some() {
@@ -2513,6 +2790,7 @@ fn main() {
             Some("bar") => Page::Bar,
             Some("windows") => Page::Windows,
             Some("input") => Page::Input,
+            Some("kuerzel") => Page::Keys,
             Some("display") => Page::Display,
             Some("sound") => Page::Sound,
             Some("network") => Page::Network,
@@ -2566,6 +2844,21 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 app.poll_sound();
             }
+        }
+        // Vorschau: LUCENT_ZIEHEN=m,1,70 zieht Modul 1 (a = App) um 70 Pixel, LUCENT_TASTE=close nimmt auf
+        if let Some(id) = std::env::var("LUCENT_TASTE").ok().and_then(|v| shortcuts::LIST.iter().find(|s| s.id == v)) {
+            app.capture = Some(id.id);
+        }
+        if let Ok(v) = std::env::var("LUCENT_ZIEHEN") {
+            let v: Vec<&str> = v.split(',').collect();
+            let mut px = vec![0u32; (W * 3000) as usize];
+            app.draw(&mut px, W, 3000);
+            app.row_grab(v[0] == "a", v[1].parse().unwrap_or(0));
+            app.springs.forget("ziehen");
+            app.springs.to("ziehen", 1.0, 0, 0, anim::SOFT);
+            app.pointer.1 += v[2].parse().unwrap_or(0.0);
+            app.draw(&mut px, W, 3000);
+            app.springs.forget("zeile:");
         }
         app.k = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         // LUCENT_HOEHE: höhere Vorschau (um lange Seiten ganz zu sehen)
@@ -2647,6 +2940,11 @@ fn run() -> Result<(), String> {
             if app.page == Page::Network && names.iter().any(|n| n == "net" || n == "wifi") {
                 app.dirty = true;
             }
+            // Die Oberfläche hat die neue Kombination gespeichert
+            if app.capture.is_some() && names.iter().any(|n| path.ends_with(&format!("/{n}"))) {
+                app.capture = None;
+                app.dirty = true;
+            }
             let s = Settings::load();
             if s != app.settings {
                 app.settings = s;
@@ -2674,17 +2972,22 @@ fn run() -> Result<(), String> {
                 }
                 Event::Button(0x110, false) => {
                     app.dirty |= app.drag.take().is_some();
+                    app.row_release();
                     app.msel.release();
                 }
                 Event::Scroll(_, dy) => app.scroll_by(dy, vh as f32 / app.k),
                 Event::PointerLeave => {
                     app.drag = None;
+                    app.row_release();
                     if app.hover.take().is_some() {
                         app.dirty = true;
                     }
                 }
                 Event::Key(code, pressed) => app.key(code as u16, pressed),
-                Event::Focus(false) => app.mods = Mods::default(),
+                Event::Focus(false) => {
+                    app.mods = Mods::default();
+                    app.capture_keys(None);
+                }
                 _ => {}
             }
         }
@@ -2743,6 +3046,7 @@ pub mod web {
                 }
             } else {
                 self.0.dirty |= self.0.drag.take().is_some();
+                self.0.row_release();
             }
         }
         pub fn scroll(&mut self, dy: f32, view_h: f32) {
@@ -2753,6 +3057,7 @@ pub mod web {
         }
         pub fn leave(&mut self) {
             self.0.drag = None;
+            self.0.row_release();
             if self.0.hover.take().is_some() {
                 self.0.dirty = true;
             }
@@ -3579,11 +3884,31 @@ fn module_name(m: &str) -> (&'static str, &'static str) {
         "apps" => ("Apps", "Angeheftete und geöffnete Apps (unten auswählen)"),
         "search" => ("Suche", "Lupe, öffnet die Suche"),
         "tray" => ("Hintergrund-Apps", "Pfeil mit laufenden Apps ohne Fenster"),
-        "clipboard" => ("Zwischenablage", "Verlauf des Kopierten (auch mit Super + V)"),
+        "clipboard" => ("Zwischenablage", "Verlauf des Kopierten"),
         "control" => ("Kontrollzentrum", "WLAN, Bluetooth, Ton, Helligkeit"),
         "clock" => ("Uhr", "Datum und Uhrzeit, öffnet die Mitteilungen"),
         "power" => ("Energie", "Ausschalten, Neustart, Sperren"),
         _ => ("Trennstrich", "Feiner Strich zwischen Gruppen"),
+    }
+}
+
+fn module_icon(m: &str) -> lucent_ui::icons::Icon {
+    use lucent_ui::icons::Icon;
+    match m {
+        "flex" => Icon::SpaceFlex,
+        "menus" => Icon::Menus,
+        "battery" => Icon::Battery,
+        "logo" => Icon::Logo,
+        "workspaces" => Icon::Desktop,
+        "apps" => Icon::Apps,
+        "search" => Icon::Search,
+        "tray" => Icon::ChevronDown,
+        "clipboard" => Icon::Clipboard,
+        "control" => Icon::Control,
+        "clock" => Icon::Clock,
+        "power" => Icon::Power,
+        "sep" => Icon::Separator,
+        _ => Icon::Space,
     }
 }
 
@@ -3595,8 +3920,18 @@ fn clock_group() -> Group {
     Group { title: "Uhr", rows: vec![row("Datum anzeigen", Ctl::Switch("bar.clock_date")), row("Sekunden anzeigen", Ctl::Switch("bar.seconds"))], sorted: false }
 }
 
-/// Installierte Apps (ID, Name, von sich aus angeheftet) aus den .app-Dateien
-fn bar_apps() -> Vec<(String, String, bool)> {
+/// Installierte Apps aus den .app-Dateien
+#[derive(Clone)]
+struct BarApp {
+    id: String,
+    name: String,
+    /// Von sich aus angeheftet
+    pinned: bool,
+    icon: String,
+    image: Option<std::rc::Rc<Image>>,
+}
+
+fn bar_apps() -> Vec<BarApp> {
     let mut v = Vec::new();
     for dir in ["/usr/share/lucent/apps", "/data/box/apps"] {
         let Ok(rd) = std::fs::read_dir(dir) else { continue };
@@ -3607,39 +3942,55 @@ fn bar_apps() -> Vec<(String, String, bool)> {
                 let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let mut name = id.clone();
                 let mut pinned = false;
+                let mut icon = id.clone();
                 for l in text.lines() {
                     if let Some((k, val)) = l.split_once('=') {
                         match k.trim() {
                             "name" => name = val.trim().to_string(),
+                            "icon" => icon = val.trim().to_string(),
                             "pinned" => pinned = val.trim() == "true",
                             _ => {}
                         }
                     }
                 }
-                v.push((id, name, pinned));
+                let image = app_image(&icon);
+                v.push(BarApp { id, name, pinned, icon, image });
             }
         }
     }
     if v.is_empty() {
         // Vorschau / Browser: die eingebauten Apps
         for (id, name) in [("terminal", "Terminal"), ("settings", "Einstellungen"), ("files", "Dateien"), ("monitor", "Aufgabenmanager")] {
-            v.push((id.into(), name.into(), id != "monitor"));
+            v.push(BarApp { id: id.into(), name: name.into(), pinned: id != "monitor", icon: id.into(), image: None });
         }
     }
-    if cfg!(target_arch = "aarch64") || v.iter().any(|a| a.0 == "box-steam") {
-        v.retain(|a| a.0 != "steam");
+    if cfg!(target_arch = "aarch64") || v.iter().any(|a| a.id == "box-steam") {
+        v.retain(|a| a.id != "steam");
     }
-    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     v
 }
 
+/// Symbol als Bild, einmal geladen und dann gemerkt (die Seite fragt bei jedem Bild danach)
+fn app_image(path: &str) -> Option<std::rc::Rc<Image>> {
+    type Cache = std::collections::HashMap<String, Option<std::rc::Rc<Image>>>;
+    thread_local!(static CACHE: std::cell::RefCell<Cache> = Default::default());
+    if !path.starts_with('/') || !path.ends_with(".png") {
+        return None;
+    }
+    CACHE.with_borrow_mut(|c| {
+        let load = || std::fs::read(path).ok().and_then(|d| lucent_ui::png::decode(&d)).map(|i| std::rc::Rc::new(lucent_ui::icons::shrink(i, 128)));
+        c.entry(path.to_string()).or_insert_with(load).clone()
+    })
+}
+
 /// Angeheftete Apps in Reihenfolge (wie die Leiste sie zeigt)
-fn pinned_apps(s: &Settings, apps: &[(String, String, bool)]) -> Vec<String> {
+fn pinned_apps(s: &Settings, apps: &[BarApp]) -> Vec<String> {
     let list = s.get("bar.pinned");
     if list.is_empty() {
-        return apps.iter().filter(|a| a.2).map(|a| a.0.clone()).collect();
+        return apps.iter().filter(|a| a.pinned).map(|a| a.id.clone()).collect();
     }
-    list.split(',').map(|x| x.trim().to_string()).filter(|x| apps.iter().any(|a| &a.0 == x)).collect()
+    list.split(',').map(|x| x.trim().to_string()).filter(|x| apps.iter().any(|a| &a.id == x)).collect()
 }
 
 /// „Zuletzt geprüft: vor 5 Minuten“ aus Unix-Sekunden
@@ -3691,6 +4042,51 @@ mod lade_tests {
 #[cfg(test)]
 mod bt_tests {
     use super::*;
+
+    #[test]
+    fn module_und_apps_ziehen() {
+        // Speichern landet in einem Wegwerf-Ordner
+        let tmp = std::env::temp_dir().join("lucent-ziehen-test");
+        std::env::set_var("HOME", &tmp);
+        std::env::set_var("XDG_CONFIG_HOME", tmp.join("c"));
+        let mut app = App::new("/gibt/es/nicht");
+        app.settings = Settings::defaults();
+        app.settings.set("anim.enabled", "false");
+        app.settings.set("bar.menu_layout", "logo,space:8,clock,space:24");
+        app.settings.set("bar.pinned", "files,settings,terminal");
+        app.page = Page::Bar;
+        let mut px = vec![0u32; (W * 2400) as usize];
+        app.draw(&mut px, W, 2400);
+        let at = |app: &App, h: Hit| app.hits.iter().find(|x| x.1 == h).map(|x| x.0).unwrap();
+        // Uhr vor das Logo ziehen: nur mit Griff an der Zeile, die Knöpfe bleiben Knöpfe
+        let r = at(&app, Hit::Row(false, 2));
+        assert!(matches!(app.hit_at((r.right() - 40) as f32, (r.y + 24) as f32), Some(Hit::Act(_))));
+        let drag = |app: &mut App, px: &mut [u32], h: Hit, dy: f32| {
+            let r = at(app, h);
+            app.motion((r.x + 20) as f32, (r.y + 10) as f32);
+            let hit = app.hit_at(app.pointer.0, app.pointer.1).unwrap();
+            assert!(hit == h);
+            app.click(hit);
+            app.motion((r.x + 20) as f32, r.y as f32 + 10.0 + dy);
+            app.draw(px, W, 2400);
+            // Beim Ziehen ändert sich noch nichts, die gezogene Zeile hängt am Zeiger
+            app.row_drag.unwrap().at
+        };
+        assert_eq!(drag(&mut app, &mut px, Hit::Row(false, 2), -400.0), 0);
+        assert_eq!(app.settings.get("bar.menu_layout"), "logo,space:8,clock,space:24");
+        app.row_release();
+        assert_eq!(app.settings.get("bar.menu_layout"), "clock,logo,space:8,space:24");
+        app.draw(&mut px, W, 2400);
+        // Etwas weniger als eine halbe Zeile: bleibt
+        assert_eq!(drag(&mut app, &mut px, Hit::Row(false, 1), 20.0), 1);
+        app.row_release();
+        assert_eq!(app.settings.get("bar.menu_layout"), "clock,logo,space:8,space:24");
+        app.draw(&mut px, W, 2400);
+        // Die erste angeheftete App ans Ende (über der Liste steht noch ein Schalter)
+        assert_eq!(drag(&mut app, &mut px, Hit::Row(true, 0), 900.0), 2);
+        app.row_release();
+        assert_eq!(app.settings.get("bar.pinned"), "settings,terminal,files");
+    }
 
     #[test]
     fn geraete_lesen() {

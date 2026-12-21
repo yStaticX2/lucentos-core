@@ -1,6 +1,7 @@
 //! Symbole: dieselben Pfade wie im LucentOS-Vorbild (24er-Raster), einmal pro Größe gerastert.
 
-use crate::canvas::{Canvas, Color, Paint};
+use crate::canvas::{Canvas, Color, Image, Paint, Rect};
+use crate::font::Font;
 use crate::path::Path;
 use std::collections::HashMap;
 
@@ -64,6 +65,12 @@ pub enum Icon {
     Pause,
     Prev,
     Next,
+    Clock,
+    /// Leistenmodule: Menüs, Abstand, dehnbarer Abstand, Trennstrich
+    Menus,
+    Space,
+    SpaceFlex,
+    Separator,
 }
 
 enum Layer {
@@ -78,6 +85,11 @@ fn layers(icon: Icon) -> Vec<Layer> {
     use Layer::*;
     match icon {
         // Das Logo wird in der Akzentfarbe eingefärbt (siehe draw()).
+        Icon::Clock => vec![Stroke("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3.5 2", 2.0)],
+        Icon::Menus => vec![Stroke("M4 7h16M4 12h16M4 17h10", 2.0)],
+        Icon::Space => vec![Stroke("M4 6v12M20 6v12M9 12h6", 2.0)],
+        Icon::SpaceFlex => vec![Stroke("M3 6v12M21 6v12M6.5 12h11M9.5 9l-3 3 3 3M14.5 9l3 3-3 3", 2.0)],
+        Icon::Separator => vec![Stroke("M12 4v16", 2.0)],
         Icon::Logo => vec![Fill("M12 2l8 10-8 10-8-10z", None), Fill("M12 2l8 10H4z", Some(Color::WHITE.with_alpha(0.45)))],
         Icon::Wifi => vec![
             Stroke("M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0", 2.0),
@@ -336,3 +348,46 @@ impl AppIcon {
         }
     }
 }
+/// Große Symbole vorab halbieren (2×2-Mittel), damit sie klein sauber aussehen
+pub fn shrink(mut img: Image, max: i32) -> Image {
+    while img.w > max && img.w % 2 == 0 && img.h % 2 == 0 {
+        let (w, h) = (img.w / 2, img.h / 2);
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let p = |dx: i32, dy: i32| img.px[((2 * y + dy) * img.w + 2 * x + dx) as usize];
+                let q = [p(0, 0), p(1, 0), p(0, 1), p(1, 1)];
+                let ch = |s: u32| (q.iter().map(|v| (v >> s) & 255).sum::<u32>() + 2) / 4;
+                px.push(ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0));
+            }
+        }
+        img = Image { w, h, px };
+    }
+    img
+}
+
+/// Symbol einer App zeichnen: echtes Bild, eigenes Vektorsymbol oder – wenn es beides nicht
+/// gibt – eine farbige Kachel mit dem Anfangsbuchstaben. Ganz ohne Symbol ist nie etwas.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_app(cv: &mut Canvas, bold: Option<&Font>, icon: &str, name: &str, image: Option<&Image>, x: i32, y: i32, sz: i32) {
+    if let Some(img) = image {
+        // Seitenverhältnis behalten (manche Symbole sind nicht quadratisch)
+        let k = sz as f32 / img.w.max(img.h).max(1) as f32;
+        let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
+        return cv.draw_image_scaled(img, Rect::new(x + (sz - w) / 2, y + (sz - h) / 2, w, h), 1.0);
+    }
+    let known = AppIcon::for_app(icon);
+    let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
+    let (Some(letter), Some(f)) = (letter.filter(|_| known == AppIcon::Generic), bold) else {
+        return known.draw(cv, x, y, sz);
+    };
+    const TILES: [(u32, u32); 8] = [(0x5E9BFF, 0x2F6BEA), (0xB07CFF, 0x7A45E0), (0xFF7AA8, 0xE0407A), (0xFF8A65, 0xE2522F), (0xFFC04D, 0xE88F0C), (0x5DD68A, 0x2BA55B), (0x4CCBD8, 0x1C97A8), (0x8D93A6, 0x5B6176)];
+    let pick = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize % TILES.len();
+    let rgb = |v: u32| Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let (a, b) = TILES[pick];
+    cv.fill_rrect(Rect::new(x, y, sz, sz), sz as f32 * 0.233, &Paint::VGradient(vec![(0.0, rgb(a)), (1.0, rgb(b))]), true);
+    let px = sz as f32 * 0.56;
+    let w = f.measure(&letter, px);
+    f.draw(cv, x as f32 + (sz as f32 - w) / 2.0, y as f32 + sz as f32 / 2.0 + f.ascent(px) * 0.37, &letter, px, Color::WHITE);
+}
+

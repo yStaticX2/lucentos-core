@@ -44,6 +44,20 @@ pub fn servers(mail: &str) -> (String, String, &'static str) {
     }
 }
 
+pub fn known(mail: &str) -> bool {
+    let d = mail.rsplit_once('@').map(|x| x.1.trim().to_lowercase()).unwrap_or_default();
+    KNOWN.iter().any(|k| k.0.contains(&d.as_str()))
+}
+
+/// Google zeigt App-Passwörter in Vierergruppen: Leerzeichen gehören nicht dazu
+pub fn tidy(pass: &str, imap: &str) -> String {
+    let bare: String = pass.chars().filter(|c| !c.is_whitespace()).collect();
+    if imap.contains("gmail.com") && bare.len() == 16 && bare.chars().all(|c| c.is_ascii_lowercase()) { bare } else { pass.to_string() }
+}
+
+/// So beginnt die Meldung, wenn der Server Name oder Passwort ablehnt
+pub const REJECTED: &str = "Anmeldung abgelehnt";
+
 fn host_port(s: &str, port: u16) -> Result<(String, u16), String> {
     let (h, p) = match s.trim().rsplit_once(':') {
         Some((h, p)) => (h, p.parse().map_err(|_| format!("„{s}“: Port ist keine Zahl"))?),
@@ -429,7 +443,7 @@ impl<S: Read + Write> Imap<S> {
             let c = format!("LOGIN {} {}", quote(user)?, quote(pass)?);
             self.cmd(&c)
         };
-        r.map_err(|e| format!("Anmeldung abgelehnt: {e}"))?;
+        r.map_err(|e| format!("{REJECTED}: {e}"))?;
         // Nach der Anmeldung kann der Server mehr
         self.capability()
     }
@@ -706,6 +720,8 @@ mod tests {
         assert_eq!(servers("a@GMX.de").0, "imap.gmx.net:993");
         assert_eq!(servers("a@firma.de").1, "smtp.firma.de:465");
         assert!(servers("a@outlook.com").0.is_empty());
+        assert_eq!(tidy("abcd efgh ijkl mnop ", "imap.gmail.com:993"), "abcdefghijklmnop");
+        assert_eq!(tidy("mein Satz", "imap.web.de:993"), "mein Satz");
         assert!(host_port("a b:1", 1).is_err() && host_port("x.de", 993) == Ok(("x.de".into(), 993)));
     }
 

@@ -7,7 +7,7 @@
 //! (ECDSA P-256 über SHA-256, DER). Der öffentliche Schlüssel steckt im System selbst
 //! (/etc/lucent/update-key) – ohne passende Signatur wird nichts installiert.
 
-use crate::{die, efi, is_boot_esp, is_mounted, mount, partitions, read_trim, step, umount, BOOT_NAME, WORK};
+use crate::{die, efi, grub, is_boot_esp, is_mounted, mount, partitions, read_trim, step, umount, BOOT_NAME, WORK};
 use lucent_crypto::sha2::{Hash, Sha256};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -184,14 +184,47 @@ pub fn confirm() {
     if ok {
         let _ = std::fs::copy(format!("{l}/lucent.efi"), format!("{dir}/EFI/BOOT/{BOOT_NAME}"));
     }
-    umount(&dir);
     efi::ensure_mounted();
+    if ok && grub::wanted() && grub::installed() {
+        menu(&dir);
+    }
+    umount(&dir);
     efi::remove_entry(UPDATE_DESC);
     if !ok {
         die("Update ließ sich nicht übernehmen");
     }
     crate::klog("Update übernommen");
     println!("übernommen");
+}
+
+/// Startmenü auf die eingehängte EFI-Partition; ein Fehler hier darf nie ein Update aufhalten
+fn menu(dir: &str) {
+    let done = boot_esp().and_then(|(_, disk, num)| gpt_entry(&disk, num).map(|(start, size, guid)| grub::Esp { num, start, size, guid }));
+    let r = match done {
+        Some(esp) => grub::files(dir, &data_guid().unwrap_or_default()).and_then(|_| grub::entry(&esp)),
+        None => Err("EFI-Partition nicht gefunden".into()),
+    };
+    match r {
+        Ok(n) => crate::klog(&format!("Startmenü eingerichtet (Boot{n:04X})")),
+        Err(e) => crate::klog(&format!("Startmenü nicht eingerichtet: {e}")),
+    }
+}
+
+/// `lucent-install startmenue an|aus`
+pub fn boot_menu(on: bool) {
+    efi::ensure_mounted();
+    grub::remember(on).unwrap_or_else(|e| die(&e));
+    if on {
+        if !grub::wanted() || !grub::installed() {
+            die("hier gibt es kein Startmenü (System nicht installiert?)");
+        }
+        let Some((esp, _, _)) = boot_esp() else { die("EFI-Partition nicht gefunden") };
+        let dir = format!("{WORK}/efi");
+        mount(&format!("/dev/{esp}"), &dir, "vfat", 0);
+        menu(&dir);
+        umount(&dir);
+    }
+    println!("{}", if on { "Startmenü an" } else { "Startmenü aus" });
 }
 
 /// Zurück zur vorherigen Fassung (lucent-alt.efi)

@@ -7,6 +7,15 @@ Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen 
 - Lebendige Hintergründe: Sternenzimmer, Stadtblick und Winterhütte. Draußen wird es hell und dunkel wie in echt, die Uhr geht richtig, die Katze atmet und wedelt
 - Klick auf die Lampe im Hintergrund schaltet sie an und aus, Klick auf die Katze streichelt sie
 - Die Bewegung braucht kaum Leistung und ruht hinter Fenstern und in Spielen ganz. Abschalten geht unter Darstellung → Bewegter Hintergrund
+- Super + Escape (Windows-Taste + Escape) öffnet den Aufgabenmanager. Das Systemmenü liegt jetzt auf Super + Umschalt + Escape
+- Store: Arch-Pakete sehen jetzt genauso aus wie Flathub, mit Symbolen, Kategorien, App des Tages und eigener Seite je App. Oben links schaltest du zwischen Flathub und Arch um
+- Mail: Zuerst wählst du deinen Anbieter, dann erklärt Mail Schritt für Schritt die Anmeldung, z. B. bei Gmail und WEB.DE
+- Alt + D schiebt alle Fenster zur Seite und zeigt den Desktop, noch einmal holt sie zurück. Fenster schließen liegt jetzt auf Alt + Q
+- Alle Tastenkürzel lassen sich ändern: Einstellungen → Tastenkürzel, Kürzel anklicken und neue Tasten drücken
+- Einstellungen → Leiste: Module und Apps einfach mit der Maus an ihren Platz ziehen, jetzt auch mit Symbolen
+- Startmenü beim Einschalten: VitreOS startet nach 5 Sekunden von selbst. Mit den Pfeiltasten wählst du die vorherige Version, Windows (falls vorhanden) oder die BIOS-Einstellungen. Abschalten im Terminal: lucent-install startmenue aus
+- Neu im Logo-Menü und in der Suche: Neustart ins BIOS
+- Maus und Tastatur gehen nach dem Einschalten zuverlässiger sofort
 - Kontrollzentrum: zeigt jetzt, ob du mit 5 GHz oder 2,4 GHz verbunden bist, in der Kachel und in der WLAN-Liste
 - WLAN: Die Karte kennt jetzt das Land und nutzt die Funkregeln für Deutschland statt der strengeren Weltregeln
 - Für die Fehlersuche: „lucent-net wlan info“ im Terminal zeigt Funkgeschwindigkeit, Signal und wiederholte Pakete
