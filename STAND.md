@@ -1,4 +1,4 @@
-# Beta v0.7.0: lebendige Hintergründe, auf `beta-0.6`, noch nicht veröffentlicht (21.12.2026)
+# Beta v0.7.0: lebendige Hintergründe, auf `beta-0.6`, zur Veröffentlichung freigegeben, sobald Build und Systemtest grün sind (21.12.2026)
 
 - `ui/src/living.rs`: stehendes Bild, nur Katze/Uhr/Feuer/Lampe werden neu gerechnet. Beschreibung steckt bei fertigen
   Bildern im PNG-Abschnitt `viTr` (Text, siehe `parse`). `ui/src/scenes.rs`: drei gemalte Szenen, Licht nach dem echten

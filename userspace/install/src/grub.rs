@@ -38,7 +38,8 @@ set default=0
 set timeout=5
 loadfont $prefix/schrift22.pf2
 loadfont $prefix/schrift16.pf2
-set gfxmode=auto
+# „auto“ allein endet bei manchen BIOS in 800x600
+set gfxmode=1920x1080,1280x1024,1280x800,1024x768,auto
 if terminal_output gfxterm; then
   set theme=$prefix/theme.txt
 fi

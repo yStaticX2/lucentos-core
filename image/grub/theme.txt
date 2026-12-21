@@ -4,10 +4,16 @@ desktop-image: "hintergrund.png"
 desktop-image-scale-method: "crop"
 desktop-color: "#070b16"
 terminal-font: "VitreOS Regular 16"
+# Beim Starten eines Eintrags: ganzer Schirm schwarz statt eines Kastens
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
 
 + image {
   left = 50%-160
-  top = 11%
+  top = 33%-164
   width = 320
   height = 150
   file = "logo.png"
@@ -17,7 +23,7 @@ terminal-font: "VitreOS Regular 16"
   left = 50%-330
   top = 33%
   width = 660
-  height = 46%
+  height = 50%
   item_font = "VitreOS Regular 22"
   item_color = "#aebbd6"
   selected_item_color = "#ffffff"
@@ -39,19 +45,18 @@ terminal-font: "VitreOS Regular 16"
   align = "center"
   color = "#aebbd6"
   font = "VitreOS Regular 16"
-  text = "VitreOS startet in %d s"
+  text = "VitreOS startet in %d Sekunden"
 }
 
 + progress_bar {
   id = "__timeout__"
   left = 50%-160
-  top = 88%
+  top = 87%
   width = 320
-  height = 4
+  height = 28
   show_text = false
-  border_color = "#1a2540"
-  bg_color = "#1a2540"
-  fg_color = "#3d8bff"
+  bar_style = "balken_*.png"
+  highlight_style = "fortschritt_*.png"
 }
 
 + label {

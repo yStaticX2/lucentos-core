@@ -100,7 +100,7 @@ shot usb-sticks
 mon "device_del uexfat"
 sleep 3
 shot usb-abgezogen
-mon "sendkey meta_l-q"
+mon "sendkey alt-q"
 sleep 2
 
 # Kontrollzentrum (Super+A) und Zwischenablage (Super+V)

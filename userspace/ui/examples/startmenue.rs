@@ -43,23 +43,31 @@ fn main() {
     save(dir, "logo", &logo);
 
     // Gewählter Eintrag: Ecken, Kanten und Mitte einzeln
-    let mut sel = Image::new(48, 48);
+    let mut sel = Image::new(36, 36);
     let mut cv = sel.canvas();
-    cv.fill_rrect(Rect::new(0, 0, 48, 48), 12.0, &Paint::Solid(hex("#3D8BFF")), true);
-    let mut inner = Image::new(48, 48);
-    inner.canvas().fill_rrect_f(1.5, 1.5, 45.0, 45.0, 10.5, &Paint::Solid(hex("#15396B")), true);
+    cv.fill_rrect(Rect::new(0, 0, 36, 36), 12.0, &Paint::Solid(hex("#3D8BFF")), true);
+    let mut inner = Image::new(36, 36);
+    inner.canvas().fill_rrect_f(1.5, 1.5, 33.0, 33.0, 10.5, &Paint::Solid(hex("#15396B")), true);
     cv.draw_image(&inner, 0, 0, 1.0);
     for (y, v) in ["n", "", "s"].iter().enumerate() {
         for (x, u) in ["w", "", "e"].iter().enumerate() {
-            let mut part = Image::new(16, 16);
-            for j in 0..16 {
-                for i in 0..16 {
-                    part.px[j * 16 + i] = sel.px[(y * 16 + j) * 48 + x * 16 + i];
+            let mut part = Image::new(12, 12);
+            for j in 0..12 {
+                for i in 0..12 {
+                    part.px[j * 12 + i] = sel.px[(y * 12 + j) * 36 + x * 12 + i];
                 }
             }
             let name = format!("{v}{u}");
             save(dir, &format!("auswahl_{}", if name.is_empty() { "c" } else { &name }), &part);
         }
+    }
+    // Fortschritt: GRUB zeichnet Balken mindestens 28 Punkte hoch, daher oben und unten 12 leere
+    for (name, c, h) in [("balken_n", None, 12), ("balken_c", Some("#1A2540"), 4), ("balken_s", None, 12), ("fortschritt_c", Some("#3D8BFF"), 4)] {
+        let mut img = Image::new(8, h);
+        if let Some(c) = c {
+            img.canvas().clear(hex(c));
+        }
+        save(dir, name, &img);
     }
     for (name, icon, c) in [
         ("vitreos", Icon::Logo, "#2378EE"),
