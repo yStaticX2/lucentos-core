@@ -126,6 +126,8 @@ fn preview(args: &[String]) {
             d.settings.set("bar.height", &s[7..]);
             d.add_window("Dateien", "files", 900, 560, true, 0);
         }
+        // Hintergrund: „bild=winterhuette“ oder „bild=/pfad.png“
+        s if s.starts_with("bild=") => d.load_wall(s[5..].to_string()),
         "kontrolle" => d.preview_quick(desktop::QuickKind::Control),
         "wlan" => d.preview_quick(desktop::QuickKind::Wifi),
         "bluetooth" => d.preview_quick(desktop::QuickKind::Bluetooth),

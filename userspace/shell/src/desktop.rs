@@ -34,6 +34,8 @@ mod splash;
 mod dock;
 #[path = "genie.rs"]
 mod genie;
+#[path = "live.rs"]
+mod live;
 #[path = "enter.rs"]
 mod enter;
 #[path = "slide.rs"]
@@ -283,6 +285,8 @@ pub struct Desktop {
     wallpaper: Image,
     /// Weichgezeichnetes Hintergrundbild für Glas (mit den Werten, für die es gilt)
     wall_blur: Option<(Image, [u32; 3])>,
+    /// Was sich im Hintergrund bewegt
+    live: live::Live,
     /// Einstellung, aus der `wallpaper` stammt
     wall_spec: String,
     cursor_hot: (i32, i32),
@@ -439,8 +443,9 @@ impl Desktop {
             settings,
             fonts: Fonts::load(font_dir),
             icons: IconCache::new(),
-            wallpaper: lucent_ui::wallpaper::render(&wall_spec, w, h),
-            wall_spec,
+            wallpaper: Image::new(0, 0),
+            wall_spec: String::new(),
+            live: Default::default(),
             wall_blur: None,
             cursor_hot: (1, 1),
             shadows: Vec::new(),
@@ -526,6 +531,7 @@ impl Desktop {
             bar_vis: Anim::fixed(1.0),
             frame_now: 0,
         };
+        d.load_wall(wall_spec);
         d.refresh_status();
         d
     }
@@ -585,10 +591,7 @@ impl Desktop {
         // Neues Hintergrundbild
         let spec = self.settings.get("appearance.wallpaper").to_string();
         if spec != self.wall_spec {
-            self.wallpaper = lucent_ui::wallpaper::render(&spec, self.w, self.h);
-            self.wall_blur = None;
-            self.strip_wall = None;
-            self.wall_spec = spec;
+            self.load_wall(spec);
         }
         self.s = scale_for(&self.settings, self.h);
         self.relayout();
@@ -633,6 +636,7 @@ impl Desktop {
             local.time_hm()
         };
         let net = net_info();
+        self.live_minute();
         // Neues Update (lucent-init lässt regelmäßig prüfen): einmal je Fassung Bescheid geben
         if let Ok(u) = std::fs::read_to_string("/run/lucent/update") {
             let get = |k: &str| u.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
@@ -2328,6 +2332,7 @@ impl Desktop {
     pub fn tick(&mut self, now: u64) {
         self.clock = self.clock.max(now);
         self.check_auto_full(now);
+        self.live_tick(now);
     }
 
     /// Super+T: Tiling an/aus (gespeichert)
@@ -2428,6 +2433,7 @@ impl Desktop {
                     1
                 }
             }
+            None if self.live_hot(x, y) => 4, // Hand
             None => 1,
         }
     }
@@ -3511,6 +3517,9 @@ impl Desktop {
             }
         } else {
             self.actions.push(Action::Focus(None));
+            if code == 0x110 {
+                self.live_click(x, y, now);
+            }
         }
     }
 
@@ -4011,7 +4020,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.live_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand

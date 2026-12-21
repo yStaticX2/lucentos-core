@@ -119,6 +119,20 @@ fn finish(w: usize, h: usize, color: u8, z: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Text aus einem eigenen Abschnitt der Datei (`viTr`: was sich im Hintergrundbild bewegt)
+pub fn section<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut i = 8;
+    while data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let len = u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?) as usize;
+        let body = data.get(i + 8..(i + 8).checked_add(len)?)?;
+        if &data[i + 4..i + 8] == name {
+            return Some(body);
+        }
+        i += 12 + len;
+    }
+    None
+}
+
 /// PNG lesen (8/16 Bit, Graustufen, RGB, Palette, mit Alpha; ohne Zeilensprung).
 /// Ergebnis: vormultipliziertes ARGB wie überall im Toolkit.
 pub fn decode(data: &[u8]) -> Option<Image> {

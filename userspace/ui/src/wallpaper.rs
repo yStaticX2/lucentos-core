@@ -3,6 +3,8 @@
 
 use crate::canvas::{Color, Image};
 use crate::glass;
+use crate::living::{self, Fit, Painted};
+use crate::scenes;
 
 /// (Kennung, Anzeigename)
 pub const BUILTIN: &[(&str, &str)] = &[
@@ -166,8 +168,34 @@ fn halve(img: &Image) -> Image {
     out
 }
 
+/// Vorschaubild in `w`×`h`: Szenen im Licht von jetzt
+pub fn preview(name: &str, w: i32, h: i32) -> Image {
+    let Some(mut p) = scenes::is_scene(name).then(|| scenes::paint(name, w, h, crate::time::now_unix(), None)) else {
+        return builtin(name, w, h);
+    };
+    let t = crate::time::now_unix();
+    let local = crate::time::DateTime::from_unix(t + crate::time::Zone::load().offset_at(t) as i64);
+    living::Living::new(&mut p, 0).set_time(&mut p.img, local.hour, local.minute);
+    p.img
+}
+
+/// Lebendiger Hintergrund (eigene Szene oder Bild mit Beschreibung); `None` = steht still
+pub fn living(spec: &str, w: i32, h: i32, unix: i64, lamp: Option<bool>) -> Option<Painted> {
+    if scenes::is_scene(spec) {
+        return Some(scenes::paint(spec, w, h, unix, lamp));
+    }
+    let d = std::fs::read(Some(spec).filter(|s| s.starts_with('/'))?).ok()?;
+    let parts = living::parse(std::str::from_utf8(crate::png::section(&d, b"viTr")?).ok()?);
+    let img = crate::png::decode(&d).filter(|_| !parts.is_empty())?;
+    let fit = Fit::cover(img.w, img.h, w, h);
+    Some(Painted { img: cover(&img, w, h), parts, fit, other: None, lamp_on: true })
+}
+
 /// Hintergrund für die Einstellung (Motiv oder Datei; bei Fehlern Aurora)
 pub fn render(spec: &str, w: i32, h: i32) -> Image {
+    if scenes::is_scene(spec) {
+        return preview(spec, w, h);
+    }
     if spec.starts_with('/') {
         match load_file(spec) {
             Ok(img) => return cover(&img, w, h),

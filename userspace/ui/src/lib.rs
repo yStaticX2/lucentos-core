@@ -26,6 +26,8 @@ pub mod json;
 pub mod png;
 pub mod rows;
 pub mod raster;
+pub mod living;
+pub mod scenes;
 pub mod settings;
 pub mod textedit;
 pub mod wallpaper;

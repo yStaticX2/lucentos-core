@@ -1,3 +1,15 @@
+# Beta v0.7.0: lebendige Hintergründe, auf `beta-0.6`, noch nicht veröffentlicht (21.12.2026)
+
+- `ui/src/living.rs`: stehendes Bild, nur Katze/Uhr/Feuer/Lampe werden neu gerechnet. Beschreibung steckt bei fertigen
+  Bildern im PNG-Abschnitt `viTr` (Text, siehe `parse`). `ui/src/scenes.rs`: drei gemalte Szenen, Licht nach dem echten
+  Sonnenstand (Mitte Deutschlands). `shell/src/live.rs`: Zeitplan; ruht hinter Fenstern, im Vollbild, gesperrt.
+- Gemessen am Mac (1080p): 0,1–0,5 % eines Kerns, 515–893 kleine Teilbilder je Minute.
+- Zwei Bilder des Nutzers sind fremde Werke: NICHT ins öffentliche Repo. Fertig unter `work/hintergruende/` (nur lokal),
+  er kopiert sie nach ~/Bilder/Hintergründe.
+- Bilder prüfen: `LUCENT_SZENEN=ordner` bzw. `LUCENT_LEBEND=bild:ordner cargo test -p lucent-ui`, Vorschau `bild=winterhuette`.
+
+---
+
 # Beta v0.6.3: zur Veröffentlichung freigegeben (21.12.2026)
 
 Der Nutzer meldet mit 0.6.2 weiter schlechte Verbindung und nur gut 1 MB/s in Steam. Ursache offen, er soll

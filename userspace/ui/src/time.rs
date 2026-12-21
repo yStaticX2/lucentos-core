@@ -18,6 +18,14 @@ pub fn ticks() -> u64 {
     TICKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Sekunden seit 1970. Die Vorschau im Browser zeigt immer denselben Abend.
+pub fn now_unix() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    return 1_797_883_200;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 pub struct Zone {
     /// (ab Unix-Zeit, Versatz in Sekunden)
     transitions: Vec<(i64, i32)>,

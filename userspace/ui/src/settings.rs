@@ -14,6 +14,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("appearance.scheme", "dark"),
     ("appearance.accent", "#0A84FF"),
     ("appearance.wallpaper", "aurora"),
+    // Lebendige Hintergründe: Katze und Kaminfeuer bewegen sich
+    ("wallpaper.motion", "true"),
     ("display.scale", "auto"),
     ("display.mode", "auto"),
     ("display.mode_prev", ""),

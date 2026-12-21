@@ -406,6 +406,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 title: "Animationen",
                 rows: vec![
                     row("Animationen", Switch("anim.enabled")),
+                    row("Bewegter Hintergrund", Switch("wallpaper.motion")),
                     row("Geschwindigkeit", Range("anim.speed", 0.5, 2.0, 1, "×")),
                 ],
                 sorted: false,
@@ -2996,9 +2997,9 @@ impl App {
     /// Seite „Hintergrund“ betreten: Vorschaubilder vorbereiten, Galerie laden
     fn open_wallpapers(&mut self) {
         let g = &mut self.gal;
-        for (name, _) in lucent_ui::wallpaper::BUILTIN {
+        for (name, _) in lucent_ui::scenes::SCENES.iter().chain(lucent_ui::wallpaper::BUILTIN) {
             if !g.thumbs.contains_key(*name) {
-                g.thumbs.insert(name.to_string(), lucent_ui::wallpaper::builtin(name, THUMB.0, THUMB.1));
+                g.thumbs.insert(name.to_string(), lucent_ui::wallpaper::preview(name, THUMB.0, THUMB.1));
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3146,6 +3147,10 @@ impl App {
     fn draw_wallpapers(&mut self, cv: &mut Sc, x0: f32, cw: f32, mut y: f32, pal: &Palette) -> f32 {
         self.gal.cells.clear();
         let section = |app: &Self, cv: &mut Sc, y: f32, t: &str| app.text(cv, x0 + 4.0, y + 24.0, t, 13.0, pal.text_dim, true);
+        section(self, cv, y, "Lebendig – mit Tag und Nacht");
+        y += 36.0;
+        let cells = lucent_ui::scenes::SCENES.iter().map(|(id, name)| (WallCell::Builtin(id), name.to_string(), id.to_string())).collect();
+        y += self.wall_grid(cv, x0, cw, y, cells, pal);
         section(self, cv, y, "Eingebaut");
         y += 36.0;
         let cells = lucent_ui::wallpaper::BUILTIN.iter().map(|(id, name)| (WallCell::Builtin(id), name.to_string(), id.to_string())).collect();

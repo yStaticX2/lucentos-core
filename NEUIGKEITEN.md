@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 21.12.2026
+- Lebendige Hintergründe: Sternenzimmer, Stadtblick und Winterhütte. Draußen wird es hell und dunkel wie in echt, die Uhr geht richtig, die Katze atmet und wedelt
+- Klick auf die Lampe im Hintergrund schaltet sie an und aus, Klick auf die Katze streichelt sie
+- Die Bewegung braucht kaum Leistung und ruht hinter Fenstern und in Spielen ganz. Abschalten geht unter Darstellung → Bewegter Hintergrund
 - Kontrollzentrum: zeigt jetzt, ob du mit 5 GHz oder 2,4 GHz verbunden bist, in der Kachel und in der WLAN-Liste
 - WLAN: Die Karte kennt jetzt das Land und nutzt die Funkregeln für Deutschland statt der strengeren Weltregeln
 - Für die Fehlersuche: „lucent-net wlan info“ im Terminal zeigt Funkgeschwindigkeit, Signal und wiederholte Pakete
