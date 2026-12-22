@@ -2595,6 +2595,28 @@ impl Desktop {
         }
     }
 
+    /// Fenster, dessen App den Zeiger gerade festhalten darf (Maussperre in Spielen): vorn, unter
+    /// dem Zeiger und ohne etwas vom Desktop davor. Suche, Fensterwechsel, Bildschirmfoto usw. geben ihn frei.
+    pub fn lockable(&self) -> Option<u32> {
+        if self.lock.is_some()
+            || self.shot.is_some()
+            || self.drag.is_some()
+            || self.mode_confirm.is_some()
+            || self.countdown_open()
+            || self.register_open()
+            || self.switcher_open()
+            || self.news_open()
+            || self.overview_open()
+            || self.sliding()
+            || !matches!(self.overlay, Overlay::None)
+        {
+            return None;
+        }
+        let (x, y) = self.pointer;
+        let w = &self.windows[self.window_at(x, y)?];
+        (self.focused() == Some(w.id) && self.body_rect(w).contains(x as i32, y as i32)).then_some(w.id)
+    }
+
     fn edge_at(&self, x: f32, y: f32) -> Option<(u32, u8)> {
         let band = self.px(6.0);
         let (x, y) = (x as i32, y as i32);

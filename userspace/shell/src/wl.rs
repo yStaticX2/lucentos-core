@@ -33,6 +33,8 @@ const GLOBALS: &[(u32, &str, u32)] = &[
     (9, "wp_viewporter", 1),
     (10, "wp_fractional_scale_manager_v1", 1),
     (11, "wp_cursor_shape_manager_v1", 1),
+    (12, "zwp_relative_pointer_manager_v1", 1),
+    (13, "zwp_pointer_constraints_v1", 1),
 ];
 
 const SERVER_ID_START: u32 = 0xff00_0000;
@@ -217,6 +219,24 @@ enum Obj {
     Frac,
     ShapeManager,
     ShapeDevice,
+    RelManager,
+    RelPointer,
+    Constraints,
+    Constraint(Hold),
+}
+
+/// Maussperre einer App (zwp_locked_pointer_v1 / zwp_confined_pointer_v1)
+#[derive(Clone, Copy)]
+struct Hold {
+    surface: u32,
+    /// true: Zeiger steht still, nur Bewegungen zählen; false: Zeiger bleibt im Fenster
+    lock: bool,
+    /// Gilt nur einmal (oneshot), nach dem Freigeben nicht wieder
+    once: bool,
+    /// Verbraucht (oneshot) oder Oberfläche weg
+    over: bool,
+    /// Wo der Zeiger nach dem Freigeben stehen soll (Oberflächenkoordinaten)
+    hint: Option<(f32, f32)>,
 }
 
 fn kind(o: &Obj) -> &'static str {
@@ -254,6 +274,10 @@ fn kind(o: &Obj) -> &'static str {
         Obj::Frac => "frac",
         Obj::ShapeManager => "shape_manager",
         Obj::ShapeDevice => "shape_device",
+        Obj::RelManager => "rel_manager",
+        Obj::RelPointer => "rel_pointer",
+        Obj::Constraints => "constraints",
+        Obj::Constraint(_) => "constraint",
     }
 }
 
@@ -288,6 +312,10 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("frac", 0)
             | ("shape_manager", 0)
             | ("shape_device", 0)
+            | ("rel_manager", 0)
+            | ("rel_pointer", 0)
+            | ("constraints", 0)
+            | ("constraint", 0)
     )
 }
 
@@ -354,6 +382,12 @@ pub struct Server {
     pointer_focus: Option<(u32, u32)>,
     /// Gewünschte Zeigerform der App unter dem Zeiger (siehe cursor.rs)
     pub pointer_shape: u32,
+    /// Wirksame Maussperre: (Client, Objekt, Fenster, Zeiger steht still)
+    hold: Option<(u32, u32, u32, bool)>,
+    /// Bewegung seit der letzten Meldung: beschleunigt (logisch) und roh
+    rel: [f32; 4],
+    /// Zeiger soll nach dem Freigeben hierhin (Bildschirmpunkt)
+    warp: Option<(f32, f32)>,
     /// Fenster mit Tastaturfokus (Toplevel)
     keyboard_focus: Option<u32>,
     /// Oberfläche, die gerade Tasten bekommt (bei offenem Menü das Popup)
@@ -414,7 +448,12 @@ impl Server {
         lsys::bind_unix(fd, &path).map_err(|e| format!("{path}: {e}"))?;
         lsys::listen(fd, 16).map_err(|e| e.to_string())?;
         std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-        Ok(Server {
+        Ok(Server::on(fd, w, h, refresh))
+    }
+
+    /// Server auf einem schon lauschenden Socket
+    fn on(fd: i32, w: i32, h: i32, refresh: u32) -> Server {
+        Server {
             listen_fd: fd,
             clients: Vec::new(),
             serial: 1,
@@ -423,6 +462,9 @@ impl Server {
             next_client_id: 1,
             pointer_focus: None,
             pointer_shape: 1,
+            hold: None,
+            rel: [0.0; 4],
+            warp: None,
             keyboard_focus: None,
             kb_target: None,
             depressed: 0,
@@ -441,7 +483,7 @@ impl Server {
             scale: 1.0,
             spare: None,
             x: XState { listen: -1, ..Default::default() },
-        })
+        }
     }
 
     /// Physisch → logisch
@@ -857,6 +899,28 @@ impl Server {
                 }
             }
 
+            // ---------------------------------------------------------- Maussperre
+            ("rel_manager", 1) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::RelPointer, v: ver });
+            }
+            // 1 sperren, 2 im Fenster halten. Der gewünschte Bereich (region) wird nicht
+            // beachtet, es gilt das ganze Fenster.
+            ("constraints", op @ (1 | 2)) => {
+                let (id, surface, _pointer, _region, lifetime) = (r.u(), r.u(), r.u(), r.u(), r.u());
+                if c.objs.values().any(|e| matches!(&e.o, Obj::Constraint(h) if h.surface == surface && !h.over)) {
+                    return self.fail(ci, m.obj, "Zeiger für diese Oberfläche schon festgehalten");
+                }
+                c.objs.insert(id, Ent { o: Obj::Constraint(Hold { surface, lock: op == 1, once: lifetime == 1, over: false, hint: None }), v: ver });
+            }
+            ("constraint", 1) => {
+                if let Some(Ent { o: Obj::Constraint(h), .. }) = c.objs.get_mut(&m.obj) {
+                    if h.lock {
+                        h.hint = Some((r.fixed() as f32, r.fixed() as f32));
+                    }
+                }
+            }
+
             // ---------------------------------------------------------- Eingabe
             ("seat", 0) => {
                 let id = r.u();
@@ -1194,6 +1258,8 @@ impl Server {
             9 => Obj::Viewporter,
             10 => Obj::FracManager,
             11 => Obj::ShapeManager,
+            12 => Obj::RelManager,
+            13 => Obj::Constraints,
             _ => return,
         };
         c.objs.insert(id, Ent { o, v });
@@ -1214,6 +1280,12 @@ impl Server {
                     self.unmap_window(w, desk, now);
                 }
                 self.popups.retain(|&p| p != (cid, id));
+                // Die Nummer kann eine neue Oberfläche bekommen: alte Sperren gelten nicht weiter
+                for e in self.clients[ci].objs.values_mut() {
+                    if let Obj::Constraint(h) = &mut e.o {
+                        h.over |= h.surface == id;
+                    }
+                }
                 if self.pointer_focus == Some((cid, id)) {
                     self.pointer_focus = None;
                 }
@@ -1268,6 +1340,19 @@ impl Server {
                     self.own = self.backup.take();
                     if let Some(ti) = self.kb_target.and_then(|t| self.ci(t.0)) {
                         self.offer_selection(ti);
+                    }
+                }
+            }
+            "constraint" => {
+                let c = &self.clients[ci];
+                if let Some((_, _, win, _)) = self.hold.filter(|h| (h.0, h.1) == (c.id, id)) {
+                    self.hold = None;
+                    if let Some(Ent { o: Obj::Constraint(Hold { surface, hint: Some((x, y)), .. }), .. }) = c.objs.get(&id) {
+                        let g = c.surf(*surface).and_then(|s| s.geo).unwrap_or_default();
+                        if let Some(b) = desk.body_of(win) {
+                            let (x, y) = (b.x as f32 + (x - g.x as f32) * self.scale, b.y as f32 + (y - g.y as f32) * self.scale);
+                            self.warp = Some(inside(b, x, y));
+                        }
                     }
                 }
             }
@@ -2221,8 +2306,90 @@ impl Server {
         if entering {
             self.pointer_send(win, |_, _, _| vec![]);
         } else {
+            // Rohe Bewegung gehört in dieselbe Meldung wie die neue Stelle
+            self.send_relative(target.0);
             self.pointer_send(win, |_, t, _| vec![(2, Args::new().u(t).fixed(sx as f64).fixed(sy as f64))]);
         }
+        self.rel = [0.0; 4];
+    }
+
+    // ------------------------------------------------------------------ Maussperre
+
+    /// Bewegung merken (beschleunigt in Bildschirmpunkten, dahinter roh)
+    pub fn moved_by(&mut self, dx: f32, dy: f32, rx: f32, ry: f32) {
+        for (a, v) in self.rel.iter_mut().zip([dx / self.scale, dy / self.scale, rx, ry]) {
+            *a += v;
+        }
+    }
+
+    /// Gemerkte Bewegung melden (ohne Abschluss durch wl_pointer.frame)
+    fn send_relative(&mut self, ci: usize) {
+        let v = std::mem::take(&mut self.rel);
+        if v == [0.0; 4] {
+            return;
+        }
+        let us = self.start.elapsed().as_micros() as u64;
+        let c = &mut self.clients[ci];
+        for (p, _) in c.ids(|o| matches!(o, Obj::RelPointer)) {
+            let a = Args::new().u((us >> 32) as u32).u(us as u32);
+            c.conn.send(p, 0, v.iter().fold(a, |a, &x| a.fixed(x as f64)));
+        }
+    }
+
+    /// Hält eine App den Zeiger an? Dann bekommt sie die gemerkte Bewegung und er bleibt stehen.
+    pub fn locked_motion(&mut self) -> bool {
+        let Some((cid, _, win, true)) = self.hold else { return false };
+        let Some(ci) = self.ci(cid) else { return false };
+        self.send_relative(ci);
+        self.pointer_send(win, |_, _, _| vec![]);
+        true
+    }
+
+    /// Zeiger im Fenster halten, falls die App das will
+    pub fn confine(&self, desk: &Desktop, x: f32, y: f32) -> (f32, f32) {
+        match self.hold.and_then(|h| desk.body_of(h.2)) {
+            Some(b) => inside(b, x, y),
+            None => (x, y),
+        }
+    }
+
+    /// Stelle, an die der Zeiger nach dem Freigeben springt
+    pub fn take_warp(&mut self) -> Option<(f32, f32)> {
+        self.warp.take()
+    }
+
+    /// Maussperren wirksam machen oder aufheben: nur für das Fenster vorn unter dem Zeiger.
+    pub fn sync_hold(&mut self, desk: &Desktop) {
+        let want = desk.lockable().and_then(|win| {
+            let &(cid, sid) = self.windows.get(&win)?;
+            if self.pointer_focus != Some((cid, sid)) || self.keyboard_focus != Some(win) {
+                return None;
+            }
+            let c = &self.clients[self.ci(cid)?];
+            c.objs.iter().find_map(|(id, e)| match &e.o {
+                Obj::Constraint(h) if h.surface == sid && !h.over => Some((cid, *id, win, h.lock)),
+                _ => None,
+            })
+        });
+        if want == self.hold {
+            return;
+        }
+        if let Some((cid, id, ..)) = self.hold.take() {
+            if let Some(ci) = self.ci(cid) {
+                let c = &mut self.clients[ci];
+                if let Some(Ent { o: Obj::Constraint(h), .. }) = c.objs.get_mut(&id) {
+                    h.over |= h.once;
+                    c.conn.send(id, 1, Args::new());
+                }
+            }
+        }
+        if let Some((cid, id, ..)) = want {
+            if let Some(ci) = self.ci(cid) {
+                self.clients[ci].conn.send(id, 0, Args::new());
+                self.hold = want;
+            }
+        }
+        self.rel = [0.0; 4];
     }
 
     pub fn button(&mut self, win: u32, btn: u16, pressed: bool) {
@@ -2246,6 +2413,12 @@ impl Server {
             out
         });
     }
+}
+
+/// Nächster Punkt im Rechteck
+fn inside(r: Rect, x: f32, y: f32) -> (f32, f32) {
+    let (x0, y0) = (r.x as f32, r.y as f32);
+    (x.clamp(x0, x0 + (r.w - 1).max(0) as f32), y.clamp(y0, y0 + (r.h - 1).max(0) as f32))
 }
 
 /// Pufferinhalt in ein eigenes Bild kopieren.
@@ -2336,6 +2509,103 @@ fn compose(c: &Client, root: u32, scale: f32) -> Option<Rc<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Meldungen des Servers an die App: (Objekt, Ereignis, Werte)
+    fn got(s: &mut Server, app: &mut Conn) -> Vec<(u32, u16, Vec<i32>)> {
+        s.flush_all();
+        app.fill();
+        std::iter::from_fn(|| app.next()).map(|m| (m.obj, m.op, m.data.chunks(4).map(|b| i32::from_ne_bytes(b.try_into().unwrap())).collect())).collect()
+    }
+
+    fn ask(s: &mut Server, d: &mut Desktop, obj: u32, op: u16, a: Args) {
+        s.request(0, Msg { obj, op, data: a.buf }, d, 0);
+    }
+
+    #[test]
+    fn maussperre() {
+        use std::os::fd::IntoRawFd;
+        const POINTER: u32 = 6;
+        const REL: u32 = 7;
+        const LOCK: u32 = 8;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        for x in [&a, &b] {
+            x.set_nonblocking(true).unwrap();
+        }
+        let mut app = Conn::new(b.into_raw_fd());
+        let mut d = Desktop::new(1280, 800, "");
+        let mut s = Server::on(-1, 1280, 800, 60);
+        let win = d.add_window("Spiel", "spiel", 400, 300, false, 0);
+        d.finish_animations();
+        let mut objs = HashMap::new();
+        for (id, o) in [(1, Obj::Display), (2, Obj::Surface(Box::default())), (3, Obj::Seat), (4, Obj::RelManager), (5, Obj::Constraints), (POINTER, Obj::Pointer)] {
+            objs.insert(id, Ent { o, v: 7 });
+        }
+        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, next_server_id: SERVER_ID_START });
+        s.windows.insert(win, (1, 2));
+        s.keyboard_focus = Some(win);
+        ask(&mut s, &mut d, 4, 1, Args::new().u(REL).u(POINTER));
+
+        let body = d.body_of(win).unwrap();
+        d.pointer_motion(body.x as f32 + 50.0, body.y as f32 + 50.0);
+        s.motion(win, 50.0, 50.0);
+        got(&mut s, &mut app);
+
+        // Ohne Sperre: Bewegung und neue Stelle in einer Meldung
+        s.moved_by(3.0, 0.0, 2.0, 0.0);
+        assert!(!s.locked_motion());
+        s.motion(win, 53.0, 50.0);
+        assert_eq!(got(&mut s, &mut app).iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(REL, 0), (POINTER, 2), (POINTER, 5)]);
+
+        // Dauerhaft sperren: der Zeiger steht, nur die Bewegung kommt an (24.8-Festkomma)
+        ask(&mut s, &mut d, 5, 1, Args::new().u(LOCK).u(2).u(POINTER).u(0).u(2));
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 0, vec![])]);
+        s.moved_by(5000.0, -4.0, 2500.0, -2.0);
+        assert!(s.locked_motion());
+        let m = got(&mut s, &mut app);
+        assert_eq!((m[0].0, m[0].1, &m[0].2[2..]), (REL, 0, &[5000 * 256, -4 * 256, 2500 * 256, -2 * 256][..]));
+        assert_eq!((m.len(), m[1].0, m[1].1), (2, POINTER, 5));
+
+        // Bildschirmfoto davor: frei; danach wieder gesperrt
+        d.shot_begin(0);
+        s.sync_hold(&d);
+        assert!(!s.locked_motion());
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 1, vec![])]);
+        d.key(1, true, 0);
+        d.key(1, false, 0);
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 0, vec![])]);
+
+        // Anderes Fenster vorn: frei
+        let other = d.add_window("Anderes", "anderes", 100, 100, false, 0);
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 1, vec![])]);
+        d.remove_window(other, 0);
+        d.finish_animations();
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 0, vec![])]);
+
+        // Spiel gibt frei und nennt die Stelle für den Zeiger
+        ask(&mut s, &mut d, LOCK, 1, Args::new().fixed(200.0).fixed(150.0));
+        ask(&mut s, &mut d, LOCK, 0, Args::new());
+        assert_eq!(s.take_warp(), Some((body.x as f32 + 200.0, body.y as f32 + 150.0)));
+        s.sync_hold(&d);
+        assert!(!s.locked_motion());
+
+        // Nur im Fenster halten, einmalig: am Rand ist Schluss, nach dem Freigeben vorbei
+        got(&mut s, &mut app);
+        ask(&mut s, &mut d, 5, 2, Args::new().u(LOCK).u(2).u(POINTER).u(0).u(1));
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 0, vec![])]);
+        assert!(!s.locked_motion());
+        assert_eq!(s.confine(&d, -50.0, 5000.0), (body.x as f32, (body.bottom() - 1) as f32));
+        d.shot_begin(0);
+        s.sync_hold(&d);
+        d.key(1, true, 0);
+        s.sync_hold(&d);
+        assert_eq!(got(&mut s, &mut app), [(LOCK, 1, vec![])]);
+        assert_eq!(s.confine(&d, -50.0, 5000.0), (-50.0, 5000.0));
+    }
 
     #[test]
     fn popup_position() {

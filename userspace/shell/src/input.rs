@@ -32,8 +32,8 @@ const BTN_TOOL_TRIPLETAP: u16 = 0x14e;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    /// Relative Bewegung in Pixeln
-    Motion(f32, f32),
+    /// Relative Bewegung in Pixeln, dahinter roh (ohne Tempo und Beschleunigung) für Spiele
+    Motion(f32, f32, f32, f32),
     /// Absolute Position, 0..1
     Absolute(f32, f32),
     Button(u16, bool),
@@ -344,7 +344,7 @@ impl Device {
             Kind::Mouse => {
                 if self.dx != 0.0 || self.dy != 0.0 {
                     let (dx, dy) = accelerate(self.dx, self.dy, speed);
-                    out.push(Event::Motion(dx, dy));
+                    out.push(Event::Motion(dx, dy, self.dx, self.dy));
                 }
                 self.push_scroll(natural, out);
             }
@@ -370,7 +370,7 @@ impl Device {
                                 out.push(Event::Scroll(mx / 12.0 * f, my / 12.0 * f));
                             } else {
                                 let (dx, dy) = accelerate(mx, my, speed);
-                                out.push(Event::Motion(dx, dy));
+                                out.push(Event::Motion(dx, dy, mx, my));
                             }
                         }
                         self.last = Some((x, y));

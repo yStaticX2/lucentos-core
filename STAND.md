@@ -1,3 +1,13 @@
+# Branch `maussperre` (22.12.2026): Maussperre für Spiele, noch nicht veröffentlicht
+
+- `shell/src/wl.rs`: `zwp_relative_pointer_manager_v1` und `zwp_pointer_constraints_v1` (sperren und im Fenster halten), Zustand in `hold`, `sync_hold`.
+  Gilt nur für das Fenster vorn unter dem Zeiger (`Desktop::lockable`), alles vom Desktop davor gibt die Maus frei.
+  Rohe Bewegung kommt aus `input.rs` (`Event::Motion`, Werte 3 und 4). Der gewünschte Bereich (region) wird nicht beachtet.
+- Kopfloser Betrieb: neue Befehle `rel DX DY` (wie eine echte Maus) und `pos` (Zeiger und Form). Test `maussperre`.
+- Geprüft: Tests (mit leerem HOME, sonst stören eigene Einstellungen), Cozy World über Xwayland im kopflosen Betrieb (Vollbild und Fenster, Spielmenü, Suche, Fensterwechsel). Offen: am PC mit echter Maus.
+
+---
+
 # Beta v0.8.7: Bilder-App, iCloud-Uploads, WLAN-Grund, leichter Schlaf (22.12.2026): veröffentlicht
 
 - App-Register: `shell/src/register.rs` `register_button`, nur Linksklick, bleibt nach dem Loslassen offen (Test `klicks`).
@@ -118,7 +128,7 @@ Alt+Tab öffnen 14,6 ms, Mission Control 8,1 ms.
 - Mac-Builds bleiben pausiert.
 
 ## Später (nicht bestellt)
-Maussperre für Shooter, FreeSync, Spielmodus mit FPS-Anzeige, Nachtlicht. Beim Nutzer noch zu prüfen:
+FreeSync, Spielmodus mit FPS-Anzeige, Nachtlicht. Beim Nutzer noch zu prüfen:
 Ruhemodus und Aufwecken, DualSense, GPU-Werte, Mail mit echtem Konto.
 
 ---
