@@ -605,6 +605,9 @@ impl Desktop {
         let dock = self.dock_rect();
         if pressed && dock.contains(xi, yi) {
             let on_button = self.dock_items().into_iter().any(|i| i.kind == BarKind::Register && i.rect.contains(xi, yi));
+            if on_button && code != 0x110 {
+                return true;
+            }
             self.close_register(now, false);
             return on_button;
         }
@@ -643,7 +646,9 @@ impl Desktop {
             self.damage_all();
             return true;
         }
-        let moved = r.drag.take().map_or(0.0, |d| d.2);
+        // Gedrückt wurde woanders: auf dem Knopf im Dock (der es gerade geöffnet hat), im Suchfeld
+        // oder am Umschalter. Dieses Loslassen ist kein Klick ins Leere.
+        let Some((_, _, moved)) = r.drag.take() else { return true };
         if r.view == View::Hive {
             // Zurück in den erlaubten Bereich federn
             let (px, py) = (r.pan.0.value(now), r.pan.1.value(now));
@@ -981,6 +986,42 @@ mod tests {
             d.register_tick(t);
         }
         assert!(d.register.is_none());
+    }
+
+    #[test]
+    fn klicks() {
+        const LEFT: u16 = 0x110;
+        const RIGHT: u16 = 0x111;
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        let mid = |r: Rect| ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        let knob = mid(d.dock_items().into_iter().find(|i| i.kind == BarKind::Register).unwrap().rect);
+        let mut now = 1000;
+        let mut click = |d: &mut Desktop, at: (f32, f32), code: u16| {
+            d.pointer = (at.0 as _, at.1 as _);
+            d.button(code, true, now);
+            d.button(code, false, now + 80);
+            now += 1000;
+            d.register_tick(now);
+        };
+        click(&mut d, knob, RIGHT);
+        assert!(!d.register_open(), "Rechtsklick öffnet nicht");
+        click(&mut d, knob, LEFT);
+        assert!(d.register_open(), "bleibt nach dem Loslassen offen");
+        click(&mut d, knob, RIGHT);
+        assert!(d.register_open(), "Rechtsklick schließt auch nicht");
+        let at = mid(d.reg_search_rect());
+        click(&mut d, at, LEFT);
+        assert!(d.register_open(), "Klick ins Suchfeld");
+        let sw = d.reg_switch_rect();
+        click(&mut d, ((sw.x + sw.w - 8) as f32, (sw.y + sw.h / 2) as f32), LEFT);
+        assert!(d.register_open(), "Klick auf den Umschalter");
+        assert_eq!(d.register.as_ref().unwrap().view, View::Hive);
+        click(&mut d, knob, LEFT);
+        assert!(!d.register_open(), "zweiter Klick schließt");
+        click(&mut d, knob, LEFT);
+        assert!(d.register_open());
+        click(&mut d, (6.0, 400.0), LEFT);
+        assert!(!d.register_open(), "Klick ins Leere schließt");
     }
 
     #[test]

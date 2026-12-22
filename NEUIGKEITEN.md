@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 22.12.2026
+- App-Register: Bleibt nach einem Linksklick offen, auch wenn du die Maustaste loslässt. Es geht nur noch mit links auf, und Klicks ins Suchfeld oder auf die Ansichten schließen es nicht mehr
 - Ruhemodus: Wacht der PC sofort wieder auf, merkt VitreOS das jetzt zuverlässig, schläft erneut ein und schaltet störende Wecker ab. Vorher hielt es das Aufwachen für gewollt, weil schon das Einschlafen ein paar Sekunden dauert
 - Der Bericht zeigt jetzt, wie lange BIOS und Startmenü beim Einschalten brauchen und was den PC aus dem Ruhemodus geweckt hat
 

@@ -1,3 +1,11 @@
+# Beta v0.8.7: App-Register nur mit Linksklick (22.12.2026): fertig, noch nicht veröffentlicht
+
+- `shell/src/register.rs` `register_button`: Das Loslassen des öffnenden Klicks galt als Klick ins Leere und schloss das Register,
+  ebenso bei Suchfeld und Umschalter. Jetzt zählt nur ein Loslassen, dessen Drücken im Register begann. Rechtsklick auf den Knopf tut nichts.
+- Test `klicks`. Shell-Tests, Linux- und Web-Prüfung am Mac grün, CI steht noch aus.
+
+---
+
 # Beta v0.8.6: Ruhemodus, davor 0.8.5 und 0.8.1 (22.12.2026): veröffentlicht
 
 - 0.8.6 Ruhemodus (`init/src/ruhe.rs`): Es zählt nur noch die echte Schlafzeit (BOOTTIME minus MONOTONIC), unter 5 s gilt als zu früh.

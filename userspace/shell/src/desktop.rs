@@ -3674,7 +3674,12 @@ impl Desktop {
                     }
                 }
                 BarKind::Search => self.open_search(now),
-                BarKind::Register => self.toggle_register(now),
+                // Nur mit links, andere Tasten tun hier nichts
+                BarKind::Register => {
+                    if code == 0x110 {
+                        self.toggle_register(now);
+                    }
+                }
                 BarKind::Clock => self.open_quick(QuickKind::Center, now),
                 BarKind::Menu(m) => self.open_menu_of(m, now),
                 BarKind::TrayApp(i) if code == 0x111 => {
