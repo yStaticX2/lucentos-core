@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 22.12.2026
+- Spiele: Die Maus stößt beim Umschauen nicht mehr an den Bildschirmrand, die Kamera dreht sich frei weiter. Im Spielmenü, bei der Suche und beim Fensterwechsel ist der Zeiger wieder da
 - Dock: Downloads und Papierkorb öffnen sich nur noch einmal. Ist das Fenster schon offen, kommt es nach vorn
 - Neue App „Bilder“: Doppelklick auf ein Foto in „Dateien“ öffnet es. Mit den Pfeiltasten blätterst du durch den Ordner, das Mausrad vergrößert unter dem Zeiger, Ziehen verschiebt, Doppelklick zeigt die volle Größe und R dreht. Handyfotos stehen gleich richtig herum
 - iCloud Drive: „Dateien“ zeigt jetzt, was gerade hochlädt (Pfeil mit Balken) und was noch wartet (Uhr). Links in der Seitenleiste steht, wie viele Dateien noch offen sind. Wirkt, sobald iCloud Drive neu verbunden wurde, also nach dem nächsten Start

@@ -392,6 +392,8 @@ fn run() -> Result<(), String> {
     let mut direct = false;
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
+    // Letzte Stelle von Tablets und USB-Zeigern, für die Bewegung bei Maussperre
+    let mut abs_last = desk.pointer;
 
     // Bis dahin gelten Tastendrücke als Wecken aus dem Ruhemodus
     let mut wake_until = 0u64;
@@ -565,21 +567,37 @@ fn run() -> Result<(), String> {
         }
 
         let mut moved = false;
+        if let Some((x, y)) = server.take_warp() {
+            // Spiel gibt die Maus frei: Zeiger dorthin, wo es ihn haben will
+            moved = true;
+            desk.pointer_motion(x, y);
+            drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
+        }
         if !events.is_empty() && desk.activity(now) {
             drm.set_screen(true);
             drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
         }
         for ev in events.drain(..) {
             match ev {
-                input::Event::Motion(dx, dy) => {
+                input::Event::Motion(dx, dy, rx, ry) => {
+                    if !move_pointer(&mut desk, &mut server, (dx, dy), (rx, ry)) {
+                        continue;
+                    }
                     moved = true;
-                    let (x, y) = desk.pointer;
-                    desk.pointer_motion(x + dx, y + dy);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
                 }
                 input::Event::Absolute(nx, ny) => {
+                    let to = (nx * desk.w as f32, ny * desk.h as f32);
+                    let (px, py) = std::mem::replace(&mut abs_last, to);
+                    let d = (to.0 - px, to.1 - py);
+                    server.moved_by(d.0, d.1, d.0, d.1);
+                    server.sync_hold(&desk);
+                    if server.locked_motion() {
+                        continue;
+                    }
                     moved = true;
-                    desk.pointer_motion(nx * desk.w as f32, ny * desk.h as f32);
+                    let (x, y) = server.confine(&desk, to.0, to.1);
+                    desk.pointer_motion(x, y);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
                 }
                 input::Event::Button(code, pressed) => {
@@ -729,6 +747,7 @@ fn run() -> Result<(), String> {
         if moved && !over_window {
             server.pointer_leave_all();
         }
+        server.sync_hold(&desk);
         server.flush_all();
     }
 }
@@ -799,9 +818,23 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
     over_window
 }
 
+/// Maus bewegen. Hält ein Spiel den Zeiger fest, bekommt es nur die Bewegung (false: er steht still).
+fn move_pointer(desk: &mut Desktop, server: &mut wl::Server, d: (f32, f32), raw: (f32, f32)) -> bool {
+    server.moved_by(d.0, d.1, raw.0, raw.1);
+    // Vorher prüfen: Eine Taste im selben Schwung kann gerade ein Menü geöffnet haben
+    server.sync_hold(desk);
+    if server.locked_motion() {
+        return false;
+    }
+    let (x, y) = desk.pointer;
+    let (x, y) = server.confine(desk, x + d.0, y + d.1);
+    desk.pointer_motion(x, y);
+    true
+}
+
 /// Kopfloser Betrieb für Tests: Wayland-Server ohne Grafikkarte und Eingabegeräte.
 /// Befehle kommen zeilenweise über stdin:
-///   shot NAME | move X Y | click X Y | key CODE | down CODE | up CODE | quit
+///   shot NAME | move X Y | rel DX DY | pos | click X Y | key CODE | down CODE | up CODE | quit
 fn headless(args: &[String]) -> Result<(), String> {
     let (w, h) = args
         .first()
@@ -890,6 +923,9 @@ fn headless(args: &[String]) -> Result<(), String> {
                         moved = true;
                         desk.pointer_motion(num(1), num(2));
                     }
+                    // Wie eine echte Maus: relative Bewegung
+                    Some("rel") => moved |= move_pointer(&mut desk, &mut server, (num(1), num(2)), (num(1), num(2))),
+                    Some("pos") => eprintln!("lucent-shell: Zeiger {} {}, Form {}", desk.pointer.0, desk.pointer.1, desk.cursor_shape(server.pointer_shape)),
                     Some("click") => {
                         moved = true;
                         desk.pointer_motion(num(1), num(2));
@@ -918,6 +954,10 @@ fn headless(args: &[String]) -> Result<(), String> {
             }
         }
         server.dispatch(&fds[1..], &mut desk, now);
+        if let Some((x, y)) = server.take_warp() {
+            moved = true;
+            desk.pointer_motion(x, y);
+        }
         let over = handle_actions(&mut desk, &mut server, now, &mut |desk, a| match a {
             Action::Launch(exec) => apps::launch(&exec),
             Action::Shot => desk.shot_begin(now),
@@ -931,6 +971,7 @@ fn headless(args: &[String]) -> Result<(), String> {
         if moved && !over {
             server.pointer_leave_all();
         }
+        server.sync_hold(&desk);
         server.flush_all();
     }
 }
