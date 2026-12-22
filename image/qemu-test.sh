@@ -161,7 +161,7 @@ NETZ=$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")
 mon "system_wakeup"
 for _ in $(seq 40); do grep -a -q "lucent-init: zu früh aufgewacht" "$DIR/serial.log" && zustand | grep -q suspended && break; sleep 1; done
 zustand | grep -q suspended && echo "wieder eingeschlafen" >> "$DIR/ruhe.txt"
-# Länger als die 8 Sekunden, ab denen ein Wecken als gewollt gilt
+# Länger als die 5 Sekunden Schlaf, ab denen ein Wecken als gewollt gilt
 sleep 11
 mon "system_wakeup"
 for _ in $(seq 40); do [ "$(grep -a -c "lucent-net: eth0: 10.0.2.15/24" "$DIR/serial.log")" -gt "$NETZ" ] && break; sleep 1; done

@@ -87,8 +87,10 @@ fn woke(before: &HashMap<String, u64>) -> String {
     if v.is_empty() { "unbekannt".into() } else { v.join(", ") }
 }
 
-/// Wer so früh aufwacht, wurde nicht vom Benutzer geweckt
-const TOO_SOON: u64 = 8;
+/// Wer nach so kurzem Schlaf aufwacht, wurde nicht vom Benutzer geweckt. Gezählt wird nur die
+/// Zeit im Schlaf selbst: Einschlafen und Aufwachen dauern mit zwei Grafikkarten oft mehrere
+/// Sekunden, und ein PC, der sofort zurückkommt, sah sonst wie richtig geschlafen aus.
+const TOO_SOON: u64 = 5;
 /// Schlafen bis zum Aufwachen. `Ok(Some(…))`: Die Tastatur musste als Wecker abgeschaltet werden
 /// (mit Grund). `Err`: ging nicht, oder der PC kam sofort zurück.
 pub fn sleep() -> Result<Option<String>, String> {
@@ -101,9 +103,9 @@ pub fn sleep() -> Result<Option<String>, String> {
         let off = restrict(Path::new("/sys/class/wakeup"), &if typing { chain.clone() } else { HashSet::new() });
         log(&format!("Ruhemodus ({}, {} Tastaturen wecken, abgeschaltete Wecker: {})", read("/sys/power/mem_sleep".into()), if typing { n } else { 0 }, off.join(" ")));
         let before = counts();
-        let secs = suspend()?;
+        let (secs, total) = suspend()?;
         let who = woke(&before);
-        log(&format!("aufgewacht nach {secs} s durch: {who}"));
+        log(&format!("aufgewacht nach {secs} s Schlaf ({total} s mit Ein- und Aufwachen) durch: {who}"));
         if secs >= TOO_SOON {
             return Ok((n == 0 || !typing).then(|| if n == 0 { "keine USB-Tastatur gefunden".into() } else { why }));
         }
@@ -117,15 +119,27 @@ pub fn sleep() -> Result<Option<String>, String> {
     Err(format!("geweckt {why}"))
 }
 
-/// Einschlafen; liefert die Dauer in Sekunden
-fn suspend() -> Result<u64, String> {
+/// Sekunden seit dem Start: (mit Ruhezeit, ohne Ruhezeit)
+fn clocks() -> (f64, f64) {
+    let s = |t: lsys::Timespec| t.sec as f64 + t.nsec as f64 / 1e9;
+    (s(lsys::clock_gettime(lsys::CLOCK_BOOTTIME)), s(lsys::clock_gettime(lsys::CLOCK_MONOTONIC)))
+}
+
+/// Wie lange wirklich geschlafen wurde: Die eine Uhr läuft im Schlaf weiter, die andere steht
+fn slept(before: (f64, f64), after: (f64, f64)) -> u64 {
+    ((after.0 - before.0) - (after.1 - before.1)).max(0.0) as u64
+}
+
+/// Einschlafen; liefert (Sekunden im Schlaf, Sekunden insgesamt)
+fn suspend() -> Result<(u64, u64), String> {
     lsys::sync();
     let start = SystemTime::now();
+    let c0 = clocks();
     let mut err = String::new();
     // Der erste Versuch kann an einem Ereignis scheitern, das gerade noch eintrifft (Taste losgelassen)
     for i in 0..3 {
         match std::fs::write("/sys/power/state", "mem") {
-            Ok(()) => return Ok(start.elapsed().unwrap_or_default().as_secs()),
+            Ok(()) => return Ok((slept(c0, clocks()), start.elapsed().unwrap_or_default().as_secs())),
             Err(e) => {
                 err = format!("fehler {} ({})", e, read("/sys/power/suspend_stats/last_failed_dev".into()).lines().next().unwrap_or(""));
                 log(&format!("Ruhemodus, Versuch {}: {err}", i + 1));
@@ -136,9 +150,34 @@ fn suspend() -> Result<u64, String> {
     Err(err)
 }
 
+/// Wie lange BIOS und Startmenü gebraucht haben (ACPI-Tabelle FPDT, Zeiten ab dem Einschalten)
+pub fn firmware_times() -> Option<String> {
+    let ns = |n: &str| read(Path::new("/sys/firmware/acpi/fpdt/boot").join(n)).parse::<u64>().ok();
+    let (load, launch, exit) = (ns("bootloader_load_ns")?, ns("bootloader_launch_ns")?, ns("exitbootservice_start_ns")?);
+    Some(format_times(load, launch, exit))
+}
+
+fn format_times(load: u64, launch: u64, exit: u64) -> String {
+    let s = |v: u64| format!("{:.1}", v as f64 / 1e9).replace('.', ",");
+    format!("Startzeit: BIOS {} s, Startmenü und Kernel laden {} s", s(load), s(exit.saturating_sub(launch)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startzeit() {
+        assert_eq!(format_times(31_400_000_000, 31_500_000_000, 37_250_000_000), "Startzeit: BIOS 31,4 s, Startmenü und Kernel laden 5,8 s");
+    }
+
+    #[test]
+    fn schlafzeit() {
+        // 9 s vergangen, davon 2 s wach (Einschlafen, Aufwachen): 7 s geschlafen
+        assert_eq!(slept((100.0, 100.0), (109.0, 102.0)), 7);
+        // Sofort wieder wach, aber Grafikkarten brauchten 9 s: kein Schlaf
+        assert_eq!(slept((100.0, 100.0), (109.0, 109.0)), 0);
+    }
 
     #[test]
     fn nur_tastaturen_wecken() {

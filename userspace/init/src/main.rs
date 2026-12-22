@@ -46,6 +46,9 @@ fn main() {
     mount_early();
     attach_console();
     log("LucentOS Core startet");
+    if let Some(s) = ruhe::firmware_times() {
+        log(&s);
+    }
 
     let _ = lsys::sethostname("lucentos");
     // Vor den Rechten zuhören: was dazwischen auftaucht (Maus, Tastatur), käme sonst nie dran

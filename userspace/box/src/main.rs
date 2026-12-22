@@ -1006,6 +1006,8 @@ t Prozessor 15 'grep -m1 "model name" /proc/cpuinfo; cd /sys/devices/system/cpu/
 t Last 5 'cat /proc/loadavg; grep -H . /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory; ps -eo pcpu,etimes,stat,comm --sort=-pcpu | head -8'
 t Datenträger 30 'd=$(findmnt -no SOURCE -T "$HOME" | sed "s/\\[.*//"); n=$(basename "$d"); p=$(readlink -f /sys/class/block/$n); [ -e "$p/partition" ] && p=$(dirname "$p"); echo "$d auf $p"; grep -H . "$p/queue/rotational" "$p/queue/scheduler" "$p/device/model" "$p/device/transport"; f=$(find "$HOME/.local/share/flatpak" -type f -size +40M | head -1); [ -n "$f" ] && dd if="$f" of=/dev/null bs=1M count=300 iflag=direct'
 t Grafik 5 'ls -l /dev/dri; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done'
+t Startzeit 5 'dmesg | grep -E "lucent-init: (LucentOS Core startet|Startzeit)"; grep -hE "bereit" /run/log/shell.log 2>/dev/null | head -3; uptime -s'
+t Ruhemodus 5 'cat /sys/power/mem_sleep; dmesg | grep -E "lucent-init: (Ruhemodus|aufgewacht|zu früh)|PM: (suspend|resume)|ACPI: PM: (Waking|Low-level)" | tail -30; grep -E "enabled" /proc/acpi/wakeup; grep -H . /sys/power/suspend_stats/{success,fail,last_failed_dev} 2>/dev/null'
 t Kernelmeldungen 5 'dmesg | grep -iE "amdgpu|drm|segfault|oom|hung|timeout|error|fail" | grep -viE "register" | tail -30'
 t Anzeige 5 'echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix'
 t Eingabe 5 'grep -E "^(N|U|H):" /proc/bus/input/devices; ls -l /dev/hidraw* /dev/uhid /dev/ntsync'

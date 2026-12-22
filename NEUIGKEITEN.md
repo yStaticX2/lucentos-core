@@ -3,6 +3,10 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 22.12.2026
+- Ruhemodus: Wacht der PC sofort wieder auf, merkt VitreOS das jetzt zuverlässig, schläft erneut ein und schaltet störende Wecker ab. Vorher hielt es das Aufwachen für gewollt, weil schon das Einschlafen ein paar Sekunden dauert
+- Der Bericht zeigt jetzt, wie lange BIOS und Startmenü beim Einschalten brauchen und was den PC aus dem Ruhemodus geweckt hat
+
 ## 21.12.2026
 - Neues App-Register: Ganz links im Dock öffnet ein Knopf alle Apps über dem unscharfen Desktop. Vier Ansichten zur Wahl: Kacheln, Liste von A bis Z mit Buchstaben am Rand, Themen (Spiele, Internet, Medien …) und Waben. Die zuletzt gewählte Ansicht bleibt. Tab wechselt die Ansicht, Escape schließt
 - Ausschalten und Neu starten warten jetzt 3 Sekunden mit einem Ring, der herunterzählt. Bis dahin kannst du mit „Abbrechen“ oder Escape zurück

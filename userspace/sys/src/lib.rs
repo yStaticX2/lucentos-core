@@ -542,6 +542,8 @@ pub fn reboot(cmd: usize) -> Result<usize> {
 
 pub const CLOCK_REALTIME: usize = 0;
 pub const CLOCK_MONOTONIC: usize = 1;
+/// Wie MONOTONIC, zählt aber auch im Ruhemodus weiter
+pub const CLOCK_BOOTTIME: usize = 7;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Timespec {
