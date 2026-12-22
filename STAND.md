@@ -1,3 +1,16 @@
+# Beta v0.8.6: Ruhemodus, davor 0.8.5 und 0.8.1 (22.12.2026): veröffentlicht
+
+- 0.8.6 Ruhemodus (`init/src/ruhe.rs`): Es zählt nur noch die echte Schlafzeit (BOOTTIME minus MONOTONIC), unter 5 s gilt als zu früh.
+  Vorher zählten Ein- und Aufwachen mit, ein sofortiges Aufwachen sah wie gewollt aus. Dass es das am PC des Nutzers war, ist noch nicht bestätigt.
+  `lucent-box bericht` hat neu „Startzeit“ (BIOS und Startmenü aus ACPI FPDT, wenn die Firmware sie liefert) und „Ruhemodus“ (Wecker).
+- 0.8.5: App-Register (`shell/src/register.rs`), Bedenkzeit beim Ausschalten (`shell/src/power.rs`), animierte Suche.
+  Vorschau: `register`, `register=liste|themen|waben`, `register-200`, `aus-1200`, `neustart-1700`, `tippen-60`.
+- 0.8.1: `regulatory.db.p7s` fehlte, das Land blieb auf 00. `image/build.sh` legt sie bei und prüft die Signatur gegen die Kernel-Schlüssel.
+- Geprüft: Build 50993368821 und WLAN 50993368781 grün. Zwei „panicked“ im Container-Test (stdio.rs) gab es schon in 0.8.0.
+- Offen beim Nutzer: 5 GHz, Ruhemodus, langer Start vor dem Bootmenü (Vermutung: Speichertraining im BIOS), Mail-Anmeldung.
+
+---
+
 # Beta v0.8.0: Wetter, neue Zimmer, Player mit Equalizer, 5 GHz, Mail (21.12.2026): freigegeben und nach `main` geschoben
 
 Rückmeldung zu 0.7.0: Maus geht laut Nutzer inzwischen sofort (nichts geändert). WLAN bleibt auf 2,4 GHz, Mail-Anmeldung klappt nicht:
