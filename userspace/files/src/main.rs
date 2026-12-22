@@ -1688,6 +1688,19 @@ impl App {
         }
     }
 
+    /// Fenstertitel. Das Dock erkennt daran offene Downloads und den Papierkorb (`open_folder`)
+    fn window_title(&self) -> String {
+        let p = |name: &str, rest: &Path| if rest.as_os_str().is_empty() { format!("Dateien – {name}") } else { format!("Dateien – {name}/{}", rest.display()) };
+        if let Ok(r) = self.cwd.strip_prefix(trash_dir()) {
+            return p("Papierkorb", r);
+        }
+        match self.cwd.strip_prefix(home()) {
+            Ok(r) if r.as_os_str().is_empty() => "Dateien".into(),
+            Ok(r) => format!("Dateien – {}", r.display()),
+            Err(_) => p(&self.cwd.display().to_string(), Path::new("")),
+        }
+    }
+
     fn right_tools(&self) -> Vec<(Icon, &'static str, Hit)> {
         let mut v = Vec::new();
         let sel = !self.selected.is_empty();
@@ -2423,7 +2436,7 @@ fn mount_all(devs: &[String]) -> Option<PathBuf> {
 fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Result<Vec<PathBuf>, String> {
     let start = start.filter(|p| p.is_dir()).unwrap_or_else(home);
     let mut app = App::new(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"), start);
-    let title = pick.as_ref().map(|p| p.title.clone()).unwrap_or_else(|| "Dateien".into());
+    let mut title = pick.as_ref().map(|p| p.title.clone()).unwrap_or_else(|| app.window_title());
     if pick.is_some() {
         app.pick = pick;
         app.reload();
@@ -2526,6 +2539,10 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
             if let Some(t) = win.clipboard() {
                 app.insert_text(&t);
             }
+        }
+        if app.pick.is_none() && title != app.window_title() {
+            title = app.window_title();
+            win.set_title(&title);
         }
         if app.dirty && win.can_draw() {
             app.dirty = false;

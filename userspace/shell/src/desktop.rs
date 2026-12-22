@@ -408,6 +408,8 @@ pub struct Desktop {
     ctx: Option<(dock::Ctx, i32, i32)>,
     battery: Option<(u8, bool)>,
     trash_full: bool,
+    /// Wann Downloads und Papierkorb zuletzt aus dem Dock gestartet wurden
+    folder_start: [Option<u64>; 2],
     overview: Option<overview::Overview>,
     overview_moving: bool,
     peek: Option<overview::Peek>,
@@ -556,6 +558,7 @@ impl Desktop {
             ctx: None,
             battery: None,
             trash_full: false,
+            folder_start: [None; 2],
             overview: None,
             overview_moving: false,
             peek: None,
@@ -3687,11 +3690,7 @@ impl Desktop {
                     self.open_context(dock::Ctx::Tray(key), it.rect.x, it.rect.bottom() + self.px(4.0), now);
                 }
                 BarKind::TrayApp(i) => self.tray_click(i, now),
-                BarKind::Downloads | BarKind::Trash => {
-                    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into());
-                    let dir = if it.kind == BarKind::Trash { ".local/share/Trash/files" } else { "Downloads" };
-                    self.actions.push(Action::Launch(format!("/bin/lucent-files {home}/{dir}")));
-                }
+                BarKind::Downloads | BarKind::Trash => self.open_folder(it.kind == BarKind::Trash, now),
                 BarKind::Power => self.open_menu(now),
                 BarKind::Clipboard => self.open_quick(QuickKind::Clipboard, now),
                 BarKind::Media => {
@@ -4101,6 +4100,26 @@ impl Desktop {
             }
         }
         self.key_inner(code, true, now)
+    }
+
+    /// Downloads oder Papierkorb aus dem Dock: höchstens ein Fenster. „Dateien“ nennt den Ordner
+    /// im Titel, daran ist es zu erkennen.
+    fn open_folder(&mut self, trash: bool, now: u64) {
+        let (name, dir) = if trash { ("Papierkorb", ".local/share/Trash/files") } else { ("Downloads", "Downloads") };
+        let title = format!("Dateien – {name}");
+        let here = |t: &str| t.strip_prefix(title.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+        if let Some((id, ws)) = self.windows.iter().rev().find(|w| w.app_id == "files" && !w.closing && here(&w.title)).map(|w| (w.id, w.ws)) {
+            self.switch_ws(ws);
+            return self.restore(id, now);
+        }
+        // Doppelklick: Das erste Fenster ist unterwegs, aber noch nicht da
+        let last = &mut self.folder_start[trash as usize];
+        if last.is_some_and(|t| now.saturating_sub(t) < 2000) {
+            return;
+        }
+        *last = Some(now);
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into());
+        self.actions.push(Action::Launch(format!("/bin/lucent-files {home}/{dir}")));
     }
 
     /// Super+Escape: Aufgabenmanager starten, ein offenes Fenster nach vorn holen
@@ -4745,6 +4764,26 @@ mod mac_tests {
         keys(&mut d, &[(14, true), (14, false)]);
         alt(&mut d, 17);
         assert!(!d.actions.contains(&Action::Close(r)));
+    }
+
+    #[test]
+    fn ordner_im_dock_nur_einmal() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        let starts = |d: &Desktop| d.actions.iter().filter(|a| matches!(a, Action::Launch(c) if c.contains("lucent-files"))).count();
+        // Doppelklick, bevor das Fenster da ist
+        d.open_folder(false, 100);
+        d.open_folder(false, 300);
+        assert_eq!(starts(&d), 1);
+        d.open_folder(true, 300);
+        assert_eq!(starts(&d), 2, "der Papierkorb ist ein eigenes Fenster");
+        let a = d.add_window("Dateien – Downloads/Spiele", "files", 400, 300, true, 0);
+        d.add_window("Dateien – Downloads-alt", "files", 400, 300, true, 0);
+        d.minimize(a, 5000);
+        d.switch_ws(2);
+        d.open_folder(false, 9000);
+        assert_eq!((starts(&d), d.focused()), (2, Some(a)), "das offene Fenster kommt nach vorn");
+        d.open_folder(true, 9000);
+        assert_eq!(starts(&d), 3, "geschlossen: neu öffnen");
     }
 
     #[test]
