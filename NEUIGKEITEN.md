@@ -4,6 +4,12 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 22.12.2026
+- Neue App „Bilder“: Doppelklick auf ein Foto in „Dateien“ öffnet es. Mit den Pfeiltasten blätterst du durch den Ordner, das Mausrad vergrößert unter dem Zeiger, Ziehen verschiebt, Doppelklick zeigt die volle Größe und R dreht. Handyfotos stehen gleich richtig herum
+- iCloud Drive: „Dateien“ zeigt jetzt, was gerade hochlädt (Pfeil mit Balken) und was noch wartet (Uhr). Links in der Seitenleiste steht, wie viele Dateien noch offen sind. Wirkt, sobald iCloud Drive neu verbunden wurde, also nach dem nächsten Start
+- WLAN: Weist der Router den PC auf 5 GHz ab, probiert VitreOS es bald noch zweimal und nennt unter Einstellungen → Netzwerk den genauen Grund, z. B. ein anderes Passwort auf 5 GHz
+- Ruhemodus: Wacht der PC aus dem tiefen Schlaf dreimal sofort wieder auf, nimmt VitreOS den leichten Schlaf. Lüfter können dabei weiterlaufen
+- Mail: Die Anleitung für WEB.DE und GMX sagt jetzt deutlich, dass zusätzlich zum App-Passwort der Haken bei POP3/IMAP nötig ist. Fehlermeldungen sind besser lesbar
+- Hintergrundbilder: Auch progressive JPEGs und sehr große PNGs gehen jetzt
 - App-Register: Bleibt nach einem Linksklick offen, auch wenn du die Maustaste loslässt. Es geht nur noch mit links auf, und Klicks ins Suchfeld oder auf die Ansichten schließen es nicht mehr
 - Ruhemodus: Wacht der PC sofort wieder auf, merkt VitreOS das jetzt zuverlässig, schläft erneut ein und schaltet störende Wecker ab. Vorher hielt es das Aufwachen für gewollt, weil schon das Einschlafen ein paar Sekunden dauert
 - Der Bericht zeigt jetzt, wie lange BIOS und Startmenü beim Einschalten brauchen und was den PC aus dem Ruhemodus geweckt hat

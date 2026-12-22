@@ -72,11 +72,7 @@ pub fn builtin(name: &str, w: i32, h: i32) -> Image {
 /// Bilddatei lesen (PNG oder JPEG)
 pub fn load_file(path: &str) -> Result<Image, String> {
     let d = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    if crate::jpeg::is_jpeg(&d) {
-        crate::jpeg::decode(&d)
-    } else {
-        crate::png::decode(&d).ok_or_else(|| "kein lesbares PNG oder JPEG".into())
-    }
+    crate::photo::read(&d)
 }
 
 /// Bild füllend (Seitenverhältnis bleibt, Überstand wird abgeschnitten) auf w×h bringen.

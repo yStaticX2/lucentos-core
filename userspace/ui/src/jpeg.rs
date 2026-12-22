@@ -1,6 +1,5 @@
-//! JPEG lesen (Baseline, Huffman, 8 Bit; Graustufen und YCbCr mit beliebiger Unterabtastung).
-//! Reicht für Fotos aus dem Netz, z. B. die Vorschaubilder von Wikimedia Commons.
-//! Progressive JPEGs werden abgelehnt.
+//! JPEG lesen (Huffman, 8 Bit, gewöhnlich und progressiv; Graustufen und YCbCr mit beliebiger
+//! Unterabtastung).
 
 use crate::canvas::Image;
 
@@ -142,6 +141,8 @@ struct Comp {
     bw: usize,
     bh: usize,
     plane: Vec<u8>,
+    /// Nur progressiv: Koeffizienten aller Blöcke, bis alle Durchgänge gelesen sind
+    coefs: Vec<i16>,
     pred: i32,
 }
 
@@ -195,6 +196,102 @@ pub fn is_jpeg(d: &[u8]) -> bool {
     d.starts_with(&[0xFF, 0xD8])
 }
 
+/// Lage der Kamera laut EXIF: 1 = aufrecht, 6 = eine Vierteldrehung nach rechts nötig …
+pub fn orientation(d: &[u8]) -> u8 {
+    let find = || {
+        let mut i = 2;
+        while *d.get(i)? == 0xFF && *d.get(i + 1)? != 0xDA {
+            let len = u16be(d, i + 2).ok()?;
+            let seg = d.get(i + 4..i + 2 + len)?;
+            if d[i + 1] == 0xE1 && seg.starts_with(b"Exif\0\0") {
+                let t = &seg[6..];
+                let le = t.starts_with(b"II");
+                let u16 = |p: usize| Some(if le { u16::from_le_bytes([*t.get(p)?, *t.get(p + 1)?]) } else { u16::from_be_bytes([*t.get(p)?, *t.get(p + 1)?]) } as usize);
+                let ifd = if le { u16(4)? | u16(6)? << 16 } else { u16(4)? << 16 | u16(6)? };
+                return (0..u16(ifd)?).map(|k| ifd + 2 + 12 * k).find(|&e| u16(e) == Some(0x112)).and_then(|e| u16(e + 8)).map(|v| v as u8);
+            }
+            i += 2 + len;
+        }
+        None
+    };
+    find().filter(|v| (1..=8).contains(v)).unwrap_or(1)
+}
+
+/// Ein Durchgang eines progressiven JPEGs: welche Koeffizienten, und welches Bit davon
+struct Pass {
+    from: usize,
+    to: usize,
+    first: bool,
+    low: u32,
+}
+
+impl Pass {
+    /// Einen Block ergänzen. `rest`: so viele Blöcke haben in diesem Durchgang nichts Neues mehr
+    fn block(&self, bits: &mut Bits, q: &mut [i16], pred: &mut i32, dc: Option<&Huff>, ac: Option<&Huff>, rest: &mut u32) -> Result<(), String> {
+        let bit = 1i16 << self.low;
+        if self.from == 0 {
+            if self.first {
+                let t = bits.decode(dc.ok_or("Huffman-Tabelle fehlt")?)?;
+                *pred = pred.wrapping_add(bits.extend(t.min(16) as u32));
+                q[0] = (*pred << self.low) as i16;
+            } else if bits.get(1) == 1 {
+                q[0] |= bit;
+            }
+            return Ok(());
+        }
+        // Schon bekannte Werte bekommen je ein weiteres Bit
+        let refine = |bits: &mut Bits, v: &mut i16| {
+            if bits.get(1) == 1 && *v & bit == 0 {
+                *v = v.wrapping_add(if *v > 0 { bit } else { -bit });
+            }
+        };
+        let mut k = self.from;
+        if *rest == 0 {
+            let h = ac.ok_or("Huffman-Tabelle fehlt")?;
+            while k <= self.to {
+                let rs = bits.decode(h)?;
+                let (mut r, s) = ((rs >> 4) as u32, (rs & 15) as u32);
+                if s == 0 && r < 15 {
+                    *rest = (1 << r) + bits.get(r);
+                    break;
+                }
+                if self.first {
+                    k += r as usize;
+                    if s > 0 && k <= self.to {
+                        q[ZIGZAG[k]] = (bits.extend(s) << self.low) as i16;
+                    }
+                    k += 1;
+                    continue;
+                }
+                let new = if s == 0 { 0 } else if bits.get(1) == 1 { bit } else { -bit };
+                while k <= self.to {
+                    let v = &mut q[ZIGZAG[k]];
+                    k += 1;
+                    if *v != 0 {
+                        refine(bits, v);
+                    } else if r == 0 {
+                        *v = new;
+                        break;
+                    } else {
+                        r -= 1;
+                    }
+                }
+            }
+        }
+        if *rest > 0 {
+            if !self.first {
+                for &z in &ZIGZAG[k.min(64)..=self.to] {
+                    if q[z] != 0 {
+                        refine(bits, &mut q[z]);
+                    }
+                }
+            }
+            *rest -= 1;
+        }
+        Ok(())
+    }
+}
+
 pub fn decode(d: &[u8]) -> Result<Image, String> {
     if !is_jpeg(d) {
         return Err("kein JPEG".into());
@@ -207,6 +304,7 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
     let (mut hmax, mut vmax) = (1usize, 1usize);
     let mut restart = 0usize;
     let mut adobe_rgb = false;
+    let mut progressive = false;
     let table = idct_table();
     let mut i = 2;
     loop {
@@ -259,7 +357,11 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                     p += 17 + n;
                 }
             }
-            0xC0 | 0xC1 => {
+            0xC0..=0xC2 => {
+                if !comps.is_empty() {
+                    return Err("zweiter Bildkopf".into());
+                }
+                progressive = m == 0xC2;
                 if seg.first() != Some(&8) {
                     return Err("nur 8-Bit-JPEG".into());
                 }
@@ -272,7 +374,7 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                 for k in 0..n {
                     let c = seg.get(6 + 3 * k..9 + 3 * k).ok_or("SOF zu kurz")?;
                     let (ch, cv) = ((c[1] >> 4).max(1) as usize, (c[1] & 15).max(1) as usize);
-                    comps.push(Comp { id: c[0], h: ch, v: cv, tq: (c[2] & 3) as usize, bw: 0, bh: 0, plane: Vec::new(), pred: 0 });
+                    comps.push(Comp { id: c[0], h: ch, v: cv, tq: (c[2] & 3) as usize, bw: 0, bh: 0, plane: Vec::new(), coefs: Vec::new(), pred: 0 });
                 }
                 hmax = comps.iter().map(|c| c.h).max().unwrap_or(1);
                 vmax = comps.iter().map(|c| c.v).max().unwrap_or(1);
@@ -281,16 +383,28 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                     c.bw = mx * c.h * 8;
                     c.bh = my * c.v * 8;
                     c.plane = vec![0; c.bw * c.bh];
+                    if progressive {
+                        c.coefs = vec![0; c.bw * c.bh];
+                    }
                 }
             }
-            0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err("progressive JPEGs werden nicht unterstützt".into()),
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err("diese Art JPEG wird nicht unterstützt".into()),
             0xDD => restart = u16be(seg, 0)?,
             0xEE => adobe_rgb = seg.starts_with(b"Adobe") && seg.get(11) == Some(&0),
             0xDA => {
                 if comps.is_empty() {
                     return Err("Scan vor dem Bildkopf".into());
                 }
-                let ns = seg[0] as usize;
+                let ns = *seg.first().ok_or("SOS zu kurz")? as usize;
+                if ns == 0 || seg.len() < 4 + 2 * ns {
+                    return Err("SOS zu kurz".into());
+                }
+                let end = &seg[1 + 2 * ns..];
+                let pass = Pass { from: end[0] as usize, to: end[1] as usize, first: end[2] >> 4 == 0, low: (end[2] & 15) as u32 };
+                if progressive && (pass.from > pass.to || pass.to > 63 || pass.low > 13 || pass.from > 0 && ns > 1) {
+                    return Err("kaputter Durchgang".into());
+                }
+                let mut rest = 0u32;
                 let mut sc = Vec::new();
                 for k in 0..ns {
                     let id = seg[1 + 2 * k];
@@ -299,7 +413,7 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                     sc.push((ci, (t >> 4) as usize & 3, (t & 15) as usize & 3));
                 }
                 for &(_, td, ta) in &sc {
-                    if dc[td].is_none() || ac[ta].is_none() {
+                    if !progressive && (dc[td].is_none() || ac[ta].is_none()) {
                         return Err("Huffman-Tabelle fehlt".into());
                     }
                 }
@@ -308,7 +422,12 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                     c.pred = 0;
                 }
                 let mut coef = [0i32; 64];
-                let mut block = |bits: &mut Bits, c: &mut Comp, td: usize, ta: usize, bx: usize, by: usize| -> Result<(), String> {
+                let mut block = |bits: &mut Bits, c: &mut Comp, td: usize, ta: usize, bx: usize, by: usize, rest: &mut u32| -> Result<(), String> {
+                    if progressive {
+                        let at = (by * (c.bw / 8) + bx) * 64;
+                        let Some(q) = c.coefs.get_mut(at..at + 64) else { return Ok(()) };
+                        return pass.block(bits, q, &mut c.pred, dc[td].as_ref(), ac[ta].as_ref(), rest);
+                    }
                     coef.fill(0);
                     let q = &qt[c.tq];
                     let t = bits.decode(dc[td].as_ref().unwrap())?;
@@ -350,9 +469,10 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                         for bx in 0..cw {
                             if restart > 0 && count > 0 && count % restart == 0 {
                                 bits.restart();
+                                rest = 0;
                                 c.pred = 0;
                             }
-                            block(&mut bits, c, td, ta, bx, by)?;
+                            block(&mut bits, c, td, ta, bx, by, &mut rest)?;
                             count += 1;
                         }
                     }
@@ -362,6 +482,7 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                         for mx_ in 0..mx {
                             if restart > 0 && count > 0 && count % restart == 0 {
                                 bits.restart();
+                                rest = 0;
                                 for c in &mut comps {
                                     c.pred = 0;
                                 }
@@ -370,7 +491,7 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
                                 let c = &mut comps[ci];
                                 for v in 0..c.v {
                                     for hh in 0..c.h {
-                                        block(&mut bits, c, td, ta, mx_ * c.h + hh, my_ * c.v + v)?;
+                                        block(&mut bits, c, td, ta, mx_ * c.h + hh, my_ * c.v + v, &mut rest)?;
                                     }
                                 }
                             }
@@ -392,6 +513,24 @@ pub fn decode(d: &[u8]) -> Result<Image, String> {
     }
     if comps.is_empty() {
         return Err("kein Bild im JPEG".into());
+    }
+    if progressive {
+        let mut coef = [0i32; 64];
+        for c in &mut comps {
+            // `coefs` liegt in natürlicher Reihenfolge, die Tabelle im Zickzack
+            let mut q = [0i32; 64];
+            for (k, z) in ZIGZAG.iter().enumerate() {
+                q[*z] = qt[c.tq][k] as i32;
+            }
+            for (n, b) in c.coefs.chunks(64).enumerate() {
+                for (o, (v, q)) in coef.iter_mut().zip(b.iter().zip(&q)) {
+                    *o = *v as i32 * q;
+                }
+                let (bx, by) = (n % (c.bw / 8), n / (c.bw / 8));
+                idct(&coef, &table, &mut c.plane[by * 8 * c.bw + bx * 8..], c.bw);
+            }
+            c.coefs = Vec::new();
+        }
     }
     // Farben umrechnen (Unterabtastung: bilinear hochrechnen wäre schöner, nächster Nachbar reicht)
     let mut img = Image::new(w as i32, h as i32);

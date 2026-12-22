@@ -202,7 +202,7 @@ kill $LF 2>/dev/null
 # Eigene Apps: müssen starten und laufen bleiben; Notizen sichern Getipptes von selbst
 APPS="$(dirname "$SHELL_BIN")/lucent-apps"
 echo "# Hallo" > "$XDG_RUNTIME_DIR/Downloads/lies.md"
-for a in notizen "text $XDG_RUNTIME_DIR/Downloads/lies.md" kalender monitor mail; do
+for a in notizen "text $XDG_RUNTIME_DIR/Downloads/lies.md" kalender monitor mail bilder; do
   n="${a%% *}"
   HOME="$XDG_RUNTIME_DIR" LUCENT_FONTS="$ROOT/work/fonts" "$APPS" $a > "$OUT/app-$n.log" 2>&1 &
   AP=$!

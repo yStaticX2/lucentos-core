@@ -91,19 +91,50 @@ fn woke(before: &HashMap<String, u64>) -> String {
 /// Zeit im Schlaf selbst: Einschlafen und Aufwachen dauern mit zwei Grafikkarten oft mehrere
 /// Sekunden, und ein PC, der sofort zurückkommt, sah sonst wie richtig geschlafen aus.
 const TOO_SOON: u64 = 5;
+
+/// Ein Versuch: ob die Tastatur wecken darf, und ob der PC ganz abschaltet („deep“)
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Round {
+    typing: bool,
+    deep: bool,
+}
+
+/// Zweimal mit der Tastatur als Wecker: Beim ersten Mal stört oft nur das Loslassen der Taste
+/// oder ein Gerät, das sich gerade abmeldet. Dann bleibt allein der Netzschalter. Manche Platinen
+/// kommen aus dem tiefen Schlaf trotzdem sofort zurück, ganz ohne Wecker: Dort hilft nur der
+/// leichte Schlaf, den der Kernel ohne die Firmware macht (Lüfter können dabei weiterlaufen).
+fn rounds(keyboards: usize, modes: &str) -> Vec<Round> {
+    let r = |typing, deep| Round { typing, deep };
+    let mut v = if keyboards > 0 { vec![r(true, true), r(true, true), r(false, true)] } else { vec![r(false, true); 2] };
+    if modes.contains("[deep]") && modes.contains("s2idle") {
+        v.push(r(false, false));
+    }
+    v
+}
+
 /// Schlafen bis zum Aufwachen. `Ok(Some(…))`: Die Tastatur musste als Wecker abgeschaltet werden
 /// (mit Grund). `Err`: ging nicht, oder der PC kam sofort zurück.
 pub fn sleep() -> Result<Option<String>, String> {
     let (n, chain) = keyboards(Path::new("/sys/bus/usb/devices"));
     let mut why = String::new();
-    // Zweimal mit der Tastatur als Wecker: Beim ersten Mal stört oft nur das Loslassen der Taste
-    // oder ein Gerät, das sich gerade abmeldet. Erst dann bleibt allein der Netzschalter.
-    let rounds: &[bool] = if n > 0 { &[true, true, false] } else { &[false, false] };
-    for (i, &typing) in rounds.iter().enumerate() {
+    const MODE: &str = "/sys/power/mem_sleep";
+    let rounds = rounds(n, &read(MODE.into()));
+    for (i, &Round { typing, deep }) in rounds.iter().enumerate() {
+        if !deep {
+            if let Err(e) = std::fs::write(MODE, "s2idle") {
+                log(&format!("leichter Schlaf geht nicht: {e}"));
+                break;
+            }
+        }
         let off = restrict(Path::new("/sys/class/wakeup"), &if typing { chain.clone() } else { HashSet::new() });
         log(&format!("Ruhemodus ({}, {} Tastaturen wecken, abgeschaltete Wecker: {})", read("/sys/power/mem_sleep".into()), if typing { n } else { 0 }, off.join(" ")));
         let before = counts();
-        let (secs, total) = suspend()?;
+        let slept = suspend();
+        if !deep {
+            // Beim nächsten Mal wieder zuerst den tiefen Schlaf versuchen
+            let _ = std::fs::write(MODE, "deep");
+        }
+        let (secs, total) = slept?;
         let who = woke(&before);
         log(&format!("aufgewacht nach {secs} s Schlaf ({total} s mit Ein- und Aufwachen) durch: {who}"));
         if secs >= TOO_SOON {
@@ -169,6 +200,14 @@ mod tests {
     #[test]
     fn startzeit() {
         assert_eq!(format_times(31_400_000_000, 31_500_000_000, 37_250_000_000), "Startzeit: BIOS 31,4 s, Startmenü und Kernel laden 5,8 s");
+    }
+
+    #[test]
+    fn leichter_schlaf_zuletzt() {
+        let v = rounds(2, "s2idle [deep]");
+        assert_eq!(v.iter().map(|r| (r.typing, r.deep)).collect::<Vec<_>>(), [(true, true), (true, true), (false, true), (false, false)]);
+        // Ohne tiefen Schlaf gibt es nichts umzuschalten
+        assert!(rounds(0, "[s2idle]").iter().all(|r| r.deep));
     }
 
     #[test]

@@ -199,6 +199,19 @@ hostapd -B -P $T/hostapd5.pid -f $OUT/hostapd-5ghz.log $T/ap-5ghz.conf || fehler
 warte 'grep -q "^freq=5180" $T/run/wifi && grep -q "^state=connected" $T/run/wifi' 170 && echo "zurück auf 5 GHz: ok" || fehler "bleibt auf 2,4 GHz hängen"
 warte 'grep -q "^ip=192.168.79." $T/run/net' 30 || fehler "keine Adresse nach der Rückkehr"
 in_ns ping -c 2 -W 2 -I wlan2 192.168.79.1 > /dev/null || fehler "Ping nach der Rückkehr"
+
+echo "== 5 GHz weist uns ab (anderes Passwort): 2,4 GHz muss trotzdem gleich stehen"
+stoppe; echo "-- 5 GHz mit anderem Passwort --" >> $OUT/lucent-net.log
+kill "$(cat $T/hostapd5.pid)"; sleep 1
+sed 's/^wpa_passphrase=.*/wpa_passphrase=ganz-anderes-5g/' $T/ap-5ghz.conf > $T/ap-5ghz-anders.conf
+grep -q ganz-anderes $T/ap-5ghz-anders.conf || fehler "5-GHz-Passwort nicht geändert"
+hostapd -B -P $T/hostapd5.pid -f $OUT/hostapd-5ghz.log $T/ap-5ghz-anders.conf || fehler "5-GHz-Zugangspunkt startet nicht mit anderem Passwort"
+warte 'iw dev wlan4 info | grep -q "channel 36"' 70 || fehler "5 GHz funkt nicht (anderes Passwort)"
+in_ns ip addr flush dev wlan2; rm -f $T/run/net $T/run/wifi; starte
+warte 'grep -q "^freq=2437" $T/run/wifi 2>/dev/null && grep -q "^state=connected" $T/run/wifi' 40 && echo "2,4 GHz trotz Absage: ok" || fehler "ohne 5 GHz gar keine Verbindung"
+warte 'grep -q "^hint=.*lehnt das Passwort auf 5 GHz ab" $T/run/wifi' 60 && echo "Grund genannt: ok" || fehler "Grund für 2,4 GHz fehlt"
+warte 'grep -q "^state=connected" $T/run/wifi && grep -q "^ip=192.168.77." $T/run/net' 40 || fehler "keine Adresse über 2,4 GHz"
+cat $T/run/wifi
 kill "$(cat $T/dnsmasq5.pid)" 2>/dev/null
 
 stoppe

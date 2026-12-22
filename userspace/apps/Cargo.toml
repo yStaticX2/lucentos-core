@@ -2,7 +2,7 @@
 name = "lucent-apps"
 version.workspace = true
 edition.workspace = true
-description = "Eigene Apps von VitreOS: Notizen, Texteditor, Kalender, Aufgabenmanager, Mail"
+description = "Eigene Apps von VitreOS: Notizen, Texteditor, Kalender, Aufgabenmanager, Mail, Bilder"
 
 [dependencies]
 lsys = { path = "../sys" }

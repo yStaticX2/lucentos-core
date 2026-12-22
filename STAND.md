@@ -1,8 +1,18 @@
-# Beta v0.8.7: App-Register nur mit Linksklick (22.12.2026): fertig, noch nicht veröffentlicht
+# Beta v0.8.7: Bilder-App, iCloud-Uploads, WLAN-Grund, leichter Schlaf (22.12.2026): Testbau, noch nicht veröffentlicht
 
-- `shell/src/register.rs` `register_button`: Das Loslassen des öffnenden Klicks galt als Klick ins Leere und schloss das Register,
-  ebenso bei Suchfeld und Umschalter. Jetzt zählt nur ein Loslassen, dessen Drücken im Register begann. Rechtsklick auf den Knopf tut nichts.
-- Test `klicks`. Shell-Tests, Linux- und Web-Prüfung am Mac grün, CI steht noch aus.
+- App-Register: `shell/src/register.rs` `register_button`, nur Linksklick, bleibt nach dem Loslassen offen (Test `klicks`).
+- Neue App „Bilder“ `apps/src/pictures.rs` (`lucent-apps bilder [datei]`), „Dateien“ öffnet Bilder damit. `ui/src/photo.rs`: Drehung nach EXIF,
+  verkleinerte Fassungen; SVG über `rsvg-convert`, WebP/GIF/HEIC über `ffmpeg` im Container, falls vorhanden. `ui/src/jpeg.rs` liest jetzt progressive JPEGs.
+- iCloud: `files/src/cloud.rs` fragt rclone über `~/.cache/lucent/icloud.sock` (`vfs/queue`, `core/stats`); nicht eingehängt: „Dirty“ in `~/.cache/rclone/vfsMeta`.
+  Mit echtem iCloud noch nicht geprüft. Vorschau: `LUCENT_FILES_DEMO=wolke`.
+- WLAN: Der Bericht vom 22.12. ließ die Zeile `hint=` weg, weil `harmless()` alles mit „passwort“ entfernt. Daraus folgt: Der Umzug auf 5 GHz wird versucht
+  und scheitert im Schlüsselaustausch. Ob das Passwort dort anders ist oder der Router nicht antwortet, unterscheidet erst diese Version (`refused`).
+  Versuche nach 10 und 100 s, dann 4 Stunden Ruhe (`move_wait`). Weist 5 GHz ab, geht es sofort auf 2,4 GHz (`other_way`). Der Bericht enthält `net.log`.
+- Ruhemodus: PC des Nutzers wacht aus `deep` dreimal nach rund 2 s auf, auch wenn nur der Netzschalter wecken darf. Vierter Versuch jetzt mit `s2idle` (`rounds`).
+  Meldungen von lucent-init standen zerstückelt im Kernel-Log und fehlten deshalb im Bericht, behoben in `init/src/sys.rs`.
+- Mail: WEB.DE antwortet dem Nutzer „authentication failed“ trotz App-Passwort. Vermutung: POP3/IMAP dort nicht freigegeben. Anleitung und Fehlertext angepasst.
+- Geprüft am Mac: 205 Tests, Linux- und Web-Prüfung. CI steht noch aus.
+- Offen beim Nutzer: 5 GHz, Ruhemodus, WEB.DE-Anmeldung, langer Start vor dem Bootmenü.
 
 ---
 

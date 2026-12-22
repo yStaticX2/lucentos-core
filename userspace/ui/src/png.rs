@@ -136,6 +136,11 @@ pub fn section<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
 /// PNG lesen (8/16 Bit, Graustufen, RGB, Palette, mit Alpha; ohne Zeilensprung).
 /// Ergebnis: vormultipliziertes ARGB wie überall im Toolkit.
 pub fn decode(data: &[u8]) -> Option<Image> {
+    decode_max(data, 4096)
+}
+
+/// Wie `decode`, mit eigener Grenze für die längste Kante (höchstens 100 Millionen Bildpunkte)
+pub fn decode_max(data: &[u8], max: usize) -> Option<Image> {
     if data.get(..8)? != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
@@ -153,7 +158,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
                 h = u32::from_be_bytes(body[4..8].try_into().ok()?) as usize;
                 depth = body[8];
                 ctype = body[9];
-                if body[12] != 0 || w == 0 || h == 0 || w > 4096 || h > 4096 {
+                if body[12] != 0 || w == 0 || h == 0 || w > max || h > max || w * h > 100_000_000 {
                     return None; // Zeilensprung oder unsinnige Größe
                 }
             }
@@ -179,7 +184,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         6 => 4,
         _ => return None,
     };
-    if !(depth == 8 || depth == 16 || (ctype == 3 && depth < 8)) {
+    if !(depth == 8 || depth == 16 || (matches!(ctype, 0 | 3) && matches!(depth, 1 | 2 | 4))) {
         return None;
     }
     let bits = ch * depth as usize;
@@ -216,6 +221,12 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         for x in 0..w {
             let s = |k: usize| -> u8 { if depth == 16 { cur[(x * ch + k) * 2] } else { cur[x * ch + k] } };
             let [r, g, b, a] = match ctype {
+                0 if depth < 8 => {
+                    let d = depth as usize;
+                    let v = (cur[x * d / 8] >> (8 - d - x * d % 8)) & ((1 << d) - 1);
+                    let v = v * (255 / ((1u16 << d) - 1) as u8);
+                    [v, v, v, 255]
+                }
                 0 => [s(0), s(0), s(0), 255],
                 2 => [s(0), s(1), s(2), 255],
                 4 => [s(0), s(0), s(0), s(1)],

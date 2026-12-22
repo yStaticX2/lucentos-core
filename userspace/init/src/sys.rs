@@ -6,7 +6,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 pub fn log(msg: &str) {
     // Ins Kernel-Log schreiben, damit es in `dmesg` landet.
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = writeln!(f, "lucent-init: {msg}");
+        // In einem Stück: jeder Schreibvorgang wird dort eine eigene Zeile
+        let _ = f.write_all(format!("lucent-init: {msg}\n").as_bytes());
     } else {
         eprintln!("lucent-init: {msg}");
     }
@@ -28,7 +29,7 @@ pub fn log(msg: &str) {
 /// Kernel gibt sie dann selbst auf der Konsole aus – ganz ohne Terminal dazwischen.
 pub fn log_crit(msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = writeln!(f, "<2>lucent-init: {msg}");
+        let _ = f.write_all(format!("<2>lucent-init: {msg}\n").as_bytes());
     }
 }
 

@@ -217,6 +217,7 @@ pub enum AppIcon {
     Text,
     Calendar,
     Mail,
+    Pictures,
     Generic,
 }
 
@@ -233,6 +234,7 @@ impl AppIcon {
             "text" => AppIcon::Text,
             "kalender" => AppIcon::Calendar,
             "mail" => AppIcon::Mail,
+            "bilder" => AppIcon::Pictures,
             "browser" | "firefox" | "chromium" | "google-chrome" | "brave-browser" | "librewolf" | "org.mozilla.firefox" => AppIcon::Browser,
             "org.gnome.Nautilus" | "system-file-manager" | "thunar" | "org.kde.dolphin" => AppIcon::Files,
             "utilities-terminal" | "foot" | "Alacritty" | "kitty" | "org.gnome.Console" => AppIcon::Terminal,
@@ -253,6 +255,7 @@ impl AppIcon {
             AppIcon::Text => Paint::VGradient(vec![(0.0, Color::rgb(0x6C, 0x8C, 0xFF)), (1.0, Color::rgb(0x3D, 0x4F, 0xD6))]),
             AppIcon::Calendar => Paint::VGradient(vec![(0.0, Color::rgb(0xFF, 0x6B, 0x5E)), (1.0, Color::rgb(0xD9, 0x2C, 0x3A))]),
             AppIcon::Mail => Paint::VGradient(vec![(0.0, Color::rgb(0x4F, 0xC3, 0xFF)), (1.0, Color::rgb(0x0A, 0x74, 0xF0))]),
+            AppIcon::Pictures => Paint::VGradient(vec![(0.0, Color::rgb(0xFF, 0x8A, 0xC2)), (1.0, Color::rgb(0xB0, 0x4B, 0xF0))]),
             AppIcon::Generic => Paint::VGradient(vec![(0.0, Color::rgb(0x63, 0x63, 0x6A)), (1.0, Color::rgb(0x3A, 0x3A, 0x3F))]),
         }
     }
@@ -340,6 +343,12 @@ impl AppIcon {
                 fill(cv, "M6.5 7.5h11A1.5 1.5 0 0 1 19 9v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 15.5V9a1.5 1.5 0 0 1 1.5-1.5z", white);
                 let m = Path::parse("M5.8 8.6l6.2 4.8 6.2-4.8").stroke_mask(s, s, sc, 0.0, 0.0, 1.3);
                 cv.draw_mask(&m, size, size, x, y, Color::rgb(0x1C, 0x8A, 0xF5));
+            }
+            AppIcon::Pictures => {
+                fill(cv, "M7 6.5h10A1.5 1.5 0 0 1 18.5 8v8a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 16V8A1.5 1.5 0 0 1 7 6.5z", white);
+                fill(cv, "M6.8 16l3.7-5 2.6 3.2 1.5-1.7 2.7 3.5z", Color::rgb(0xB0, 0x4B, 0xF0));
+                let m = Path::circle(15.2, 9.6, 1.2).fill_mask(s, s, sc, 0.0, 0.0);
+                cv.draw_mask(&m, size, size, x, y, Color::rgb(0xFF, 0x9F, 0x0A));
             }
             AppIcon::Generic => {
                 let m = Path::rrect(7.0, 7.0, 10.0, 10.0, 2.5).stroke_mask(s, s, sc, 0.0, 0.0, 1.8);

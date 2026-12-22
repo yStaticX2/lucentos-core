@@ -6,6 +6,7 @@
 //!
 //! `lucent-files --preview bild.png [ordner] [schriftordner]` zeichnet das Fenster als PNG.
 
+mod cloud;
 mod fsops;
 mod portal;
 mod search;
@@ -376,6 +377,8 @@ struct App {
     status: Option<(String, bool)>,
     /// Nach dem Einhängen gleich in iCloud Drive wechseln
     icloud_pending: bool,
+    /// Was iCloud Drive noch hochladen muss
+    cloud: cloud::Cloud,
     dirty: bool,
     view_h: f32,
     menu: Option<Menu>,
@@ -453,6 +456,7 @@ impl App {
             want_paste: false,
             status: None,
             icloud_pending: false,
+            cloud: Default::default(),
             dirty: true,
             view_h: H as f32,
             menu: None,
@@ -1215,11 +1219,21 @@ impl App {
             }
             let ic = if icon == Icon::Cloud { Color::rgb(0x64, 0xD2, 0xFF) } else { pal.accent };
             let out = matches!(dev, Some((_, true)));
+            // iCloud Drive: wie viel noch hochgeladen wird oder wartet
+            let badge = if icon == Icon::Cloud { self.cloud_badge() } else { 0.0 };
             let dim = matches!(dev, Some((_, false)));
             self.icon(&mut cv, icon, 18.0, y + 8.0, 16.0, if dim { ic.mul_alpha(0.55) } else { ic });
-            let t = self.fit(&name, 13.0, SIDE_W - 60.0 - if out { 24.0 } else { 0.0 });
+            let t = self.fit(&name, 13.0, SIDE_W - 60.0 - if out { 24.0 } else if badge > 0.0 { 42.0 } else { 0.0 });
             self.text(&mut cv, 44.0, y + 21.0, &t, 13.0, pal.text, on);
             self.hits.push((r, Hit::Place(i)));
+            if badge > 0.01 {
+                let n = self.cloud.items.len().max(1).to_string();
+                let (ic, c) = if self.cloud.sending() > 0 { (Icon::Up, pal.accent) } else { (Icon::Clock, pal.text_dim) };
+                let nw = self.measure(&n, 12.0);
+                let right = SIDE_W - 18.0 + (1.0 - badge) * 10.0;
+                self.text(&mut cv, right - nw, y + 20.5, &n, 12.0, c.mul_alpha(badge), true);
+                self.icon(&mut cv, ic, right - nw - 17.0, y + 9.0, 14.0, c.mul_alpha(badge));
+            }
             if out {
                 let er = Rect::new(SIDE_W as i32 - 38, y as i32 + 3, 26, 26);
                 if self.hover == Some(Hit::Eject(i)) {
@@ -1323,6 +1337,7 @@ impl App {
         cv.fill_rect(Rect::new(SIDE_W as i32 + 1, bottom as i32, w - SIDE_W as i32 - 1, 1), pal.line);
         let foot = match (&self.status, &self.job) {
             (Some((m, _)), Some(_)) => format!("{m} …"),
+            (None | Some((_, true)), None) if self.selected.is_empty() && self.in_cloud() && !self.cloud.items.is_empty() => self.cloud.text().unwrap_or_default(),
             (Some((m, _)), None) => m.clone(),
             _ if self.searching() && self.selected.is_empty() => {
                 let f = self.find.as_ref().unwrap();
@@ -1702,6 +1717,48 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn in_cloud(&self) -> bool {
+        self.cwd.starts_with(home().join("iCloud"))
+    }
+
+    /// Deckkraft des Zählers in der Seitenleiste
+    fn cloud_badge(&mut self) -> f32 {
+        let on = !self.cloud.items.is_empty();
+        self.ease("wolke", on as u8 as f32, 300, anim::FLUID).clamp(0.0, 1.0)
+    }
+
+    /// iCloud: Balken beim Hochladen, Uhr solange die Datei wartet. Liefert den Platzbedarf
+    fn draw_mark(&mut self, cv: &mut Sc, name: &str, mark: Option<cloud::Mark>, right: f32, y: f32, selected: bool) -> f32 {
+        let key = format!("wo:{name}");
+        if mark.is_none() && self.springs.get(&key, ticks()).is_none() {
+            return 0.0;
+        }
+        let a = self.ease(&key, mark.is_some() as u8 as f32, 260, anim::FLUID).clamp(0.0, 1.0);
+        if a < 0.01 {
+            return 0.0;
+        }
+        let (on, dim) = if selected { (Color::WHITE, Color::WHITE.with_alpha(0.8)) } else { (self.pal.accent, self.pal.text_dim) };
+        match mark {
+            Some(cloud::Mark::Sending(p)) => {
+                let p = self.ease(&format!("wp:{name}"), p, 700, anim::SOFT).clamp(0.0, 1.0);
+                let (bw, x) = (42, right as i32 - 42);
+                cv.fill_rrect(Rect::new(x, y as i32 + 15, bw, 4), 2.0, on.mul_alpha(0.25 * a));
+                cv.fill_rrect(Rect::new(x, y as i32 + 15, ((bw as f32 * p) as i32).max(4), 4), 2.0, on.mul_alpha(a));
+                self.icon(cv, Icon::Up, x as f32 - 19.0, y + 10.0, 14.0, on.mul_alpha(a));
+                66.0
+            }
+            Some(cloud::Mark::Waiting) => {
+                self.icon(cv, Icon::Clock, right - 15.0, y + 9.5, 15.0, dim.mul_alpha(a));
+                24.0
+            }
+            // Fertig: kurzer Haken, der ausblendet
+            None => {
+                self.icon(cv, Icon::Check, right - 15.0, y + 9.5, 15.0, Color::rgb(0x30, 0xD1, 0x58).mul_alpha(a));
+                24.0
+            }
+        }
+    }
+
     fn draw_row(&mut self, cv: &mut Sc, i: Option<usize>, x: f32, y: f32, w: f32, size_x: f32, date_x: f32) {
         let pal = self.pal.clone();
         let r = Rect::new(x as i32 - 6, y as i32 + 1, w as i32 + 12, ROW_H as i32 - 2);
@@ -1764,7 +1821,9 @@ impl App {
             let cx = tx + self.measure(&text[..c.pos.min(text.len())], 13.0);
             cv.fill_rect(Rect::new(cx as i32, y as i32 + 10, 2, 15), pal.accent);
         } else {
-            let t = self.fit(&name, 13.0, size_x - x - 50.0);
+            let mark = i.and_then(|i| self.entries.get(i)).and_then(|e| self.cloud.mark(e.path.strip_prefix(home().join("iCloud")).ok()?));
+            let room = self.draw_mark(cv, &name, mark, size_x - 14.0, y, selected);
+            let t = self.fit(&name, 13.0, size_x - x - 50.0 - room);
             self.text(cv, x + 34.0, y + 22.0, &t, 13.0, if cut { fg.mul_alpha(0.5) } else { fg }, false);
             // Treffer: dahinter steht, wo die Datei liegt
             let used = self.measure(&t, 13.0);
@@ -2275,6 +2334,12 @@ fn demo(app: &mut App, what: &str) {
             app.selected.clear();
             app.reload();
         }
+        // HOME mit einem Ordner „iCloud“ darin
+        "wolke" => {
+            let item = |i: usize, p: Option<f32>| app.entries.get(i).map(|e| cloud::Item { path: e.name.clone(), size: 4_800_000 * (i as u64 + 1), sending: p, failed: 0 });
+            app.cloud = cloud::Cloud { items: [item(0, None), item(2, Some(0.62)), item(3, None)].into_iter().flatten().collect(), live: true };
+            app.selected.clear();
+        }
         "drag" => {
             app.set_media(vec![stick(false)]);
             app.drag = Some(Drag { from: (0.0, 0.0), items: app.sel_paths(), active: true });
@@ -2375,7 +2440,12 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
     let media = lsys::inotify_init().map_err(|e| e.to_string())?;
     let _ = lsys::inotify_add_watch(media, "/run/lucent", lsys::IN_MOVED_TO);
     let mut media_text = std::fs::read_to_string(fsops::MEDIA).unwrap_or_default();
+    let mut uploads: Option<cloud::Watch> = None;
     loop {
+        // Erst wenn iCloud eingerichtet ist (das kann auch bei offenem Fenster geschehen)
+        if uploads.is_none() && home().join(".config/rclone/rclone.conf").exists() {
+            uploads = cloud::Watch::start(home());
+        }
         // Je Ordner eine frische inotify-Instanz (der alte Ordner interessiert nicht mehr)
         if watched != app.cwd {
             if notify >= 0 {
@@ -2386,12 +2456,19 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
             watched = app.cwd.clone();
         }
         let mut extra = vec![lsys::PollFd::new(notify), lsys::PollFd::new(media)];
+        if let Some(u) = &uploads {
+            extra.push(lsys::PollFd::new(u.fd()));
+        }
         let busy = app.job.is_some() || app.dialog.as_ref().is_some_and(|d| d.sum.is_some()) || app.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running));
         let timeout = if busy { 100 } else { -1 };
         let events = win.wait(timeout, &mut extra)?;
         app.poll_job();
         app.poll_search();
         app.poll_dialog();
+        if let Some(c) = uploads.as_mut().filter(|_| extra.get(2).is_some_and(|p| p.readable())).and_then(|u| u.news()) {
+            app.cloud = c;
+            app.dirty = true;
+        }
         if extra[1].readable() && lsys::inotify_drain(media).iter().any(|n| n == "medien") {
             let t = std::fs::read_to_string(fsops::MEDIA).unwrap_or_default();
             if t != media_text || app.pending.is_some() {

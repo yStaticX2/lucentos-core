@@ -960,6 +960,12 @@ fn parse_wpctl(text: &str) -> Vec<(bool, u32, bool, String)> {
 #[cfg(test)]
 mod ton_tests {
     #[test]
+    fn bericht_zeigt_den_grund() {
+        assert!(super::harmless("hint=5 GHz ist da, der Wechsel klappte aber nicht: Passwort falsch"));
+        assert!(!super::harmless("password=geheim") && !super::harmless("Authorization: x"));
+    }
+
+    #[test]
     fn wpctl_status_lesen() {
         let t = "PipeWire 'pipewire-0' [1.2.7, lucent@pc, cookie:1]\n └─ Clients:\n        33. WirePlumber\n\nAudio\n ├─ Devices:\n │      42. Built-in Audio                      [alsa]\n │\n ├─ Sinks:\n │  *   48. Built-in Audio Analog Stereo        [vol: 0.40]\n │      51. HDMI / DisplayPort 1                [vol: 1.00]\n │\n ├─ Sources:\n │  *   49. Built-in Audio Analog Stereo        [vol: 1.00]\n │\n ├─ Filters:\n │\n └─ Streams:\n\nVideo\n ├─ Sinks:\n │  *   70. Fake                         \n";
         let d = super::parse_wpctl(t);
@@ -985,6 +991,11 @@ fn app_log(u: &User, id: &str) -> Option<(std::process::Stdio, std::process::Std
 
 /// Zeilen mit Anmeldedaten gehören in keinen Bericht
 fn harmless(l: &str) -> bool {
+    // Eigene Meldungen nennen nie ein Passwort, nur dass eines nicht passte. Genau das muss man
+    // sehen: Der Grund für 2,4 GHz fehlte sonst im Bericht
+    if ["hint=", "error=", "lucent-net: "].iter().any(|p| l.starts_with(p)) {
+        return true;
+    }
     let l = l.to_lowercase();
     !["auth", "token", "password", "passwort", "secret", "epicuserid", "epicusername", "cookie", "@"].iter().any(|x| l.contains(x))
 }
@@ -1007,7 +1018,7 @@ t Last 5 'cat /proc/loadavg; grep -H . /proc/pressure/cpu /proc/pressure/io /pro
 t Datenträger 30 'd=$(findmnt -no SOURCE -T "$HOME" | sed "s/\\[.*//"); n=$(basename "$d"); p=$(readlink -f /sys/class/block/$n); [ -e "$p/partition" ] && p=$(dirname "$p"); echo "$d auf $p"; grep -H . "$p/queue/rotational" "$p/queue/scheduler" "$p/device/model" "$p/device/transport"; f=$(find "$HOME/.local/share/flatpak" -type f -size +40M | head -1); [ -n "$f" ] && dd if="$f" of=/dev/null bs=1M count=300 iflag=direct'
 t Grafik 5 'ls -l /dev/dri; for c in /sys/class/drm/card?/device; do cat $c/vendor $c/device; done'
 t Startzeit 5 'dmesg | grep -E "lucent-init: (LucentOS Core startet|Startzeit)"; grep -hE "bereit" /run/log/shell.log 2>/dev/null | head -3; uptime -s'
-t Ruhemodus 5 'cat /sys/power/mem_sleep; dmesg | grep -E "lucent-init: (Ruhemodus|aufgewacht|zu früh)|PM: (suspend|resume)|ACPI: PM: (Waking|Low-level)" | tail -30; grep -E "enabled" /proc/acpi/wakeup; grep -H . /sys/power/suspend_stats/{success,fail,last_failed_dev} 2>/dev/null'
+t Ruhemodus 5 'cat /sys/power/mem_sleep; dmesg | grep -E "lucent-init: (Ruhemodus|aufgewacht|zu früh|leichter)|PM: (suspend|resume)|ACPI: PM: (Waking|Low-level)" | tail -30; grep -E "enabled" /proc/acpi/wakeup; grep -H . /sys/power/suspend_stats/{success,fail,last_failed_dev} 2>/dev/null'
 t Kernelmeldungen 5 'dmesg | grep -iE "amdgpu|drm|segfault|oom|hung|timeout|error|fail" | grep -viE "register" | tail -30'
 t Anzeige 5 'echo "DISPLAY=$DISPLAY WAYLAND=$WAYLAND_DISPLAY"; ls -l /usr/bin/Xwayland /tmp/.X11-unix'
 t Eingabe 5 'grep -E "^(N|U|H):" /proc/bus/input/devices; ls -l /dev/hidraw* /dev/uhid /dev/ntsync'
@@ -1018,7 +1029,7 @@ t Sitzungsbus 10 'dbus-send --session --print-reply --dest=org.freedesktop.DBus 
 t "Bluetooth-Bus" 10 'ls -l /run/dbus /run/lucent-bt; DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/lucent-bt/bus dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames'
 t Portal 30 'dbus-send --session --print-reply --reply-timeout=28000 --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'
 t "Flatpak-Liste" 40 'flatpak --user list --columns=ref,version'
-t Netz 60 'cat /run/lucent/net; grep -v ^net= /run/lucent/wifi; lucent-net wlan info; g=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p" | head -1); ping -c 10 -i 0.2 -W 1 "$g" | tail -3; for u in https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz "https://onlineservices.epicgames.com/api/cosmos/sdk/download?archive_id=793&archive_type=sdk"; do curl -sfL -r 0-5000000 -o /dev/null --max-time 20 -w "%{speed_download} Byte/s, Name %{time_namelookup} s, Antwort %{time_starttransfer} s\n" "$u"; done'
+t Netz 60 'cat /run/lucent/net; grep -v ^net= /run/lucent/wifi; lucent-net wlan info; tail -n 60 /run/log/net.log; g=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p" | head -1); ping -c 10 -i 0.2 -W 1 "$g" | tail -3; for u in https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz "https://onlineservices.epicgames.com/api/cosmos/sdk/download?archive_id=793&archive_type=sdk"; do curl -sfL -r 0-5000000 -o /dev/null --max-time 20 -w "%{speed_download} Byte/s, Name %{time_namelookup} s, Antwort %{time_starttransfer} s\n" "$u"; done'
 t "Flatpak leer starten" 60 'flatpak -vv --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl 2>&1 | { a=$EPOCHREALTIME; while read -r l; do n=$EPOCHREALTIME; d=$(( (${n/[,.]/} - ${a/[,.]/}) / 1000 )); [ $d -gt 300 ] && printf "%s ms Pause nach: %s\n   weiter mit: %s\n" $d "${v:0:200}" "${l:0:200}"; a=$n; v="$l"; done; }; true'
 t "Flatpak ohne Protokoll" 60 'flatpak --user run --no-a11y-bus --command=true com.heroicgameslauncher.hgl'
 t Vulkan 40 'flatpak --user run --no-a11y-bus --command=vulkaninfo com.heroicgameslauncher.hgl --summary | grep -iE "deviceName|driver|apiVersion|error|fail" | head -20'
@@ -1397,6 +1408,9 @@ fn icloud_mount(u: &User) -> Result<(), String> {
     let _ = std::os::unix::fs::chown(&format!("{}/.cache/lucent/icloud.log", u.home), Some(u.uid), Some(u.gid));
     let mut c = Command::new("/usr/bin/rclone");
     c.args(["mount", "icloud:", &mnt, "--vfs-cache-mode", "full", "--dir-cache-time", "30s", "--poll-interval", "0", "--volname", "iCloud Drive"]);
+    // „Dateien“ fragt hier nach, was noch hochgeladen wird. Kein Netzwerkanschluss: nur dieser
+    // Benutzer kommt an die Datei heran.
+    c.args(["--rc", "--rc-no-auth", "--rc-addr", &format!("unix://{}/.cache/lucent/icloud.sock", u.home)]);
     c.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
     as_user(&mut c, u);
     unsafe {

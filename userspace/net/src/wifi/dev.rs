@@ -185,6 +185,12 @@ pub struct Wifi {
     guess: Option<Saved>,
     /// Geliehener Zugang passte nicht: in dieser Sitzung nicht noch einmal
     strangers: Vec<Vec<u8>>,
+    /// Wie oft der Umzug hintereinander nicht klappte
+    moves: usize,
+    /// Vor dem ersten Verbinden auf 2,4 GHz schon ein zweites Mal gesucht
+    second_look: bool,
+    /// Zuletzt protokollierter Grund für 2,4 GHz
+    told: Option<String>,
     /// Funkland laut Kernel („00“ = Weltregeln, viele 5-GHz-Kanäle stumm)
     land: String,
 }
@@ -193,6 +199,23 @@ pub struct Wifi {
 const BETTER: [u64; 3] = [12, 120, 660];
 /// Danach nur noch jede halbe Stunde
 const BETTER_LATER: u64 = 1800;
+
+/// Umzug auf das schnelle Band gescheitert: so viele Sekunden Pause bis zum nächsten Versuch.
+/// Oft ist nur der erste Versuch zu früh (Router oder Karte noch nicht so weit), deshalb folgen
+/// zwei weitere schon bei den nächsten Suchen aus `BETTER`. Danach ist Ruhe: Jeder Versuch
+/// unterbricht das Netz, und wer dreimal abgewiesen wurde, wird es meist auch beim vierten Mal.
+fn move_wait(fails: usize) -> u64 {
+    [10, 100, 4 * 3600][fails.clamp(1, 3) - 1]
+}
+
+/// Warum der Schlüsselaustausch scheiterte. `proven`: Die Probe des Passworts war schon hinaus.
+fn refused(proven: bool, fast: bool, other: bool) -> String {
+    match (proven, fast && other) {
+        (true, true) => "Der Router lehnt das Passwort auf 5 GHz ab. Vielleicht hat 5 GHz in den Router-Einstellungen ein anderes".into(),
+        (true, false) => "Passwort falsch".into(),
+        _ => "Der Zugangspunkt antwortet nicht auf die Anmeldung".into(),
+    }
+}
 
 fn log(m: &str) {
     println!("lucent-net: {m}");
@@ -247,6 +270,9 @@ impl Wifi {
             move_error: None,
             guess: None,
             strangers: Vec::new(),
+            moves: 0,
+            second_look: false,
+            told: None,
             land: String::new(),
         };
         w.band = Band::parse(&std::fs::read_to_string(w.band_file()).unwrap_or_default());
@@ -277,6 +303,7 @@ impl Wifi {
         }
         self.weak.clear();
         self.move_error = None;
+        self.moves = 0;
         if let State::Connected { bss, .. } = &self.state {
             if b == Band::Slow && bss.fast() {
                 self.hold();
@@ -440,10 +467,15 @@ impl Wifi {
         s
     }
 
+    /// So lange darf ein Verbindungsversuch dauern. Beim Umzug steht solange das Netz: kürzer
+    fn limit(&self) -> Duration {
+        Duration::from_secs(if self.moving.is_some() { 8 } else { 15 })
+    }
+
     /// Nächster Zeitpunkt, zu dem `tick` etwas zu tun hat
     pub fn deadline(&self) -> Option<Instant> {
         let t = match &self.state {
-            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => Some(*since + Duration::from_secs(15)),
+            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => Some(*since + self.limit()),
             _ => None,
         };
         [t, self.next_scan, self.better.first().copied()].into_iter().flatten().min()
@@ -588,6 +620,13 @@ impl Wifi {
             (self.pending.as_ref().is_none_or(|p| p.ssid != w.ssid), weak || self.band.unwanted(b), -b.rank(weak))
         });
         if let Some((b, w)) = cands.first().map(|(b, w)| ((*b).clone(), w.clone())) {
+            // Beim Start gilt das Funkland oft erst nach der ersten Suche, 5 GHz fehlt darin noch.
+            // Einmal nachsehen kostet ein paar Sekunden und erspart den Umzug.
+            if !b.fast() && self.pending.is_none() && self.band != Band::Slow && !std::mem::replace(&mut self.second_look, true) {
+                log(&format!("{}: bisher nur 2,4 GHz gefunden, suche noch einmal", self.ifc.name));
+                self.request_scan();
+                return;
+            }
             self.connect(b, w);
         }
     }
@@ -867,6 +906,21 @@ impl Wifi {
         block
     }
 
+    /// Gibt es für dieses Netz noch einen Zugangspunkt, der uns nicht gerade abgewiesen hat?
+    fn other_way(&self, ssid: &[u8]) -> bool {
+        let now = Instant::now();
+        self.scan.iter().any(|b| b.ssid == ssid && b.bssid != self.last && !self.weak.iter().any(|w| w.0 == b.bssid && w.1 > now))
+    }
+
+    /// Grund für einen gescheiterten Schlüsselaustausch, genauer als nur „Passwort falsch“
+    fn why_refused(&self) -> String {
+        match &self.state {
+            State::Handshake { bss, hs, .. } => refused(hs.proven(), bss.fast(), self.other_way(&bss.ssid)),
+            State::Auth { bss, .. } => refused(false, bss.fast(), false),
+            _ => "Der Zugangspunkt antwortet nicht".into(),
+        }
+    }
+
     fn hold(&mut self) {
         if let State::Connected { bss, .. } = &self.state {
             self.held = Some(Held { ssid: bss.ssid.clone(), bssid: bss.bssid, until: Instant::now() + Duration::from_secs(60) });
@@ -874,13 +928,23 @@ impl Wifi {
     }
 
     fn fail(&mut self, ssid: &[u8]) {
-        if self.moving.take() == Some(self.last) {
+        // Auch die erste Wahl nach dem Start kann ein 5-GHz-Zugangspunkt sein, der uns abweist
+        let other = self.other_way(ssid);
+        let fast = self.scan.iter().any(|b| b.bssid == self.last && b.fast());
+        let moved = self.moving.take() == Some(self.last) || fast && other;
+        if moved {
+            self.moves += 1;
             self.move_error = self.error.clone();
+            log(&format!("{}: Wechsel auf 5 GHz gescheitert (Versuch {}): {}", self.ifc.name, self.moves, self.error.as_deref().unwrap_or("ohne Grund")));
             if self.guess.take().is_some() {
                 self.strangers.push(ssid.to_vec());
             }
         }
-        let block = self.avoid_last(ssid);
+        // Dasselbe Netz ist noch über einen anderen Zugangspunkt zu haben: nicht sperren, dorthin
+        let block = self.avoid_last(ssid) && !other;
+        if let Some(w) = self.weak.last_mut().filter(|_| moved) {
+            w.1 = Instant::now() + Duration::from_secs(move_wait(self.moves));
+        }
         self.to_idle();
         if !block {
             self.next_scan = Some(Instant::now() + Duration::from_millis(300));
@@ -909,6 +973,7 @@ impl Wifi {
         self.moving = None;
         if bss.fast() {
             self.move_error = None;
+            self.moves = 0;
         }
         if let Some(g) = self.guess.take().filter(|g| g.ssid == bss.ssid) {
             self.saved.retain(|s| s.ssid != g.ssid);
@@ -968,6 +1033,18 @@ impl Wifi {
         self.disconnect();
         self.moving = Some(new.bssid);
         self.connect(new, want);
+    }
+
+    /// Fürs Protokoll (und den Bericht): warum es 2,4 GHz bleibt, nur bei Änderungen
+    fn tell(&mut self) {
+        let State::Connected { bss, .. } = &self.state else { return };
+        let why = self.band_hint(bss);
+        if why != self.told {
+            if let Some(w) = &why {
+                log(&format!("{}: bleibt auf {} MHz: {w}", self.ifc.name, bss.freq));
+            }
+            self.told = why;
+        }
     }
 
     /// Eine stehende Verbindung ist abgerissen. Ein einzelner Abbruch sagt nichts über den
@@ -1092,6 +1169,7 @@ impl Wifi {
                     self.next_scan = if self.ready() { None } else { Some(Instant::now() + Duration::from_secs(60)) };
                     self.try_connect();
                     self.move_up();
+                    self.tell();
                 }
                 nl::CMD_SCAN_ABORTED => {
                     self.scanning = false;
@@ -1102,7 +1180,7 @@ impl Wifi {
                         if let State::Auth { bss, .. } = &self.state {
                             let ssid = bss.ssid.clone();
                             log(&format!("{}: SAE: keine Antwort", self.ifc.name));
-                            self.error = Some("Passwort falsch oder Zugangspunkt antwortet nicht".into());
+                            self.error = Some(self.why_refused());
                             self.fail(&ssid);
                         }
                     } else if let Some(f) = nl::get(&a, nl::ATTR_FRAME) {
@@ -1141,7 +1219,7 @@ impl Wifi {
                     match &self.state {
                         State::Handshake { .. } => {
                             log(&format!("{}: Handshake abgebrochen (Grund {reason})", self.ifc.name));
-                            self.error = Some("Passwort falsch".into());
+                            self.error = Some(self.why_refused());
                             self.fail(&ssid);
                         }
                         State::Connected { .. } | State::Connecting { .. } | State::Auth { .. } => {
@@ -1168,14 +1246,15 @@ impl Wifi {
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
         let mut changed = false;
+        let limit = self.limit();
         let timeout = match &self.state {
-            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => now >= *since + Duration::from_secs(15),
+            State::Connecting { since, .. } | State::Auth { since, .. } | State::Handshake { since, .. } => now >= *since + limit,
             _ => false,
         };
         if timeout {
             let ssid = self.current_ssid().unwrap_or_default();
-            let hs = matches!(self.state, State::Handshake { .. } | State::Auth { .. });
-            self.error = Some(if hs { "Passwort falsch oder Zugangspunkt antwortet nicht".into() } else { "Zeitüberschreitung beim Verbinden".into() });
+            self.error = Some(self.why_refused());
+            log(&format!("{}: Zeit abgelaufen: {}", self.ifc.name, self.error.as_deref().unwrap_or("")));
             self.disconnect();
             self.fail(&ssid);
             changed = true;
@@ -1243,6 +1322,16 @@ mod tests {
         assert_eq!(setback(Some(&h), b"Nachbar", [2; 6], now), (true, 600));
         assert_eq!(setback(Some(&h), b"Heim", [2; 6], now + Duration::from_secs(61)), (true, 600));
         assert_eq!(setback(None, b"Heim", [2; 6], now), (true, 600));
+    }
+
+    #[test]
+    fn umzug_bald_noch_einmal() {
+        // Der zweite und dritte Versuch fallen in die nächsten Suchen, danach nur noch selten
+        assert!(move_wait(1) < BETTER[0] && move_wait(2) < BETTER[1] && move_wait(2) > BETTER[0]);
+        assert!(move_wait(3) > BETTER_LATER && move_wait(9) == move_wait(3));
+        // Nur wenn die Passwort-Probe hinaus war, liegt es am Passwort
+        assert_eq!(refused(true, false, true), "Passwort falsch");
+        assert!(refused(true, true, true).contains("Passwort auf 5 GHz") && !refused(false, true, true).contains("Passwort"));
     }
 
     #[test]

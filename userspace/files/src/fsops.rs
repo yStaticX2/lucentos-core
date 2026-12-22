@@ -170,6 +170,9 @@ pub fn open_with_app(p: &Path) -> Result<String, String> {
     if is_text(p) {
         return std::process::Command::new("/bin/lucent-apps").arg("text").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "dem Texteditor".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
     }
+    if lucent_ui::photo::readable(p) {
+        return std::process::Command::new("/bin/lucent-apps").arg("bilder").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "Bilder".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
+    }
     if !Path::new("/data/arch/usr/bin/xdg-open").exists() {
         return Err("Zum Öffnen fehlt ein Programm – unter Einstellungen → Apps z. B. „xdg-utils“ und einen Bildbetrachter installieren".into());
     }

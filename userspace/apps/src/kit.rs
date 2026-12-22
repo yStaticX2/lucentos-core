@@ -28,6 +28,10 @@ pub trait App {
     fn press(&mut self, _ui: &mut Ui, _id: u32) {}
     fn drag(&mut self, _ui: &mut Ui) {}
     fn release(&mut self, _ui: &mut Ui) {}
+    /// Mausrad. true = die App hat es selbst verwendet
+    fn scroll(&mut self, _ui: &mut Ui, _dy: f32) -> bool {
+        false
+    }
     /// Rechtsklick
     fn context(&mut self, _ui: &mut Ui, _id: u32) {}
     fn key(&mut self, _ui: &mut Ui, _key: Key) {}
@@ -135,7 +139,8 @@ impl Ui {
         }
     }
 
-    fn ms(&self, ms: u64) -> u64 {
+    /// Dauer einer Bewegung; 0, wenn Animationen aus sind
+    pub fn ms(&self, ms: u64) -> u64 {
         if self.settings.bool("anim.enabled") { ms } else { 0 }
     }
 
@@ -516,6 +521,7 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
                     ui.hover = ui.at(ui.pointer.0, ui.pointer.1);
                     ui.dirty = true;
                 }
+                Event::Scroll(_, dy) if app.scroll(&mut ui, dy) => {}
                 Event::Scroll(_, dy) => {
                     let (x, y) = ui.pointer;
                     if let Some(&(_, id, max)) = ui.areas.iter().rev().find(|a| a.0.contains(x as i32, y as i32)) {

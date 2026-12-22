@@ -74,19 +74,19 @@ const GUIDES: [Guide; 6] = [
         name: "WEB.DE",
         color: Color::rgb(0xF5, 0xB8, 0x00),
         domain: "web.de",
-        steps: &["Bei WEB.DE im Browser anmelden und E-Mail öffnen", "Einstellungen → POP3/IMAP Abruf → Zugriff erlauben", "Unten dein WEB.DE-Passwort eintragen. Mit Zwei-Faktor-Anmeldung brauchst du ein eigenes Passwort für Mail-Programme"],
+        steps: &["Bei WEB.DE im Browser E-Mail öffnen, unten links auf Einstellungen", "POP3/IMAP Abruf → „POP3 und IMAP Zugriff erlauben“ anhaken und speichern. Ein App-Passwort allein reicht nicht", "Unten dein WEB.DE-Passwort eintragen, mit Zwei-Faktor-Anmeldung ein App-Passwort"],
         link: ("WEB.DE öffnen", "https://web.de"),
         pass: "Passwort",
-        wrong: "WEB.DE hat die Anmeldung abgelehnt. Ist „POP3/IMAP Abruf“ dort eingeschaltet? Mit Zwei-Faktor-Anmeldung brauchst du ein Passwort für Mail-Programme.",
+        wrong: "WEB.DE hat die Anmeldung abgelehnt. Meist fehlt der Haken aus Schritt 2 (POP3/IMAP), auch wenn das App-Passwort stimmt.",
     },
     Guide {
         name: "GMX",
         color: Color::rgb(0x1C, 0x44, 0x9B),
         domain: "gmx.de",
-        steps: &["Bei GMX im Browser anmelden und E-Mail öffnen", "Einstellungen → POP3/IMAP Abruf → Zugriff erlauben", "Unten dein GMX-Passwort eintragen. Mit Zwei-Faktor-Anmeldung brauchst du ein eigenes Passwort für Mail-Programme"],
+        steps: &["Bei GMX im Browser E-Mail öffnen, unten links auf Einstellungen", "POP3/IMAP Abruf → „POP3 und IMAP Zugriff erlauben“ anhaken und speichern. Ein App-Passwort allein reicht nicht", "Unten dein GMX-Passwort eintragen, mit Zwei-Faktor-Anmeldung ein App-Passwort"],
         link: ("GMX öffnen", "https://www.gmx.net"),
         pass: "Passwort",
-        wrong: "GMX hat die Anmeldung abgelehnt. Ist „POP3/IMAP Abruf“ dort eingeschaltet? Mit Zwei-Faktor-Anmeldung brauchst du ein Passwort für Mail-Programme.",
+        wrong: "GMX hat die Anmeldung abgelehnt. Meist fehlt der Haken aus Schritt 2 (POP3/IMAP), auch wenn das App-Passwort stimmt.",
     },
     Guide {
         name: "iCloud",
@@ -640,7 +640,7 @@ impl Mail {
         let steps: Vec<Vec<String>> = guide.steps.iter().map(|t| lines(ui, t, 12.5, inner - 30.0)).collect();
         let steps_h: f32 = steps.iter().map(|l| l.len() as f32 * 17.0 + 8.0).sum::<f32>() + if steps.is_empty() { 0.0 } else { 48.0 };
         let (t, c) = match &self.status {
-            Some((t, ok)) => (t.clone(), if *ok { pal.text_dim } else { RED }),
+            Some((t, ok)) => (t.clone(), if *ok { pal.text_dim } else { RED.mix(pal.text, 0.5) }),
             None if steps.is_empty() => (post::servers(&self.form[1].text).2.to_string(), pal.text_dim),
             None => Default::default(),
         };
@@ -807,7 +807,7 @@ impl Mail {
 
     fn draw_status(&self, ui: &Ui, cv: &mut Canvas, r: Rect) {
         if let Some((t, ok)) = &self.status {
-            ui.label(cv, F::Ui, r, t, 12.0, if *ok { ui.pal.text_dim } else { RED }, 0);
+            ui.label(cv, F::Ui, r, t, 12.0, if *ok { ui.pal.text_dim } else { RED.mix(ui.pal.text, 0.5) }, 0);
         }
     }
 

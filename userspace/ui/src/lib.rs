@@ -24,6 +24,7 @@ pub mod path;
 pub mod inflate;
 pub mod jpeg;
 pub mod json;
+pub mod photo;
 pub mod png;
 pub mod rows;
 pub mod raster;

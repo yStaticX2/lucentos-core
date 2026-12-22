@@ -232,6 +232,12 @@ impl Handshake {
         Handshake { sae: true, ..Self::new(pmk, aa, spa, our_rsn, snonce) }
     }
 
+    /// Unsere Antwort mit der Passwort-Probe ist hinaus: Schweigt der Zugangspunkt danach oder
+    /// trennt er, stimmte sie für ihn nicht. Vorher sagt ein Abbruch nichts über das Passwort.
+    pub fn proven(&self) -> bool {
+        self.ptk.is_some()
+    }
+
     fn ver(&self) -> u16 {
         if self.sae { 0 } else { KI_VER2 }
     }
