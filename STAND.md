@@ -1,4 +1,4 @@
-# Beta v0.8.7: Bilder-App, iCloud-Uploads, WLAN-Grund, leichter Schlaf (22.12.2026): Testbau, noch nicht veröffentlicht
+# Beta v0.8.7: Bilder-App, iCloud-Uploads, WLAN-Grund, leichter Schlaf (22.12.2026): veröffentlicht
 
 - App-Register: `shell/src/register.rs` `register_button`, nur Linksklick, bleibt nach dem Loslassen offen (Test `klicks`).
 - Dock: Downloads und Papierkorb nur ein Fenster (`shell/src/desktop.rs` `open_folder`), erkannt am Titel „Dateien – Ordner“ (`window_title`). Test `ordner_im_dock_nur_einmal`.
@@ -12,7 +12,7 @@
 - Ruhemodus: PC des Nutzers wacht aus `deep` dreimal nach rund 2 s auf, auch wenn nur der Netzschalter wecken darf. Vierter Versuch jetzt mit `s2idle` (`rounds`).
   Meldungen von lucent-init standen zerstückelt im Kernel-Log und fehlten deshalb im Bericht, behoben in `init/src/sys.rs`.
 - Mail: WEB.DE antwortet dem Nutzer „authentication failed“ trotz App-Passwort. Vermutung: POP3/IMAP dort nicht freigegeben. Anleitung und Fehlertext angepasst.
-- Geprüft: Tests am Mac, Linux- und Web-Prüfung, WLAN 51101116847 grün. Der Build steht noch aus.
+- Geprüft: Tests am Mac, Linux- und Web-Prüfung, WLAN 51101116847 und Testbau 51102118774 grün, Testbilder angesehen.
 - Offen beim Nutzer: 5 GHz, Ruhemodus, WEB.DE-Anmeldung, langer Start vor dem Bootmenü.
 
 ---
