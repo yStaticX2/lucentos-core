@@ -1,10 +1,13 @@
-# Beta v0.9.1: Ton beim Einschalten (23.12.2026): Branch `ton-start`, noch nicht veröffentlicht
+# Beta v0.9.1: Ton beim Einschalten (23.12.2026)
 
 - Fehler in 0.9.0, am PC gefunden: Cozy World startete nicht, Mikrofon und Tongeräte fehlten, Übertragung ging nicht. Eine Ursache: `lucent-gpu` startete über `lucent-box run`
   zeitgleich mit `lucent-box ton liste`, beide starteten die Tondienste. Zwei WirePlumber blockieren PipeWire (nachgestellt: einer antwortet, zwei hängen; Spiel hing in `snd_pcm_prepare`).
 - Jetzt: Sperre in `session_services`, jeder Dienst nur einmal, `lucent-gpu` startet ohne Dienste, `wpctl` höchstens 5 s. Neuer Abschnitt in `image/box-test.sh`.
 - GPU-Puffer waren in 0.9.0 am PC nie an: Der Container braucht beim Einschalten rund 5 s, die Shell gab nach 4 s auf. Jetzt 20 s (`gpu.rs` `check`), `lucent-box` wartet bis 22 s.
-- Offen: GPU-Puffer am echten Bildschirm, Übertragung und Mikrofon in Discord, RAM-Anzeige im Aufgabenmanager (Nutzer meldet falsche Werte, gab es schon vorher; Rechnung stimmt mit `free` überein).
+- Vom Nutzer am PC bestätigt (0.9.0 nach Neustart der Tondienste): Cozy World, Mikrofon und Übertragung gehen.
+- Messung 0.8.7, 0.9.0 und 0.9.1 im README (`bilder/leistung.png`): mit 16 Hintergrundaufgaben 63, 63 und 1 % verspätete Bilder.
+  `CONFIG_SCHED_AUTOGROUP` brachte dabei nichts Messbares.
+- Offen: GPU-Puffer am echten Bildschirm, RAM-Anzeige im Aufgabenmanager (Nutzer meldet falsche Werte, gab es schon vorher; Rechnung stimmt mit `free` überein).
 
 ---
 

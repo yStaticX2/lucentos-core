@@ -30,7 +30,7 @@
 
 ## Leistung in Spielen
 
-Ab 0.9.1 zeigt VitreOS Spiele im Vollbild direkt aus dem Grafikspeicher, statt jedes Bild zu kopieren. Version 0.9.1 ist noch in Arbeit.
+Ab 0.9.1 zeigt VitreOS Spiele im Vollbild direkt aus dem Grafikspeicher, statt jedes Bild zu kopieren.
 
 ![Vergleich von 0.8.7, 0.9.0 und 0.9.1: Prozessorlast 88, 90 und 15 Prozent, verspätete Bilder mit Hintergrundarbeit 63, 63 und 1 Prozent, Bilder pro Sekunde mit Hintergrundarbeit 101, 96 und 163, mit OpenGL 10, nicht gemessen und 165](bilder/leistung.png)
 

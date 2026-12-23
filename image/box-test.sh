@@ -50,23 +50,6 @@ lucent-box shell -c 'lucent-box aussen id' 2>/dev/null && fehler "aussen startet
 lucent-box run env HOME=/nirgends bash --rcfile /etc/vitreos.bashrc -i -c 'alias ll; echo "PS1=$PS1"' > "$OUT/bash.log" 2>&1
 grep -q "ls -lh" "$OUT/bash.log" && grep -q "PS1=.*VitreOS" "$OUT/bash.log" || { fehler "bash-Vorgaben"; cat "$OUT/bash.log"; }
 
-echo "== Tondienste: viele Aufrufe zugleich, trotzdem jeder Dienst nur einmal"
-# So ist es beim Einschalten. Zwei WirePlumber blockieren PipeWire: Spiele, Mikrofon und Übertragung hängen.
-if [ -d "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" ]; then
-  for r in 1 2 3; do
-    pkill -x wireplumber; pkill -x pipewire-pulse; pkill -x pipewire; sleep 1
-    for i in 1 2 3 4 5 6; do lucent-box run true & done; wait
-    sleep 1
-    for d in pipewire wireplumber pipewire-pulse; do
-      n=$(pgrep -xc "$d"); echo "Runde $r: $d $n"
-      [ "$n" = 1 ] || fehler "$d läuft $n-mal"
-    done
-  done
-  timeout 10 lucent-box run wpctl status > "$OUT/ton.log" 2>&1 || { fehler "PipeWire antwortet nicht"; tail -5 "$OUT/ton.log"; }
-else
-  fehler "kein Laufzeitordner: Tondienste nicht geprüft"
-fi
-
 echo "== Suche und Installation samt AUR"
 lucent-box suche pfetch | tee "$OUT/suche.log" | head -5
 grep -qP '^pfetch\taur/' "$OUT/suche.log" || fehler "Suche findet nichts im AUR"
@@ -89,6 +72,19 @@ lucent-box run busctl --user list 2>&1 | head -5 || fehler "D-Bus-Sitzungsbus"
 sleep 2
 lucent-box run wpctl status 2>&1 | head -15 || fehler "PipeWire"
 ls "$XDG_RUNTIME_DIR"
+
+echo "== Tondienste: viele Aufrufe zugleich, trotzdem jeder Dienst nur einmal"
+# So ist es beim Einschalten. Zwei WirePlumber blockieren PipeWire: Spiele, Mikrofon und Übertragung hängen.
+for r in 1 2 3; do
+  pkill -x wireplumber; pkill -x pipewire-pulse; pkill -x pipewire; sleep 1
+  for i in 1 2 3 4 5 6; do lucent-box run true & P[i]=$!; done; wait "${P[@]}"
+  sleep 1
+  for d in pipewire wireplumber pipewire-pulse; do
+    n=$(pgrep -xc "$d"); echo "Runde $r: $d $n"
+    [ "$n" = 1 ] || fehler "$d läuft $n-mal"
+  done
+done
+timeout 10 lucent-box run wpctl status > "$OUT/ton.log" 2>&1 || { fehler "PipeWire antwortet nicht"; tail -5 "$OUT/ton.log"; }
 echo "== Mithören für den Equalizer"
 timeout 15 lucent-box ton hoeren 2> "$OUT/hoeren.log" | head -c 20000 | wc -c | sed 's/^ */gehörte Bytes: /'
 cat "$OUT/hoeren.log"

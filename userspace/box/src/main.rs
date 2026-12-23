@@ -664,12 +664,10 @@ fn session_services(u: &User) {
     }
     if Path::new("/usr/bin/pipewire").exists() && !Path::new(&pw).exists() {
         for d in ["pipewire", "wireplumber", "pipewire-pulse"] {
-            if !proc_running(d) {
-                daemon(u, &format!("/usr/bin/{d}"), &[]);
-            }
+            daemon(u, &format!("/usr/bin/{d}"), &[]);
         }
         // Erst weitergeben, wenn der nächste Aufruf sieht, dass PipeWire läuft
-        for _ in 0..100 {
+        for _ in 0..500 {
             if alive(&pw) {
                 break;
             }
