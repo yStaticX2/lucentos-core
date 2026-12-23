@@ -265,13 +265,18 @@ fn build(root: &str, apps: &str) {
     let ia = format!("{root}{INSIDE_APPS}");
     let _ = std::fs::create_dir_all(&ia);
     m(apps, &ia, "", lsys::MS_BIND, "");
-    // lucent-box selbst auch im Container (siehe back_to_host)
-    if let Ok(exe) = std::env::current_exe() {
-        let dst = format!("{root}/usr/local/bin/lucent-box");
-        let _ = std::fs::create_dir_all(format!("{root}/usr/local/bin"));
+    // lucent-box selbst auch im Container (siehe back_to_host), dazu das Hilfsprogramm der
+    // Oberfläche für GPU-Puffer: Es braucht die Grafiktreiber von hier.
+    let _ = std::fs::create_dir_all(format!("{root}/usr/local/bin"));
+    let own = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    for (src, name) in [(own.as_str(), "lucent-box"), ("/bin/lucent-gpu", "lucent-gpu")] {
+        if !Path::new(src).exists() {
+            continue;
+        }
+        let dst = format!("{root}/usr/local/bin/{name}");
         let _ = std::fs::OpenOptions::new().create(true).append(true).open(&dst);
-        if let Err(e) = lsys::mount(&exe.to_string_lossy(), &dst, "", lsys::MS_BIND, "") {
-            eprintln!("lucent-box: im Terminal nicht verfügbar ({e})");
+        if let Err(e) = lsys::mount(src, &dst, "", lsys::MS_BIND, "") {
+            eprintln!("lucent-box: {name} im Container nicht verfügbar ({e})");
         }
     }
     m("proc", &format!("{root}/proc"), "proc", lsys::MS_NOSUID | lsys::MS_NODEV | lsys::MS_NOEXEC, "");
@@ -540,15 +545,32 @@ fn env(cmd: &mut Command, u: &User) {
     cmd.env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("GDK_BACKEND", "wayland,x11");
     // SDL wählt selbst: ein fest vorgegebenes „wayland“ lässt viele Spiele nicht starten
     cmd.env("QT_QPA_PLATFORM", "wayland;xcb").env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
-    // Die Oberfläche nimmt noch keine GPU-Puffer an: Vulkan rechnet auf der Grafikkarte und
-    // übergibt fertige Bilder im Arbeitsspeicher. Ohne das öffnen Spiele kein Fenster.
-    cmd.env("MESA_VK_WSI_DEBUG", "sw");
+    // Nimmt die Oberfläche keine GPU-Puffer an, rechnet Vulkan auf der Grafikkarte und
+    // übergibt fertige Bilder im Arbeitsspeicher. Ohne das öffnen Spiele dann kein Fenster,
+    // und umgekehrt auch nicht: Mit GPU-Puffern darf „sw“ nicht gesetzt sein.
+    if cmd.get_program() != "lucent-gpu" && !gpu_buffers(&runtime_dir(u)) {
+        cmd.env("MESA_VK_WSI_DEBUG", "sw");
+    }
     cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
     // GTK-Programme (Firefox) nehmen das Dateifenster von LucentOS statt ihres eigenen
     if Path::new("/usr/lib/xdg-desktop-portal").exists() {
         cmd.env("GTK_USE_PORTAL", "1");
     }
     cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", runtime_dir(u)));
+}
+
+/// Nimmt die Oberfläche GPU-Puffer an? Sie schreibt es in eine Marke (gpu_marker in
+/// shell/src/wl.rs). Direkt nach dem Einschalten kurz warten, bis das feststeht.
+fn gpu_buffers(runtime: &str) -> bool {
+    let f = Path::new(runtime).join("lucent-gpu");
+    for _ in 0..100 {
+        match std::fs::read_to_string(&f).as_deref() {
+            Ok("start") => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Ok("an") => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Als Benutzer ausführen

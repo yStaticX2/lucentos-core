@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 23.12.2026
+- Spiele: Im Vollbild bleiben die Bilder auf der Grafikkarte und gehen ohne Umweg an den Bildschirm. Das entlastet den Prozessor deutlich
+- Spiele mit OpenGL nutzen jetzt die Grafikkarte, vorher rechnete der Prozessor alles selbst
+- Bei Bildfehlern in Spielen: Einstellungen → Fenster → „Direkte Bildausgabe“ ausschalten und neu starten
 - Bildschirm übertragen: Discord und Browser können jetzt deinen ganzen Bildschirm zeigen. VitreOS fragt vorher jedes Mal nach und meldet, wenn die Übertragung läuft und endet. Dafür einmal im Terminal: lucent-box pacman -S xdg-desktop-portal-wlr
 - Dunkles Design: Browser und andere Apps erfahren jetzt, ob du Hell oder Dunkel eingestellt hast
 - Spiele: Arbeit im Hintergrund bremst weniger, die Rechenzeit wird gerecht zwischen den Apps geteilt

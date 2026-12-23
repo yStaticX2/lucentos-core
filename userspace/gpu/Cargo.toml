@@ -1,0 +1,8 @@
+[package]
+name = "lucent-gpu"
+version.workspace = true
+edition.workspace = true
+description = "Liest GPU-Puffer (dmabuf) für die Oberfläche in den Arbeitsspeicher zurück"
+
+[dependencies]
+lsys = { path = "../sys" }

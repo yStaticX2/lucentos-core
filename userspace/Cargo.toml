@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "apps", "net", "crypto", "fetch", "pack", "box", "install", "web"]
+members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "apps", "net", "crypto", "fetch", "pack", "box", "install", "gpu", "web"]
+# lucent-gpu läuft im Arch-Container und wird gegen glibc gebaut (--target x86_64-unknown-linux-gnu)
 # lucent-web nur für wasm32 (cargo build --target wasm32-unknown-unknown -p lucent-web)
 default-members = ["sys", "init", "ui", "wayland", "shell", "lsh", "term", "settings", "files", "apps", "net", "crypto", "fetch", "pack", "box", "install"]
 

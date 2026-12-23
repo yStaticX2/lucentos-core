@@ -4,12 +4,16 @@
 //! wl_seat mit xkb-Belegung, wl_output, xdg_wm_base (Fenster und Popup-Menüs mit
 //! Positionierung), wl_data_device_manager (Zwischenablage) und xdg-decoration.
 //!
-//! Apps zeichnen in gemeinsamen Speicher. Bei jedem `commit` kopiert der Server das Bild
+//! GPU-Puffer (zwp_linux_dmabuf_v1): im Vollbild direkt auf den Bildschirm, sonst liest sie
+//! ein Hilfsprogramm zurück (gpu.rs). Ohne das Hilfsprogramm werden sie nicht angeboten.
+//!
+//! Andere Apps zeichnen in gemeinsamen Speicher. Bei jedem `commit` kopiert der Server das Bild
 //! (samt Unterflächen, zugeschnitten auf die Fenstergeometrie) in den Desktop und gibt den
 //! Puffer sofort frei. Mit Server-Dekoration zeichnet der Compositor Titelzeile und Rahmen,
 //! sonst (GTK) die App selbst.
 
 use crate::desktop::{Desktop, Tile};
+use crate::gpu::{self, Dma, Gpu, Use};
 use crate::xkb;
 use crate::xwm::{XEvent, Xwm};
 use lsys::PollFd;
@@ -39,6 +43,9 @@ const GLOBALS: &[(u32, &str, u32)] = &[
 
 /// Nur für den Dienst, der den Bildschirm an Discord, Browser usw. weiterreicht
 const SHARE_GLOBALS: &[(u32, &str, u32)] = &[(14, "ext_output_image_capture_source_manager_v1", 1), (15, "ext_image_copy_capture_manager_v1", 1)];
+
+/// Nur mit laufendem Hilfsprogramm
+const GPU_GLOBAL: (u32, &str, u32) = (16, "zwp_linux_dmabuf_v1", 4);
 
 const SERVER_ID_START: u32 = 0xff00_0000;
 
@@ -154,6 +161,12 @@ struct Surf {
     p_frames: Vec<u32>,
     p_geo: Option<Rect>,
     img: Option<Rc<Image>>,
+    /// Aktueller GPU-Puffer; `img` ist dann das zuletzt zurückgelesene Bild
+    dma: Option<Rc<Use>>,
+    /// `dma` soll zurückgelesen werden
+    want: bool,
+    /// Laufendes Rücklesen (Auftragsnummer)
+    reading: Option<u32>,
     frames: Vec<u32>,
     geo: Option<Rect>,
     xdg: Option<u32>,
@@ -188,6 +201,24 @@ impl Surf {
     }
 }
 
+/// Im Aufbau befindlicher GPU-Puffer (zwp_linux_buffer_params_v1)
+#[derive(Default)]
+struct Params {
+    /// Ebenen: (Deskriptor, Abstand, Zeilenlänge)
+    planes: [Option<(i32, u32, u32)>; 4],
+    modifier: Option<u64>,
+    /// Doppelte Ebene oder verschiedene Modifier
+    bad: bool,
+    used: bool,
+}
+impl Drop for Params {
+    fn drop(&mut self) {
+        for p in self.planes.iter_mut().filter_map(|p| p.take()) {
+            lsys::close(p.0);
+        }
+    }
+}
+
 enum Obj {
     Display,
     Registry,
@@ -200,6 +231,10 @@ enum Obj {
     Shm,
     Pool(Rc<RefCell<Pool>>),
     Buffer(Buf),
+    DmaManager,
+    DmaParams(Params),
+    DmaFeedback,
+    Dma(Rc<Dma>),
     Seat,
     Pointer,
     Keyboard,
@@ -269,7 +304,10 @@ fn kind(o: &Obj) -> &'static str {
         Obj::Subsurface { .. } => "subsurface",
         Obj::Shm => "shm",
         Obj::Pool(_) => "pool",
-        Obj::Buffer(_) => "buffer",
+        Obj::Buffer(_) | Obj::Dma(_) => "buffer",
+        Obj::DmaManager => "dma_manager",
+        Obj::DmaParams(_) => "dma_params",
+        Obj::DmaFeedback => "dma_feedback",
         Obj::Seat => "seat",
         Obj::Pointer => "pointer",
         Obj::Keyboard => "keyboard",
@@ -314,6 +352,9 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("subsurface", 0)
             | ("pool", 1)
             | ("buffer", 0)
+            | ("dma_manager", 0)
+            | ("dma_params", 0)
+            | ("dma_feedback", 0)
             | ("seat", 3)
             | ("pointer", 1)
             | ("keyboard", 0)
@@ -450,6 +491,14 @@ pub struct Server {
     scale: f32,
     /// Speicher des zuletzt ersetzten Bildes
     spare: Option<Image>,
+    /// GPU-Puffer: Hilfsprogramm, freigewordene Puffer, laufende Nummer
+    gpu: Option<Gpu>,
+    released: gpu::Released,
+    next_dma: u64,
+    /// Vollbild darf direkt aus dem GPU-Puffer gezeigt werden (setzt die Hauptschleife)
+    pub scan: bool,
+    /// Seit wann auf ein zurückgelesenes Bild gewartet wird
+    held: Option<u64>,
     x: XState,
 }
 
@@ -480,6 +529,7 @@ impl Server {
         let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
         let path = format!("{dir}/wayland-0");
         let _ = std::fs::remove_file(&path);
+        gpu_marker(gpu::State::Off);
         let fd = lsys::socket(lsys::AF_UNIX, lsys::SOCK_STREAM | lsys::SOCK_NONBLOCK | lsys::SOCK_CLOEXEC, 0).map_err(|e| e.to_string())?;
         lsys::bind_unix(fd, &path).map_err(|e| format!("{path}: {e}"))?;
         lsys::listen(fd, 16).map_err(|e| e.to_string())?;
@@ -522,6 +572,11 @@ impl Server {
             refresh_mhz: refresh as i32 * 1000,
             scale: 1.0,
             spare: None,
+            gpu: None,
+            released: Default::default(),
+            next_dma: 0,
+            scan: false,
+            held: None,
             x: XState { listen: -1, ..Default::default() },
         }
     }
@@ -608,7 +663,8 @@ impl Server {
             v.push(p);
         }
         if self.x.listen >= 0 && self.x.cid.is_none() {
-            v.push(PollFd::new(self.x.listen));
+            // Xwayland fragt nur beim Start nach GPU-Puffern: so lange warten
+            v.push(PollFd::new(if self.gpu_starting() { -1 } else { self.x.listen }));
         }
         if let Some(wm) = &self.x.wm {
             let mut p = PollFd::new(wm.fd);
@@ -617,6 +673,7 @@ impl Server {
             }
             v.push(p);
         }
+        v.push(PollFd::new(self.gpu.as_ref().map_or(-1, |g| g.sock)));
         v
     }
 
@@ -650,6 +707,7 @@ impl Server {
             }
         }
         self.x_events(desk, now);
+        self.gpu_events(desk, now);
         if fds.first().map(|f| f.readable()).unwrap_or(false) {
             while let Ok(fd) = lsys::accept(self.listen_fd) {
                 let mut objs = HashMap::new();
@@ -663,6 +721,13 @@ impl Server {
     }
 
     pub fn flush_all(&mut self) {
+        for (cid, id, serial) in std::mem::take(&mut *self.released.borrow_mut()) {
+            if let Some(c) = self.clients.iter_mut().find(|c| c.id == cid) {
+                if matches!(c.objs.get(&id), Some(Ent { o: Obj::Dma(d), .. }) if d.serial == serial) {
+                    c.conn.send(id, 0, Args::new());
+                }
+            }
+        }
         for c in &mut self.clients {
             if !c.conn.flush() {
                 c.dead = true;
@@ -750,6 +815,7 @@ impl Server {
             return;
         }
         let kb_client = self.kb_target.map(|t| t.0);
+        let gpu = self.gpu_ready();
         let c = &mut self.clients[ci];
         match (k, m.op) {
             // ---------------------------------------------------------- wl_display / Registry
@@ -762,7 +828,7 @@ impl Server {
             ("display", 1) => {
                 let id = r.u();
                 c.objs.insert(id, Ent { o: Obj::Registry, v: 1 });
-                for (name, iface, v) in globals(c.share) {
+                for (name, iface, v) in globals(c.share, gpu) {
                     c.conn.send(id, 0, Args::new().u(*name).s(iface).u(*v));
                 }
             }
@@ -771,7 +837,7 @@ impl Server {
                 let iface = r.s();
                 let v = r.u();
                 let id = r.u();
-                match globals(c.share).find(|g| g.0 == name) {
+                match globals(c.share, gpu).find(|g| g.0 == name) {
                     Some(g) if g.1 == iface && v >= 1 && v <= g.2 => self.bind(ci, name, v, id),
                     _ => self.fail(ci, m.obj, &format!("unbekanntes Global {iface} v{v}")),
                 }
@@ -918,6 +984,81 @@ impl Server {
                             p.len = size;
                         }
                     }
+                }
+            }
+
+            // ---------------------------------------------------------- GPU-Puffer
+            ("dma_manager", 1) => {
+                c.objs.insert(r.u(), Ent { o: Obj::DmaParams(Params::default()), v: ver });
+            }
+            ("dma_manager", 2) | ("dma_manager", 3) => {
+                let id = r.u();
+                c.objs.insert(id, Ent { o: Obj::DmaFeedback, v: ver });
+                let Some(g) = &self.gpu else { return };
+                let table = g.table();
+                let Some(fd) = table_fd(&table) else { return };
+                let dev = g.card.dev.to_ne_bytes();
+                let all: Vec<u8> = (0..(table.len() / 16) as u16).flat_map(|i| i.to_ne_bytes()).collect();
+                c.conn.send_fds(id, 1, Args::new().u(table.len() as u32), &[fd]);
+                c.conn.send(id, 2, Args::new().arr(&dev));
+                c.conn.send(id, 4, Args::new().arr(&dev));
+                c.conn.send(id, 6, Args::new().u(0));
+                c.conn.send(id, 5, Args::new().arr(&all));
+                c.conn.send(id, 3, Args::new());
+                c.conn.send(id, 0, Args::new());
+            }
+            ("dma_params", 1) => {
+                let Some(fd) = c.conn.take_fd() else { return self.fail(ci, m.obj, "fd fehlt") };
+                let (i, offset, stride) = (r.u() as usize, r.u(), r.u());
+                let modifier = (r.u() as u64) << 32 | r.u() as u64;
+                match c.objs.get_mut(&m.obj) {
+                    Some(Ent { o: Obj::DmaParams(p), .. }) if i < 4 && p.planes[i].is_none() => {
+                        p.planes[i] = Some((fd, offset, stride));
+                        p.bad |= p.modifier.replace(modifier).is_some_and(|x| x != modifier);
+                    }
+                    _ => {
+                        lsys::close(fd);
+                        self.fail(ci, m.obj, "ungültige Ebene");
+                    }
+                }
+            }
+            // 2 mit Antwort (created/failed), 3 sofort
+            ("dma_params", op @ (2 | 3)) => {
+                let id = if op == 3 { r.u() } else { 0 };
+                let (w, h, format, flags) = (r.i(), r.i(), r.u(), r.u());
+                let cid = c.id;
+                let Some(Ent { o: Obj::DmaParams(p), .. }) = c.objs.get_mut(&m.obj) else { return };
+                if std::mem::replace(&mut p.used, true) {
+                    return self.fail(ci, m.obj, "Puffer schon angelegt");
+                }
+                let known = p.modifier.filter(|m| self.gpu.as_ref().is_some_and(|g| g.modifiers.contains(m)));
+                let n = p.planes.iter().take_while(|p| p.is_some()).count();
+                let ok = (1..=16384).contains(&w)
+                    && (1..=16384).contains(&h)
+                    && flags == 0
+                    && !p.bad
+                    && n > 0
+                    && p.planes[n..].iter().all(|p| p.is_none())
+                    && p.planes[0].is_some_and(|p| p.2 >= w as u32 * 4)
+                    && (format == lucent_gpu::XRGB || format == lucent_gpu::ARGB);
+                let Some(modifier) = known.filter(|_| ok) else {
+                    if op == 2 {
+                        c.conn.send(m.obj, 1, Args::new());
+                        return;
+                    }
+                    return self.fail(ci, m.obj, "ungültiger GPU-Puffer");
+                };
+                let (mut fds, mut offsets, mut strides) = (Vec::new(), [0; 4], [0; 4]);
+                for (i, (fd, o, s)) in p.planes.iter_mut().map_while(|p| p.take()).enumerate() {
+                    fds.push(fd);
+                    (offsets[i], strides[i]) = (o, s);
+                }
+                let id = if op == 3 { id } else { c.alloc() };
+                self.next_dma += 1;
+                let d = Dma::new(self.next_dma, cid, id, (w, h), format, modifier, fds, offsets, strides);
+                c.objs.insert(id, Ent { o: Obj::Dma(Rc::new(d)), v: 1 });
+                if op == 2 {
+                    c.conn.send(m.obj, 0, Args::new().u(id));
                 }
             }
 
@@ -1343,6 +1484,18 @@ impl Server {
             13 => Obj::Constraints,
             14 => Obj::CapSources,
             15 => Obj::CapManager,
+            16 => {
+                // Vor Version 4 gibt es keine Rückmeldung zur Karte, nur eine Liste
+                if v < 4 {
+                    for f in [lucent_gpu::XRGB, lucent_gpu::ARGB] {
+                        c.conn.send(id, 0, Args::new().u(f));
+                        for m in self.gpu.iter().flat_map(|g| &g.modifiers).filter(|_| v == 3) {
+                            c.conn.send(id, 1, Args::new().u(f).u((m >> 32) as u32).u(*m as u32));
+                        }
+                    }
+                }
+                Obj::DmaManager
+            }
             _ => return,
         };
         c.objs.insert(id, Ent { o, v });
@@ -1523,6 +1676,18 @@ impl Server {
         }
         let mut old = None;
         if let Some(buf_id) = pending {
+            let dma = match c.objs.get(&buf_id) {
+                Some(Ent { o: Obj::Dma(d), .. }) => Some(d.hold(&self.released)),
+                _ => None,
+            };
+            let on_gpu = dma.is_some();
+            if let Some(s) = c.surf_mut(sid) {
+                s.want = on_gpu;
+                s.dma = dma;
+            }
+            if on_gpu {
+                return self.commit_gpu(ci, sid, desk, now);
+            }
             let img = if buf_id == 0 {
                 None
             } else {
@@ -1553,10 +1718,171 @@ impl Server {
             return;
         }
         let root = self.root_of(ci, sid);
+        // Ohne neues Bild bleibt ein direkt gezeigtes Vollbild, wie es ist
+        if pending.is_none() && root == sid && self.clients[ci].surf(sid).and_then(|s| s.window).is_some_and(|w| desk.scanned(w)) {
+            return;
+        }
         self.update_window(ci, root, desk, now);
         // Speicher des alten Bildes fürs nächste wiederverwenden (bei Spielen jedes Bild)
         if let Some(im) = old.and_then(|o| Rc::try_unwrap(o).ok()) {
             self.spare = Some(im);
+        }
+    }
+
+    // ------------------------------------------------------------------ GPU-Puffer
+
+    /// GPU-Puffer anbieten, sobald das Hilfsprogramm `cmd` läuft
+    pub fn start_gpu(&mut self, cmd: Vec<String>, card: gpu::Card) {
+        let g = Gpu::start(cmd, card);
+        gpu_marker(g.state);
+        self.gpu = Some(g);
+    }
+
+    fn gpu_ready(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.state == gpu::State::Ready)
+    }
+
+    pub fn gpu_starting(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.state == gpu::State::Starting)
+    }
+
+    /// Wird gerade auf das Hilfsprogramm gewartet? Dann regelmäßig nachsehen.
+    pub fn gpu_busy(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.state == gpu::State::Starting || !g.jobs.is_empty())
+    }
+
+    pub fn sharing(&self) -> bool {
+        self.share == Share::Yes
+    }
+
+    /// Neues Bild im Grafikspeicher: direkt zeigen, wenn es allein zu sehen ist, sonst zurücklesen
+    fn commit_gpu(&mut self, ci: usize, sid: u32, desk: &mut Desktop, now: u64) {
+        let c = &self.clients[ci];
+        let Some(s) = c.surf(sid) else { return };
+        if let (Some(w), Some(u), true) = (s.window, &s.dma, self.scan) {
+            let plain = s.parent.is_none() && s.src.is_none() && !s.children.iter().any(|&ch| c.surf(ch).is_some_and(|x| x.img.is_some()));
+            let logical = (self.lg(u.dma.w), self.lg(u.dma.h));
+            let whole = s.dst.is_none_or(|d| d == logical) && s.geo.is_none_or(|g| g == Rect::new(0, 0, logical.0, logical.1));
+            if plain && whole && desk.takes_scan(w, u, now) {
+                desk.set_scan(w, u.clone());
+                if let Some(s) = self.clients[ci].surf_mut(sid) {
+                    s.want = false;
+                }
+                return;
+            }
+        }
+        self.read_back(ci, sid);
+    }
+
+    /// Rücklesen anstoßen, falls gewünscht und nicht schon unterwegs
+    fn read_back(&mut self, ci: usize, sid: u32) {
+        let Some(g) = &mut self.gpu else { return };
+        let c = &mut self.clients[ci];
+        let cid = c.id;
+        let Some(s) = c.surf_mut(sid).filter(|s| s.want && s.reading.is_none()) else { return };
+        if let Some(seq) = s.dma.as_ref().and_then(|u| g.read(cid, sid, u)) {
+            s.reading = Some(seq);
+            s.want = false;
+        }
+    }
+
+    /// Antworten des Hilfsprogramms
+    fn gpu_events(&mut self, desk: &mut Desktop, now: u64) {
+        let Some(g) = &mut self.gpu else { return };
+        let before = g.state;
+        let (done, mut fresh) = g.answers();
+        fresh |= g.check();
+        let state = g.state;
+        if state != before {
+            gpu_marker(state);
+            if state == gpu::State::Ready {
+                eprintln!("lucent-shell: GPU-Puffer bereit ({}, {} Kachelarten)", g.card.node, g.modifiers.len());
+                for c in &mut self.clients {
+                    for (id, _) in c.ids(|o| matches!(o, Obj::Registry)) {
+                        c.conn.send(id, 0, Args::new().u(GPU_GLOBAL.0).s(GPU_GLOBAL.1).u(GPU_GLOBAL.2));
+                    }
+                }
+            }
+        }
+        for (job, ok) in done {
+            self.gpu_done(job, ok, desk, now);
+        }
+        // Liegengebliebenes: neues Bild während des Lesens oder Hilfsprogramm neu gestartet
+        for ci in 0..self.clients.len() {
+            for (sid, _) in self.clients[ci].ids(|o| matches!(o, Obj::Surface(s) if s.dma.is_some() && (s.want || s.reading.is_some()))) {
+                if let Some(s) = self.clients[ci].surf_mut(sid).filter(|s| fresh && s.reading.is_some()) {
+                    s.reading = None;
+                    s.want = true;
+                }
+                self.read_back(ci, sid);
+            }
+        }
+    }
+
+    fn gpu_done(&mut self, job: gpu::Job, ok: bool, desk: &mut Desktop, now: u64) {
+        let Some(ci) = self.ci(job.cid) else { return };
+        let Some(s) = self.clients[ci].surf_mut(job.sid).filter(|s| s.reading == Some(job.seq)) else { return };
+        s.reading = None;
+        // Inzwischen gemeinsamer Speicher oder kein Bild mehr
+        let Some(cur) = &s.dma else { return };
+        let newest = Rc::ptr_eq(cur, &job.buf);
+        let (window, first) = (s.window, s.img.is_none());
+        // Wird längst direkt gezeigt: Das gelesene Bild ist überholt
+        if !newest && window.is_some_and(|w| desk.scanned(w)) {
+            return;
+        }
+        let d = &job.buf.dma;
+        let img = if ok {
+            copy_rows(job.slot.ptr, d.w, d.h, d.w * 4, d.format == lucent_gpu::XRGB, self.spare.take())
+        } else {
+            eprintln!("lucent-shell: GPU-Puffer {}x{} (Kachelart {:#x}) nicht lesbar", d.w, d.h, d.modifier);
+            if !first {
+                if let Some(w) = window {
+                    desk.clear_scan(w);
+                }
+                return;
+            }
+            // Das Fenster soll trotzdem erscheinen
+            let mut i = Image::new(d.w, d.h);
+            i.px.fill(0xff00_0000);
+            i
+        };
+        let old = s.img.replace(Rc::new(img));
+        if let Some(g) = &mut self.gpu {
+            g.give_back(job.slot);
+        }
+        if let Some(w) = window {
+            desk.clear_scan(w);
+        }
+        let root = self.root_of(ci, job.sid);
+        self.update_window(ci, root, desk, now);
+        if let Some(im) = old.and_then(|o| Rc::try_unwrap(o).ok()) {
+            self.spare = Some(im);
+        }
+    }
+
+    /// Ein direkt gezeigtes Bild wird jetzt im Arbeitsspeicher gebraucht (Menü davor, Foto,
+    /// Übertragung …). Gibt true zurück, solange es fehlt; dann das alte Bild stehen lassen.
+    pub fn waits_for_image(&mut self, desk: &mut Desktop, now: u64) -> bool {
+        let Some(w) = desk.stale_scan(now) else {
+            self.held = None;
+            return false;
+        };
+        let since = *self.held.get_or_insert(now);
+        let at = self.windows.get(&w).copied().and_then(|(cid, sid)| Some((self.ci(cid)?, sid)));
+        match at {
+            Some((ci, sid)) if now < since + 250 && self.gpu_ready() => {
+                if let Some(s) = self.clients[ci].surf_mut(sid) {
+                    s.want |= s.reading.is_none();
+                }
+                self.read_back(ci, sid);
+                true
+            }
+            _ => {
+                desk.clear_scan(w);
+                self.held = None;
+                false
+            }
         }
     }
 
@@ -1646,6 +1972,11 @@ impl Server {
         let composed = compose(&self.clients[ci], root, self.scale);
         let scale = self.scale;
         let c = &mut self.clients[ci];
+        // Direkt gezeigt: erst das Bild holen, dann zusammensetzen (gpu_done kommt wieder her)
+        if let Some(s) = c.surf_mut(root).filter(|s| s.dma.is_some() && s.window.is_some_and(|w| desk.scanned(w))) {
+            s.want |= s.reading.is_none();
+            return self.read_back(ci, root);
+        }
         let Some(s) = c.surf(root) else { return };
         let window = s.window;
         match (&s.role, composed) {
@@ -1726,7 +2057,8 @@ impl Server {
         for c in &mut self.clients {
             let mut done = Vec::new();
             for e in c.objs.values_mut() {
-                if let Obj::Surface(s) = &mut e.o {
+                // Noch nicht gelesen heißt noch nicht gezeigt: sonst zeichnet die App ungebremst
+                if let Some(s) = shown_surface(&mut e.o) {
                     done.append(&mut s.frames);
                 }
             }
@@ -1740,7 +2072,7 @@ impl Server {
     }
 
     pub fn has_pending_frames(&self) -> bool {
-        self.clients.iter().any(|c| c.objs.values().any(|e| matches!(&e.o, Obj::Surface(s) if !s.frames.is_empty())))
+        self.clients.iter().any(|c| c.objs.values().any(|e| matches!(&e.o, Obj::Surface(s) if !s.frames.is_empty() && s.reading.is_none())))
     }
 
     // ------------------------------------------------------------------ Fensterverwaltung
@@ -2702,8 +3034,38 @@ impl Cap {
     }
 }
 
-fn globals(share: bool) -> impl Iterator<Item = &'static (u32, &'static str, u32)> {
-    GLOBALS.iter().chain(if share { SHARE_GLOBALS } else { &[] })
+fn globals(share: bool, gpu: bool) -> impl Iterator<Item = &'static (u32, &'static str, u32)> {
+    GLOBALS.iter().chain(if share { SHARE_GLOBALS } else { &[] }).chain(gpu.then_some(&GPU_GLOBAL))
+}
+
+fn shown_surface(o: &mut Obj) -> Option<&mut Surf> {
+    match o {
+        Obj::Surface(s) if s.reading.is_none() => Some(s),
+        _ => None,
+    }
+}
+
+/// Marke für `lucent-box`: „an“ = Apps dürfen GPU-Puffer nehmen, „start“ = steht gleich fest,
+/// keine Marke = Bilder im Arbeitsspeicher
+fn gpu_marker(state: gpu::State) {
+    let f = format!("{}/lucent-gpu", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into()));
+    // In einem Zug ersetzen: `lucent-box` soll nie eine leere Datei lesen
+    let put = |s: &str| std::fs::write(format!("{f}.neu"), s).and_then(|_| std::fs::rename(format!("{f}.neu"), &f));
+    let _ = match state {
+        gpu::State::Starting => put("start"),
+        gpu::State::Ready => put("an"),
+        gpu::State::Off => std::fs::remove_file(&f),
+    };
+}
+
+/// Tabelle der Formate als Datei, die Apps nur lesen
+fn table_fd(t: &[u8]) -> Option<i32> {
+    let fd = lsys::memfd_create("lucent-formate", 1).ok()?;
+    let ok = lsys::write(fd, t).is_ok_and(|n| n == t.len());
+    // Nur zum Lesen neu öffnen: Alle Apps bekommen den gleichen Inhalt
+    let ro = lsys::open(&format!("/proc/self/fd/{fd}"), lsys::O_CLOEXEC, 0);
+    lsys::close(fd);
+    ro.ok().filter(|_| ok)
 }
 
 /// Nur der Übertragungsdienst bekommt Bilder geschrieben, bei allen anderen wird nur gelesen
@@ -2759,12 +3121,17 @@ fn copy_buffer(b: &Buf, spare: Option<Image>) -> Option<Image> {
     if b.offset + b.stride as usize * b.h as usize > pool.len {
         return None;
     }
-    let mut im = spare.filter(|i| (i.w, i.h) == (b.w, b.h)).unwrap_or_else(|| Image::new(b.w, b.h));
-    for y in 0..b.h as usize {
-        let src = unsafe { pool.ptr.add(b.offset + y * b.stride as usize) as *const u32 };
-        let row = unsafe { std::slice::from_raw_parts(src, b.w as usize) };
-        let dst = &mut im.px[y * b.w as usize..(y + 1) * b.w as usize];
-        if b.opaque {
+    Some(copy_rows(unsafe { pool.ptr.add(b.offset) }, b.w, b.h, b.stride, b.opaque, spare))
+}
+
+/// `h` Zeilen ab `ptr` (der Aufrufer hat die Länge geprüft); `opaque`: Alpha ist bedeutungslos
+fn copy_rows(ptr: *const u8, w: i32, h: i32, stride: i32, opaque: bool, spare: Option<Image>) -> Image {
+    let mut im = spare.filter(|i| (i.w, i.h) == (w, h)).unwrap_or_else(|| Image::new(w, h));
+    for y in 0..h as usize {
+        let src = unsafe { ptr.add(y * stride as usize) as *const u32 };
+        let row = unsafe { std::slice::from_raw_parts(src, w as usize) };
+        let dst = &mut im.px[y * w as usize..(y + 1) * w as usize];
+        if opaque {
             for (d, s) in dst.iter_mut().zip(row) {
                 *d = s | 0xff00_0000;
             }
@@ -2772,7 +3139,7 @@ fn copy_buffer(b: &Buf, spare: Option<Image>) -> Option<Image> {
             dst.copy_from_slice(row);
         }
     }
-    Some(im)
+    im
 }
 
 /// Bild einer Oberfläche (Viewport-Quelle beachtet) an logischer Stelle zeichnen
@@ -2920,8 +3287,98 @@ mod tests {
         assert_eq!(m.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(11, 4), (SESSION, 5)]);
 
         // Andere Programme sehen die Schnittstelle nicht
-        assert!(!globals(false).any(|g| g.1.contains("capture")));
+        assert!(!globals(false, true).any(|g| g.1.contains("capture")));
         assert!(!share_service(-1));
+    }
+
+    /// GPU-Puffer: Rückmeldung zur Karte, Anlegen, direkt zeigen, Rückgabe erst nach dem Wechsel
+    #[test]
+    fn gpu_puffer() {
+        use std::os::fd::IntoRawFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        for x in [&a, &b] {
+            x.set_nonblocking(true).unwrap();
+        }
+        let mut s = Server::on(-1, 1280, 800, 60);
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        const KACHEL: u64 = 0x0200_0000_0008_2405;
+        // Hilfsprogramm, das nie antwortet: Zustand von Hand
+        let card = gpu::Card { node: "x".into(), dev: 0xe280, modifiers: vec![KACHEL, 0] };
+        let mut g = Gpu::start(vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()], card);
+        assert!(!s.gpu_ready());
+        g.state = gpu::State::Ready;
+        g.modifiers = vec![KACHEL, 0];
+        s.gpu = Some(g);
+        s.scan = true;
+        let mut objs = HashMap::new();
+        for (id, o) in [(1, Obj::Display), (2, Obj::DmaManager), (3, Obj::Surface(Box::default())), (4, Obj::Registry)] {
+            objs.insert(id, Ent { o, v: 4 });
+        }
+        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
+        let mut app = Conn::new(b.into_raw_fd());
+        ask(&mut s, &mut d, 2, 2, Args::new().u(5));
+        let m = got(&mut s, &mut app);
+        assert_eq!(m.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(5, 1), (5, 2), (5, 4), (5, 6), (5, 5), (5, 3), (5, 0)]);
+        // 2 Formate mal 2 Modifier, je 16 Bytes; Gerätenummer als Feld aus 8 Bytes
+        assert_eq!((m[0].2[0], &m[1].2[..2]), (64, &[8, 0xe280][..]));
+
+        let null = || std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+        let create = |s: &mut Server, d: &mut Desktop, app: &mut Conn, id: u32, modifier: u64, op: u16| {
+            ask(s, d, 2, 1, Args::new().u(id));
+            // Deskriptor kommt wie im echten Betrieb über den Socket
+            app.send_fds(0, 0, Args::new(), &[null()]);
+            app.flush();
+            s.clients[0].conn.fill();
+            while s.clients[0].conn.next().is_some() {}
+            ask(s, d, id, 1, Args::new().u(0).u(0).u(5120).u((modifier >> 32) as u32).u(modifier as u32));
+            let a = if op == 3 { Args::new().u(id + 100) } else { Args::new() };
+            ask(s, d, id, op, a.i(1280).i(800).u(lucent_gpu::XRGB).u(0));
+        };
+        create(&mut s, &mut d, &mut app, 10, KACHEL, 3);
+        create(&mut s, &mut d, &mut app, 11, 0, 3);
+        // Unbekannte Kachelart: ablehnen, die App lebt weiter
+        create(&mut s, &mut d, &mut app, 12, 99, 2);
+        assert_eq!(got(&mut s, &mut app).iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(12, 1)]);
+
+        // Vollbildfenster, das allein zu sehen ist
+        let w = d.add_window("Spiel", "spiel", 1280, 800, true, 0);
+        d.set_full(w, true);
+        let mut i = Image::new(1280, 800);
+        i.px.fill(0xff00_0000);
+        d.set_content(w, i);
+        d.finish_animations();
+        s.clients[0].surf_mut(3).unwrap().window = Some(w);
+        s.windows.insert(w, (1, 3));
+        let t = 10_000;
+        let commit = |s: &mut Server, d: &mut Desktop, buf: u32| {
+            s.clients[0].surf_mut(3).unwrap().p_buf = Some(buf);
+            s.commit(0, 3, d, t);
+        };
+        commit(&mut s, &mut d, 110);
+        let on_screen = d.direct_scan(t).unwrap();
+        assert_eq!((on_screen.dma.modifier, d.stale_scan(t)), (KACHEL, None));
+        // Zweites Bild: Das erste ist noch auf dem Bildschirm und bleibt belegt
+        commit(&mut s, &mut d, 111);
+        assert!(got(&mut s, &mut app).is_empty());
+        drop(on_screen);
+        assert_eq!(got(&mut s, &mut app).iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(110, 0)]);
+        // Übertragung braucht die Pixel: Bild anfordern, altes stehen lassen, nicht ewig
+        d.no_scan = true;
+        assert!(d.direct_scan(t).is_none() && s.waits_for_image(&mut d, t));
+        assert_eq!(s.gpu.as_ref().unwrap().jobs.len(), 1);
+        assert!(!s.waits_for_image(&mut d, t + 300) && d.stale_scan(t).is_none());
+        // Bildrückruf erst, wenn das Bild gelesen ist
+        s.clients[0].surf_mut(3).unwrap().frames.push(50);
+        assert!(!s.has_pending_frames());
+        // Fertig gelesen: Bild landet im Fenster, der Puffer gehört noch der Oberfläche
+        let job = s.gpu.as_mut().unwrap().jobs.remove(0);
+        s.gpu_done(job, true, &mut d, t);
+        assert!(s.has_pending_frames() && d.direct(t).is_some());
+        // Puffer gelöscht und Nummer neu vergeben: keine Rückgabe an den falschen
+        ask(&mut s, &mut d, 111, 0, Args::new());
+        create(&mut s, &mut d, &mut app, 11, 0, 3);
+        s.clients[0].surf_mut(3).unwrap().dma = None;
+        assert!(!got(&mut s, &mut app).iter().any(|m| m.0 == 111 && m.1 == 0));
     }
 
     #[test]

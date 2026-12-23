@@ -49,6 +49,10 @@ else
 fi
 ( cd "$ROOT/userspace" && cargo build --release --target "$TARGET" )
 BIN="$ROOT/userspace/target/$TARGET/release"
+# Hilfsprogramm für GPU-Puffer: läuft im Arch-Container mit dessen Grafiktreibern, also glibc
+if [ "$LARCH" = x86_64 ]; then
+  ( cd "$ROOT/userspace" && cargo build --release --target x86_64-unknown-linux-gnu -p lucent-gpu )
+fi
 
 # ---------------------------------------------------------------- 2. Root-Dateisystem
 log "Root-Dateisystem zusammenstellen"
@@ -64,6 +68,7 @@ done
 for b in lucent-term lucent-settings lucent-files lucent-apps lsh lucent-net lucent-fetch; do
   [ -f "$BIN/$b" ] && install -m 0755 "$BIN/$b" "$RFS/bin/$b" || true
 done
+[ "$LARCH" = x86_64 ] && install -m 0755 "$ROOT/userspace/target/x86_64-unknown-linux-gnu/release/lucent-gpu" "$RFS/bin/lucent-gpu"
 # lucent-box hängt den Arch-Container ein (setuid root, gibt die Rechte danach ab)
 install -m 4755 "$BIN/lucent-box" "$RFS/bin/lucent-box"
 # lucent-install schreibt auf ganze Datenträger (setuid root, prüft das Systempasswort)

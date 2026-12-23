@@ -2,11 +2,14 @@
 //!
 //! * Zwei „Dumb Buffer“ im Grafikspeicher, abwechselnd angezeigt (Page Flip, ohne Tearing)
 //! * Es wird nur der geänderte Bereich aus dem Arbeitsspeicher-Bild kopiert
+//! * Vollbildspiele: GPU-Puffer (dmabuf) der App direkt anzeigen, ganz ohne Kopie
 //! * Hardware-Mauszeiger: Mausbewegungen kosten kein Neuzeichnen
 
-use lsys::{ioctl, iowr, io, Errno};
+use crate::gpu::{Card, Dma, Use};
+use lsys::{io, ioctl, iow, iowr, Errno};
 use lucent_ui::{Image, Rect};
 use std::mem::size_of;
+use std::rc::{Rc, Weak};
 
 const DRM: u8 = b'd';
 
@@ -156,6 +159,91 @@ struct Cursor2 {
     hot_y: i32,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct FbCmd2 {
+    fb_id: u32,
+    width: u32,
+    height: u32,
+    format: u32,
+    flags: u32,
+    handles: [u32; 4],
+    pitches: [u32; 4],
+    offsets: [u32; 4],
+    modifiers: [u64; 4],
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct PrimeHandle {
+    handle: u32,
+    flags: u32,
+    fd: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct GemClose {
+    handle: u32,
+    pad: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ClientCap {
+    cap: u64,
+    value: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct PlaneRes {
+    ptr: u64,
+    count: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct GetPlane {
+    plane_id: u32,
+    crtc_id: u32,
+    fb_id: u32,
+    possible_crtcs: u32,
+    gamma_size: u32,
+    count_formats: u32,
+    formats_ptr: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ObjProps {
+    props_ptr: u64,
+    values_ptr: u64,
+    count: u32,
+    obj_id: u32,
+    obj_type: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct GetBlob {
+    blob_id: u32,
+    length: u32,
+    data: u64,
+}
+
+const GEM_CLOSE: usize = iow(DRM, 0x09, size_of::<GemClose>());
+const SET_CLIENT_CAP: usize = iow(DRM, 0x0d, size_of::<ClientCap>());
+const PRIME_FD_TO_HANDLE: usize = iowr(DRM, 0x2e, size_of::<PrimeHandle>());
+const GET_BLOB: usize = iowr(DRM, 0xAC, size_of::<GetBlob>());
+const RM_FB: usize = iowr(DRM, 0xAF, size_of::<u32>());
+const GET_PLANES: usize = iowr(DRM, 0xB5, size_of::<PlaneRes>());
+const GET_PLANE: usize = iowr(DRM, 0xB6, size_of::<GetPlane>());
+const ADD_FB2: usize = iowr(DRM, 0xB8, size_of::<FbCmd2>());
+const OBJ_PROPS: usize = iowr(DRM, 0xB9, size_of::<ObjProps>());
+const FB_MODIFIERS: u32 = 2;
+const OBJECT_PLANE: u32 = 0xeeee_eeee;
+
 const SET_MASTER: usize = io(DRM, 0x1e);
 const GET_RESOURCES: usize = iowr(DRM, 0xA0, size_of::<CardRes>());
 const GET_CRTC: usize = iowr(DRM, 0xA1, size_of::<Crtc>());
@@ -237,6 +325,15 @@ pub struct Drm {
     pub modes: Vec<String>,
     pub preferred: String,
     pub current: String,
+    mode: ModeInfo,
+    /// Render-Knoten und anzeigbare Kachelarten; None: keine GPU-Puffer
+    pub card: Option<Card>,
+    /// GPU-Puffer auf dem Bildschirm und der für den laufenden Seitenwechsel. Die App bekommt
+    /// sie erst zurück, wenn der nächste Wechsel fertig ist.
+    on: Option<Rc<Use>>,
+    next: Option<Rc<Use>>,
+    /// Angemeldete Puffer
+    fbs: Vec<(Weak<Dma>, u32)>,
 }
 
 fn mode_name(m: &ModeInfo) -> String {
@@ -389,6 +486,11 @@ impl Drm {
                 modes,
                 preferred: mode_name(&pref),
                 current: mode_name(&mode),
+                mode,
+                card: Drm::card(fd, path, crtc_id),
+                on: None,
+                next: None,
+                fbs: Vec::new(),
             };
             d.init_cursor();
             return Ok(d);
@@ -450,6 +552,9 @@ impl Drm {
             }
         }
         self.screen_on = on;
+        if let Some(u) = self.next.take() {
+            self.on = Some(u);
+        }
         if on && self.gamma < 100 {
             self.set_gamma(self.gamma);
         }
@@ -576,12 +681,21 @@ impl Drm {
                 Ok(_) => {
                     self.front = target;
                     self.flip_pending = true;
+                    self.next = None;
                     return;
                 }
                 Err(Errno::EBUSY) => {
                     // Vorheriger Flip noch nicht fertig – der Bereich bleibt im Ziel aktuell,
                     // der nächste present() holt das nach.
                     self.bufs[target].stale = self.bufs[target].stale.union(&region);
+                    return;
+                }
+                // Vom GPU-Puffer zurück geht es nicht immer mit einem Seitenwechsel
+                Err(_) if self.on.is_some() => {
+                    if self.set_fb(self.bufs[target].fb) {
+                        self.front = target;
+                        self.on = None;
+                    }
                     return;
                 }
                 Err(_) => {
@@ -626,9 +740,190 @@ impl Drm {
         }
         if flipped {
             self.flip_pending = false;
+            // Jetzt erst ist der vorige Puffer vom Bildschirm
+            self.on = self.next.take();
         }
         flipped
     }
+
+    // ---------------------------------------------------------------- GPU-Puffer
+
+    /// GPU-Puffer einer App ohne Kopie anzeigen. Err: Die Karte nimmt ihn nicht.
+    pub fn scan(&mut self, u: &Rc<Use>) -> Result<(), String> {
+        self.forget_fbs();
+        let fb = match self.fbs.iter().find(|(d, _)| std::ptr::eq(d.as_ptr(), Rc::as_ptr(&u.dma))) {
+            Some(f) => f.1,
+            None => {
+                let fb = add_dma(self.fd, &u.dma)?;
+                self.fbs.push((Rc::downgrade(&u.dma), fb));
+                fb
+            }
+        };
+        let mut pf = PageFlip { crtc_id: self.crtc, fb_id: fb, flags: FLIP_EVENT, ..Default::default() };
+        match ioc(self.fd, PAGE_FLIP, &mut pf) {
+            Ok(_) => {
+                self.next = Some(u.clone());
+                self.flip_pending = true;
+                Ok(())
+            }
+            // Andere Kachelart als zuletzt: manche Karten wollen den Modus neu gesetzt haben
+            Err(e) if e != Errno::EBUSY && self.set_fb(fb) => {
+                self.on = Some(u.clone());
+                Ok(())
+            }
+            Err(e) => Err(format!("Seitenwechsel: {e}")),
+        }
+    }
+
+    fn set_fb(&self, fb: u32) -> bool {
+        let mut conn = self.conn;
+        let mut c = Crtc { set_conns_ptr: &mut conn as *mut u32 as u64, count_conns: 1, crtc_id: self.crtc, fb_id: fb, x: 0, y: 0, gamma_size: 0, mode_valid: 1, mode: self.mode };
+        ioc(self.fd, SET_CRTC, &mut c).is_ok()
+    }
+
+    /// Puffer abmelden, die es nicht mehr gibt. Angezeigte leben noch: `on` und `next` halten sie.
+    fn forget_fbs(&mut self) {
+        let fd = self.fd;
+        self.fbs.retain(|(d, fb)| {
+            let keep = d.strong_count() > 0;
+            if !keep {
+                let _ = ioc(fd, RM_FB, &mut fb.clone());
+            }
+            keep
+        });
+    }
+
+    /// Render-Knoten und Kachelarten der Karte `path`, an der der Bildschirm hängt
+    fn card(fd: i32, path: &str, crtc: u32) -> Option<Card> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = format!("/sys/class/drm/{}/device/drm", path.rsplit('/').next()?);
+        let name = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.starts_with("renderD"))?;
+        let node = format!("/dev/dri/{name}");
+        let dev = std::fs::metadata(&node).ok()?.rdev();
+        let modifiers = plane_modifiers(fd, crtc);
+        (!modifiers.is_empty()).then_some(Card { node, dev, modifiers })
+    }
+}
+
+/// Karte ohne Bildschirmausgabe abfragen (kopfloser Betrieb)
+pub fn probe_card(path: &str) -> Option<Card> {
+    let fd = lsys::open(path, lsys::O_RDWR | lsys::O_CLOEXEC, 0).ok()?;
+    let mut r = CardRes::default();
+    ioc(fd, GET_RESOURCES, &mut r).ok()?;
+    let mut crtcs = vec![0u32; r.count_crtcs as usize];
+    r = CardRes { crtc_ptr: crtcs.as_mut_ptr() as u64, count_crtcs: r.count_crtcs, ..Default::default() };
+    ioc(fd, GET_RESOURCES, &mut r).ok()?;
+    let card = crtcs.iter().find_map(|&c| Drm::card(fd, path, c));
+    lsys::close(fd);
+    card
+}
+
+/// Probeweise anmelden und gleich wieder abmelden (kopfloser Betrieb)
+pub fn probe_fb(path: &str, d: &Dma) -> Result<(), String> {
+    let fd = lsys::open(path, lsys::O_RDWR | lsys::O_CLOEXEC, 0).map_err(|e| e.to_string())?;
+    let r = add_dma(fd, d).map(|mut fb| {
+        let _ = ioc(fd, RM_FB, &mut fb);
+    });
+    lsys::close(fd);
+    r
+}
+
+/// GPU-Puffer bei der Karte als Bild anmelden (AddFB2). AR24 wird wie XR24 gezeigt: Im
+/// Vollbild liegt nichts dahinter, und der Seitenwechsel verlangt ein gleiches Format.
+fn add_dma(fd: i32, d: &Dma) -> Result<u32, String> {
+    let mut f = FbCmd2 { width: d.w as u32, height: d.h as u32, format: lucent_gpu::XRGB, flags: FB_MODIFIERS, pitches: d.strides, offsets: d.offsets, ..Default::default() };
+    let mut res = Ok(0);
+    for (i, &p) in d.fds.iter().enumerate() {
+        let mut h = PrimeHandle { fd: p, ..Default::default() };
+        if let Err(e) = ioc(fd, PRIME_FD_TO_HANDLE, &mut h) {
+            res = Err(format!("Übernahme: {e}"));
+            break;
+        }
+        f.handles[i] = h.handle;
+        f.modifiers[i] = d.modifier;
+    }
+    if res.is_ok() {
+        res = ioc(fd, ADD_FB2, &mut f).map_err(|e| format!("AddFB2: {e}"));
+    }
+    // Das angemeldete Bild hält den Speicher selbst. Mehrere Ebenen teilen sich oft eine Nummer.
+    for i in 0..4 {
+        if f.handles[i] != 0 && !f.handles[..i].contains(&f.handles[i]) {
+            let _ = ioc(fd, GEM_CLOSE, &mut GemClose { handle: f.handles[i], pad: 0 });
+        }
+    }
+    res.map(|_| f.fb_id)
+}
+
+/// Kachelarten (Modifier) der Hauptebene von `crtc`, die XR24 und AR24 können (IN_FORMATS)
+fn plane_modifiers(fd: i32, crtc: u32) -> Vec<u64> {
+    let _ = ioc(fd, SET_CLIENT_CAP, &mut ClientCap { cap: 2, value: 1 }); // alle Ebenen zeigen
+    let mut r = PlaneRes::default();
+    if ioc(fd, GET_PLANES, &mut r).is_err() {
+        return Vec::new();
+    }
+    let mut ids = vec![0u32; r.count as usize];
+    r.ptr = ids.as_mut_ptr() as u64;
+    if ioc(fd, GET_PLANES, &mut r).is_err() {
+        return Vec::new();
+    }
+    for id in ids {
+        let mut p = GetPlane { plane_id: id, ..Default::default() };
+        if ioc(fd, GET_PLANE, &mut p).is_err() || p.crtc_id != crtc {
+            continue;
+        }
+        let mut o = ObjProps { obj_id: id, obj_type: OBJECT_PLANE, ..Default::default() };
+        if ioc(fd, OBJ_PROPS, &mut o).is_err() {
+            continue;
+        }
+        let (mut props, mut vals) = (vec![0u32; o.count as usize], vec![0u64; o.count as usize]);
+        (o.props_ptr, o.values_ptr) = (props.as_mut_ptr() as u64, vals.as_mut_ptr() as u64);
+        if ioc(fd, OBJ_PROPS, &mut o).is_err() {
+            continue;
+        }
+        let value = |name: &[u8]| {
+            props.iter().zip(&vals).find_map(|(&id, &v)| {
+                let mut p: GetProperty = lsys::zeroed_pod();
+                p.prop_id = id;
+                (ioc(fd, GET_PROPERTY, &mut p).is_ok() && p.name.split(|&b| b == 0).next() == Some(name)).then_some(v)
+            })
+        };
+        // 1 = Hauptebene
+        if value(b"type") != Some(1) {
+            continue;
+        }
+        let Some(blob) = value(b"IN_FORMATS").filter(|&b| b != 0) else { continue };
+        let mut b = GetBlob { blob_id: blob as u32, ..Default::default() };
+        if ioc(fd, GET_BLOB, &mut b).is_err() {
+            continue;
+        }
+        let mut data = vec![0u8; b.length as usize];
+        b.data = data.as_mut_ptr() as u64;
+        if ioc(fd, GET_BLOB, &mut b).is_ok() {
+            return parse_in_formats(&data);
+        }
+    }
+    Vec::new()
+}
+
+/// struct drm_format_modifier_blob
+fn parse_in_formats(d: &[u8]) -> Vec<u64> {
+    let u = |o: usize| d.get(o..o + 4).map_or(0, |b| u32::from_ne_bytes(b.try_into().unwrap()));
+    let q = |o: usize| d.get(o..o + 8).map_or(0, |b| u64::from_ne_bytes(b.try_into().unwrap()));
+    let (nf, fo, nm, mo) = (u(8) as usize, u(12) as usize, u(16) as usize, u(20) as usize);
+    let at = |f: u32| (0..nf.min(1024)).find(|&i| u(fo + i * 4) == f);
+    let (Some(x), Some(a)) = (at(lucent_gpu::XRGB), at(lucent_gpu::ARGB)) else { return Vec::new() };
+    // Je Eintrag: Bitfeld der Formate ab `offset`, dann der Modifier
+    let mut have: Vec<(u64, bool, bool)> = Vec::new();
+    for i in 0..nm.min(1024) {
+        let o = mo + i * 24;
+        let (bits, off, m) = (q(o), u(o + 8) as usize, q(o + 16));
+        let has = |f: usize| f >= off && f < off + 64 && bits >> (f - off) & 1 != 0;
+        match have.iter_mut().find(|h| h.0 == m) {
+            Some(h) => (h.1, h.2) = (h.1 | has(x), h.2 | has(a)),
+            None => have.push((m, has(x), has(a))),
+        }
+    }
+    have.into_iter().filter(|h| h.1 && h.2).map(|h| h.0).collect()
 }
 
 fn copy_region(img: &Image, b: &Buffer, r: Rect) {
@@ -669,5 +964,32 @@ pub fn cursor_image(size: f32) -> Vec<u32> {
 impl Drop for Drm {
     fn drop(&mut self) {
         lsys::close(self.fd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_formats_lesen() {
+        assert_eq!([size_of::<FbCmd2>(), size_of::<GetPlane>(), size_of::<ObjProps>(), size_of::<GetBlob>()], [104, 32, 32, 16]);
+        // Drei Formate (NV12, XR24, AR24), drei Modifier: der mittlere kann kein AR24
+        let mut d = Vec::new();
+        for v in [1u32, 0, 3, 24, 3, 40] {
+            d.extend_from_slice(&v.to_ne_bytes());
+        }
+        for f in [*b"NV12", *b"XR24", *b"AR24"] {
+            d.extend_from_slice(&f);
+        }
+        d.resize(40, 0);
+        for (bits, m) in [(0b111u64, 7u64), (0b011, 8), (0b110, 0)] {
+            d.extend_from_slice(&bits.to_ne_bytes());
+            d.extend_from_slice(&[0; 8]);
+            d.extend_from_slice(&m.to_ne_bytes());
+        }
+        assert_eq!(parse_in_formats(&d), [7, 0]);
+        // Abgeschnitten oder leer: nichts anbieten statt abstürzen
+        assert!(parse_in_formats(&d[..30]).is_empty() && parse_in_formats(&[]).is_empty());
     }
 }

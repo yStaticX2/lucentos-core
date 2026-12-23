@@ -48,6 +48,12 @@ impl Desktop {
         if self.shot.is_some() || self.lock.is_some() {
             return;
         }
+        // Das Bild liegt noch im Grafikspeicher: kommt gleich über shot_resume
+        if self.windows.iter().any(|w| w.scan.is_some()) {
+            self.shot_wait = true;
+            return;
+        }
+        self.shot_wait = false;
         if self.ov_closing {
             self.overlay = Overlay::None;
         }
@@ -58,6 +64,14 @@ impl Desktop {
         self.drag = None;
         self.shot = Some(Shot { img, from: None, fade: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(180), anim::FLUID) });
         self.damage_all();
+    }
+
+    /// Aufgeschobenes Foto machen, sobald das Bild da ist
+    pub fn shot_resume(&mut self, now: u64) {
+        if self.shot_wait && !self.windows.iter().any(|w| w.scan.is_some()) {
+            self.shot_wait = false;
+            self.shot_begin(now);
+        }
     }
 
     pub(super) fn shot_animating(&self, now: u64) -> bool {

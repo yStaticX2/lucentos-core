@@ -8,3 +8,4 @@ description = "Compositor und Desktop von LucentOS Core"
 lsys = { path = "../sys" }
 lucent-ui = { path = "../ui" }
 lucent-wayland = { path = "../wayland" }
+lucent-gpu = { path = "../gpu" }

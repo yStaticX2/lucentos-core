@@ -403,7 +403,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
         Page::Windows => vec![
             Group {
                 title: "Spiele",
-                rows: vec![row2("Spiele im Vollbild öffnen", "Wieder als Fenster: Super+F", Switch("games.fullscreen"))],
+                rows: vec![row2("Spiele im Vollbild öffnen", "Wieder als Fenster: Super+F", Switch("games.fullscreen")), row2("Direkte Bildausgabe", "Bilder bleiben auf der Grafikkarte. Bei Bildfehlern ausschalten, wirkt nach einem Neustart", Switch("graphics.dmabuf"))],
                 sorted: false,
             },
             Group {

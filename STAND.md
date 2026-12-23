@@ -1,3 +1,22 @@
+# GPU-Puffer für Spiele (23.12.2026): Branch `gpu-puffer`, am echten Bildschirm noch nicht getestet
+
+- Weg: `shell/src/wl.rs` `zwp_linux_dmabuf_v1` (Version 4, `commit_gpu`), Formate und Kachelarten der Karte am Bildschirm aus `drm.rs` (`Drm::card`, IN_FORMATS).
+  Ist nur das Spiel zu sehen (`Desktop::alone`), zeigt `Drm::scan` den Puffer direkt (AddFB2, Page Flip, sonst SetCrtc). Rückgabe an die App erst nach dem nächsten Wechsel (`gpu::Use`).
+- Sonst (Fenster, Menü davor, Foto, Übertragung) liest `lucent-gpu` (`userspace/gpu`) das Bild über libgbm zurück. Es läuft im Arch-Container und ist gegen glibc gebaut,
+  weil die Shell keine Grafiktreiber hat. Direkt per mmap lesen dauert 97 ms statt 0,65 ms.
+- Rückfall: Ohne Hilfsprogramm oder lesbare Kachelart wird dmabuf nicht angeboten. Marke `$XDG_RUNTIME_DIR/lucent-gpu` („start“, „an“) steuert `MESA_VK_WSI_DEBUG=sw` in `lucent-box`.
+  Beides muss zusammenpassen: Mit „sw“ öffnet Vulkan kein Fenster, sobald GPU-Puffer angeboten werden. Auch Testprogramme aus dem Terminal erben „sw“. Schalter: `graphics.dmabuf`.
+- Nebenbei behoben: X11-Spiele konnten den Vollbildwunsch verlieren, wenn das erste Bild spät kam (`xwm.rs` `told_full`).
+- Messung (Cozy World, 1920x1080, Xwayland, kopflos mit gedachtem 165-Hz-Bildschirm, 8 s), Spiel + Xwayland + Shell in Prozent eines Kerns:
+  Vulkan vorher 91 % bei 215 Bildern/s (ungebremst), nachher 15 % bei 165. OpenGL vorher rund 1300 % bei 10 Bildern/s (llvmpipe, rechnete ganz auf dem Prozessor), nachher 16 % bei 165.
+  Der gedachte Bildschirm hält die Puffer nur fest, der echte Seitenwechsel ist nicht dabei. Als Fenster kostet das Rücklesen etwa so viel wie vorher das Kopieren.
+- Kopfloser Betrieb: `LUCENT_GPU=Pfad/lucent-gpu`, `LUCENT_DIREKT=1`, `LUCENT_KARTE`, `LUCENT_KACHELN`, Befehl `bilder`.
+- Geprüft: Tests mit leerem HOME (neu: `gpu_puffer`, `in_formats_lesen`), Cozy World mit Vulkan und OpenGL, Suche über dem Spiel, Bildschirmfoto, Hilfsprogramm abgeschossen,
+  AddFB2 mit echten Spielpuffern an der RX 9070 XT.
+- Offen: Page Flip am echten Bildschirm, Übertragung mit GPU-Puffern über das echte Portal, `lucent-gpu` über `lucent-box` im fertigen System, Flatpak-Spiele, Ruckler im Alltag.
+
+---
+
 # Beta v0.9.0: Bildschirmübertragung, dunkles Design für Apps, gerechte Rechenzeit (23.12.2026): noch nicht veröffentlicht
 
 - Übertragung: `shell/src/wl.rs` `ext_image_copy_capture_manager_v1` (nur ganzer Bildschirm, wl_shm). Sichtbar nur für `/usr/lib/xdg-desktop-portal-wlr`
@@ -8,7 +27,6 @@
   35 % der Bilder zu spät, mit nice 10 für die Jobs 0,3 %. Die Wirkung von Autogroup selbst ist noch nicht gemessen.
 - Geprüft: Tests (neu: `uebertragung`), Übertragung kopflos mit echtem Portal und PipeWire, GTK 3 und 4 hell/dunkel.
 - Offen: Discord und Browser am PC, Übertragung aus dem Vollbild (`direct`), neuer Kernel, Ruckler im echten Spiel.
-- Größter Rest bei Spielen: Fertige Bilder laufen über den Arbeitsspeicher (`MESA_VK_WSI_DEBUG=sw`), nötig wären GPU-Puffer (dmabuf).
 
 ---
 
@@ -229,8 +247,7 @@ Ruhemodus und Aufwecken, DualSense, GPU-Werte, Mail mit echtem Konto.
 - Repo: github.com/yStaticX2/lucentos-core (privat)
 
 ## Als Nächstes
-1. Feinschliff Apps: GPU-Puffer (dmabuf) für schnelle Browser/Spiele (braucht echte
-   Hardware zum Testen), Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
+1. Feinschliff Apps: GPU-Puffer (dmabuf) am echten Bildschirm prüfen, Texteingabe (IME, wichtig v. a. für asiatische Sprachen)
 2. WLAN: versteckte Netze, WPA3 mit H2E (für 6 GHz), WPA2 mit PMF-Pflicht; Test auf echter Hardware
 3. Schutz gegen Zurückstufen: Versionsdatei mitsignieren (bisher nur der Kernel signiert)
 4. Apps installieren (Details): Arch-Container mit pacman und yay (entschieden 16.12.2026)

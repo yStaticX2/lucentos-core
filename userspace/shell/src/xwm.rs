@@ -57,6 +57,8 @@ pub struct XWin {
     pub transient_for: u32,
     /// Vollbild schon vor dem ersten Anzeigen gewünscht (_NET_WM_STATE)
     pub want_full: bool,
+    /// Ausdrücklich per Nachricht verlangt: Eine ältere Antwort auf die Eigenschaft zählt nicht mehr
+    told_full: bool,
     pub kind: Kind,
     delete_window: bool,
     pub icon: Option<std::rc::Rc<lucent_ui::Image>>,
@@ -652,7 +654,7 @@ impl Xwm {
                 }
             }
             "WM_TRANSIENT_FOR" => xw.transient_for = words.first().copied().unwrap_or(0),
-            "_NET_WM_STATE" => xw.want_full = words.contains(&fullscreen),
+            "_NET_WM_STATE" if !xw.told_full => xw.want_full = words.contains(&fullscreen),
             "WM_PROTOCOLS" => xw.delete_window = words.contains(&del),
             "_NET_WM_WINDOW_TYPE" => {
                 xw.kind = if words.iter().any(|w| types.contains(w)) {
@@ -696,6 +698,7 @@ impl Xwm {
                     no_border: false,
                     transient_for: 0,
                     want_full: false,
+                    told_full: false,
                     kind: Kind::Normal,
                     delete_window: false,
                     icon: None,
@@ -826,6 +829,7 @@ impl Xwm {
                         // Noch nicht zu sehen: beim ersten Bild berücksichtigen
                         if let Some(xw) = self.windows.get_mut(&win) {
                             xw.want_full = on;
+                            xw.told_full = true;
                         }
                         self.events.push(XEvent::Fullscreen(win, on));
                     }
@@ -980,6 +984,10 @@ mod tests {
         x.process();
         assert!(x.events.contains(&XEvent::Fullscreen(0x400001, true)));
         assert!(!x.events.iter().any(|e| matches!(e, XEvent::Maximize(..))));
+        assert!(x.windows[&0x400001].want_full);
+        // Verspätete Antwort „Eigenschaft ist leer“ hebt den Wunsch nicht auf
+        let state = x.atom("_NET_WM_STATE");
+        x.prop_reply(0x400001, state, &[0; 32]);
         assert!(x.windows[&0x400001].want_full);
     }
 }

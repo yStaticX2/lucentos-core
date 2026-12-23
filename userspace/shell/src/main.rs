@@ -15,6 +15,7 @@ mod apps;
 mod calc;
 mod cursor;
 mod desktop;
+mod gpu;
 mod drm;
 mod input;
 mod lock;
@@ -352,6 +353,13 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
+    // GPU-Puffer: Das Hilfsprogramm läuft im Arch-Container, dort sind die Grafiktreiber
+    if desk.settings.bool("graphics.dmabuf") && std::path::Path::new("/bin/lucent-gpu").exists() && std::path::Path::new("/data/arch/usr/lib/libgbm.so.1").exists() {
+        if let Some(card) = drm.card.clone() {
+            server.start_gpu(vec!["/bin/lucent-box".into(), "run".into(), "lucent-gpu".into()], card);
+            server.scan = true;
+        }
+    }
     // X11-Programme (Steam …) als eigene Fenster: Xwayland aus dem Arch-Container, bei Bedarf
     if std::path::Path::new("/data/arch/usr/bin/Xwayland").exists() {
         server.start_x(vec!["/bin/lucent-box".into(), "run".into(), "Xwayland".into()]);
@@ -392,6 +400,9 @@ fn run() -> Result<(), String> {
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
     let mut direct = false;
+    // GPU-Puffer direkt auf dem Bildschirm; Ablehnungen der Karte
+    let mut scanning = false;
+    let mut scan_fails = 0;
     // Zuletzt gezeigtes Bild im direkten Vollbild und Zeigerbild, für die Bildschirmübertragung
     let mut shown: Option<std::rc::Rc<Image>> = None;
     let mut pointer = (Image::new(64, 64), 0, 0);
@@ -438,15 +449,37 @@ fn run() -> Result<(), String> {
             }
         }
 
-        if desk.has_damage() && !drm.flip_pending && drm.screen_on {
+        // Übertragung braucht die Bilder im Arbeitsspeicher
+        desk.no_scan = server.sharing();
+        let waiting = server.waits_for_image(&mut desk, now);
+        desk.shot_resume(now);
+        if waiting {
+            // Kurz das alte Bild stehen lassen
+        } else if desk.has_damage() && !drm.flip_pending && drm.screen_on {
             let mut dmg = desk.take_damage();
-            if let Some(img) = desk.direct(now) {
+            if let Some(u) = desk.direct_scan(now) {
+                // Vollbild aus dem Grafikspeicher: gar keine Kopie
+                match drm.scan(&u) {
+                    Ok(()) if !std::mem::replace(&mut scanning, true) => eprintln!("lucent-shell: Vollbild aus dem Grafikspeicher ({:#x})", u.dma.modifier),
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("lucent-shell: GPU-Puffer nicht direkt anzeigbar: {e}");
+                        u.dma.no_scan.set(true);
+                        scan_fails += 1;
+                        server.scan = scan_fails < 6;
+                        desk.damage_all();
+                    }
+                }
+                direct = true;
+                shown = None;
+            } else if let Some(img) = desk.direct(now) {
                 // Vollbild: das Bild der App ohne Umweg in den Bildschirmpuffer
                 drm.present(&img, lucent_ui::Rect::new(0, 0, drm.width, drm.height));
                 if !direct {
                     eprintln!("lucent-shell: Vollbild direkt");
                 }
                 direct = true;
+                scanning = false;
                 shown = Some(img);
             } else {
                 if std::mem::take(&mut direct) {
@@ -456,6 +489,7 @@ fn run() -> Result<(), String> {
                 let mut cv = frame.canvas();
                 desk.render(&mut cv, dmg, now);
                 drm.present(&frame, dmg);
+                scanning = false;
                 shown = None;
             }
             server.cap_changed = true;
@@ -497,6 +531,11 @@ fn run() -> Result<(), String> {
         }
         if sharing {
             timeout = if desk.has_damage() && !drm.flip_pending { 0 } else if timeout < 0 { 250 } else { timeout.min(250) };
+        }
+        // Falls das Hilfsprogramm nicht antwortet, trotzdem weitermachen
+        if waiting || server.gpu_busy() {
+            let ms = if waiting { 20 } else { 250 };
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
         }
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
@@ -909,8 +948,27 @@ fn headless(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let now_ms = || start.elapsed().as_millis() as u64;
     let mut desk = Desktop::new(w, h, &fonts);
-    desk.use_software_cursor(drm::cursor_image(1.0));
     let mut server = wl::Server::new(w, h, 60)?;
+    // Test: LUCENT_GPU="Hilfsprogramm" bietet GPU-Puffer an (Karte aus LUCENT_KARTE, sonst card0);
+    // LUCENT_DIREKT tut im Vollbild so, als zeigte ein Bildschirm sie mit 165 Hz direkt an
+    let sim = std::env::var_os("LUCENT_DIREKT").is_some();
+    if let Ok(x) = std::env::var("LUCENT_GPU") {
+        let mut card = drm::probe_card(&std::env::var("LUCENT_KARTE").unwrap_or_else(|_| "/dev/dri/card0".into())).ok_or("keine Karte für GPU-Puffer")?;
+        // LUCENT_KACHELN=200000000082405,0 bietet nur diese Kachelarten an
+        if let Ok(k) = std::env::var("LUCENT_KACHELN") {
+            card.modifiers.retain(|m| k.split(',').any(|x| u64::from_str_radix(x, 16) == Ok(*m)));
+        }
+        server.start_gpu(x.split_whitespace().map(String::from).collect(), card);
+        server.scan = sim;
+    }
+    if !sim {
+        desk.use_software_cursor(drm::cursor_image(1.0));
+    }
+    let tick = if sim { 6 } else { 16 };
+    let mut screen: Option<std::rc::Rc<gpu::Use>> = None;
+    let mut counts = (0u32, 0u32);
+    // Nimmt die echte Karte die Puffer an? Anmelden geht auch ohne eigenen Bildschirm.
+    let mut tried: Vec<u64> = Vec::new();
     // Test: LUCENT_XWAYLAND=Xwayland bietet X11 an
     if let Ok(x) = std::env::var("LUCENT_XWAYLAND") {
         server.start_x(x.split_whitespace().map(String::from).collect());
@@ -930,14 +988,35 @@ fn headless(args: &[String]) -> Result<(), String> {
         if let Some(s) = &system {
             s.listen(desk.listening());
         }
-        if desk.has_damage() {
+        desk.no_scan = server.sharing();
+        let waiting = server.waits_for_image(&mut desk, now);
+        desk.shot_resume(now);
+        if waiting || sim && now < last_frame + tick {
+            // Bild fehlt noch, oder der gedachte Bildschirm ist noch nicht so weit
+        } else if desk.has_damage() {
             let dmg = desk.take_damage();
-            let mut cv = frame.canvas();
-            desk.render(&mut cv, dmg, now);
+            if let Some(u) = desk.direct_scan(now) {
+                if !tried.contains(&u.dma.serial) {
+                    tried.push(u.dma.serial);
+                    let r = drm::probe_fb(&std::env::var("LUCENT_KARTE").unwrap_or_else(|_| "/dev/dri/card0".into()), &u.dma);
+                    eprintln!("lucent-shell: Puffer {} ({:#x}) bei der Karte anmelden: {r:?}", u.dma.serial, u.dma.modifier);
+                }
+                screen = Some(u); // gibt den vorigen Puffer frei
+                counts.0 += 1;
+            } else {
+                screen = None;
+                counts.1 += 1;
+                if sim && desk.direct(now).is_some() {
+                    frame.px.copy_from_slice(&desk.direct(now).unwrap().px);
+                } else {
+                    let all = lucent_ui::Rect::new(0, 0, w, h);
+                    desk.render(&mut frame.canvas(), if sim { all } else { dmg }, now);
+                }
+            }
             server.cap_changed = true;
             server.frame_done();
             last_frame = now;
-        } else if server.has_pending_frames() && now >= last_frame + 16 {
+        } else if server.has_pending_frames() && now >= last_frame + tick {
             server.frame_done();
             last_frame = now;
         }
@@ -955,7 +1034,7 @@ fn headless(args: &[String]) -> Result<(), String> {
         let mut fds = vec![lsys::PollFd::new(0)];
         server.sync_x(&desk);
         fds.extend(server.poll_fds());
-        let timeout = if animating || desk.has_damage() || server.has_pending_frames() { 16 } else { 200 };
+        let timeout = if sim && (desk.has_damage() || server.has_pending_frames()) { 1 } else if animating || waiting || desk.has_damage() || server.has_pending_frames() { 16 } else { 200 };
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
         }
@@ -994,6 +1073,7 @@ fn headless(args: &[String]) -> Result<(), String> {
                     }
                     // Wie eine echte Maus: relative Bewegung
                     Some("rel") => moved |= move_pointer(&mut desk, &mut server, (num(1), num(2)), (num(1), num(2))),
+                    Some("bilder") => eprintln!("lucent-shell: Bilder direkt {}, gezeichnet {}, GPU-Puffer auf dem Schirm: {}", counts.0, counts.1, screen.is_some()),
                     Some("pos") => eprintln!("lucent-shell: Zeiger {} {}, Form {}", desk.pointer.0, desk.pointer.1, desk.cursor_shape(server.pointer_shape)),
                     Some("click") => {
                         moved = true;

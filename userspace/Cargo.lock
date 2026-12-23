@@ -60,6 +60,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lucent-gpu"
+version = "0.1.0"
+dependencies = [
+ "lsys",
+]
+
+[[package]]
 name = "lucent-init"
 version = "0.1.0"
 dependencies = [
@@ -107,6 +114,7 @@ name = "lucent-shell"
 version = "0.1.0"
 dependencies = [
  "lsys",
+ "lucent-gpu",
  "lucent-ui",
  "lucent-wayland",
 ]

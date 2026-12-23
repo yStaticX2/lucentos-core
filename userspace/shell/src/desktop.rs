@@ -161,6 +161,8 @@ pub struct Window {
     /// Gesamtes Fenster inkl. Titelzeile
     pub frame: Rect,
     pub content: Option<Rc<Image>>,
+    /// Neuestes Bild liegt nur im Grafikspeicher (Vollbild, direkt gezeigt); `content` ist älter
+    scan: Option<Rc<crate::gpu::Use>>,
     /// Inhalt ganz undurchsichtig (dann braucht nur die Titelzeile Glas)
     pub opaque: bool,
     pub open: Anim,
@@ -329,6 +331,10 @@ pub struct Desktop {
     pub windows: Vec<Window>,
     pub pointer: (f32, f32),
     pub sw_cursor: bool,
+    /// Bild wird im Arbeitsspeicher gebraucht (Übertragung): nichts direkt zeigen
+    pub no_scan: bool,
+    /// Bildschirmfoto wartet auf das Bild aus dem Grafikspeicher
+    shot_wait: bool,
     cursor_img: Option<Image>,
     bar_hover: Option<usize>,
     /// Symbole in Leiste und Dock auf dem Weg an ihren Platz
@@ -504,6 +510,8 @@ impl Desktop {
             windows: Vec::new(),
             pointer: (w as f32 / 2.0, h as f32 / 2.0),
             sw_cursor: false,
+            no_scan: false,
+            shot_wait: false,
             cursor_img: None,
             bar_hover: None,
             slide_bar: Slide::default(),
@@ -1910,6 +1918,7 @@ impl Desktop {
             app_id: app_id.into(),
             frame: Rect::new(x, y, fw, fh),
             content: None,
+            scan: None,
             opaque: false,
             open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(OPEN_MS), anim::FLUID),
             minimized: false,
@@ -1952,6 +1961,7 @@ impl Desktop {
             app_id: String::new(),
             frame: r,
             content: None,
+            scan: None,
             opaque: false,
             open: Anim::new(0.0, 1.0, 0.0, now, self.anim_ms(140), anim::FLUID),
             minimized: false,
@@ -2032,6 +2042,7 @@ impl Desktop {
             // Blockweise: so nutzt der Prozessor breite Register
             w.opaque = img.px.chunks(4096).all(|c| c.iter().fold(u32::MAX, |a, p| a & p) >> 24 == 0xff);
             w.content = Some(img);
+            w.scan = None;
         }
         self.damage_window(id);
     }
@@ -2241,15 +2252,11 @@ impl Desktop {
         self.fullscreen().filter(|w| w.opaque && w.content.is_some() && !w.gliding(now) && !w.open.running(now) && !self.ws_anim.running(now))
     }
 
-    /// Kurzer Weg für Spiele: Ist nur dieses eine Bild zu sehen, geht es ohne Umweg über
-    /// den gezeichneten Desktop direkt in den Bildschirmpuffer.
-    pub fn direct(&self, now: u64) -> Option<Rc<Image>> {
-        if self.shot.is_some() {
-            return None;
-        }
+    /// Ist nur dieses eine Fenster zu sehen (Vollbild, nichts davor)?
+    fn alone(&self, now: u64) -> Option<&Window> {
         let w = self.covering(now)?;
-        let img = w.content.as_ref().filter(|c| (c.w, c.h) == (self.w, self.h))?;
-        let alone = self.lock.is_none()
+        let alone = self.shot.is_none()
+            && self.lock.is_none()
             && !self.sw_cursor
             && matches!(self.overlay, Overlay::None)
             && self.switcher.is_none()
@@ -2259,7 +2266,48 @@ impl Desktop {
             && self.snap.is_none()
             && self.dim.value(now) <= 0.001
             && !self.windows.iter().any(|p| p.popup.is_some() && p.ws == self.ws);
-        alone.then(|| img.clone())
+        alone.then_some(w)
+    }
+
+    /// Kann der GPU-Puffer dieses Fensters direkt auf den Bildschirm?
+    pub fn takes_scan(&self, id: u32, u: &crate::gpu::Use, now: u64) -> bool {
+        !self.no_scan && !self.shot_wait && !u.dma.no_scan.get() && (u.dma.w, u.dma.h) == (self.w, self.h) && self.alone(now).is_some_and(|w| w.id == id)
+    }
+
+    pub fn set_scan(&mut self, id: u32, u: Rc<crate::gpu::Use>) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.scan = Some(u);
+        }
+        self.damage_window(id);
+    }
+
+    pub fn scanned(&self, id: u32) -> bool {
+        self.windows.iter().any(|w| w.id == id && w.scan.is_some())
+    }
+
+    pub fn clear_scan(&mut self, id: u32) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.scan.take().is_some() {
+                self.damage_all();
+            }
+        }
+    }
+
+    /// GPU-Puffer, der jetzt direkt gezeigt werden soll
+    pub fn direct_scan(&self, now: u64) -> Option<Rc<crate::gpu::Use>> {
+        let (id, u) = self.windows.iter().find_map(|w| Some((w.id, w.scan.as_ref()?)))?;
+        self.takes_scan(id, u, now).then(|| u.clone())
+    }
+
+    /// Fenster, dessen Bild im Arbeitsspeicher gebraucht wird, aber veraltet ist
+    pub fn stale_scan(&self, now: u64) -> Option<u32> {
+        self.windows.iter().find(|w| w.scan.as_ref().is_some_and(|u| !self.takes_scan(w.id, u, now))).map(|w| w.id)
+    }
+
+    /// Kurzer Weg für Spiele: Ist nur dieses eine Bild zu sehen, geht es ohne Umweg über
+    /// den gezeichneten Desktop direkt in den Bildschirmpuffer.
+    pub fn direct(&self, now: u64) -> Option<Rc<Image>> {
+        self.alone(now)?.content.clone().filter(|c| (c.w, c.h) == (self.w, self.h))
     }
 
     /// Rahmen, wie er gerade zu sehen ist (während einer Größenanimation dazwischen)
