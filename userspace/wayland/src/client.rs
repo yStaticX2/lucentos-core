@@ -23,6 +23,11 @@ pub enum Event {
     /// Bereit für das nächste Bild
     Frame,
     PointerLeave,
+    /// Eigenes Ziehen (start_drag): über dem eigenen Fenster, wieder draußen, hier abgelegt, zu Ende
+    DragMotion(f32, f32),
+    DragLeave,
+    DragDrop,
+    DragEnd,
     Focus(bool),
     /// Neue Bildschirmskalierung (Breite/Höhe bleiben physische Pixel)
     Scale(f32),
@@ -82,6 +87,8 @@ pub struct Window {
     /// Eigene Drag-Quelle und ihre Daten (URI-Liste der gezogenen Dateien)
     drag_source: u32,
     drag_text: String,
+    /// Angebot, das gerade über dem eigenen Fenster schwebt
+    dnd: Option<u32>,
     /// Seriennummer der letzten Taste/des letzten Klicks (für set_selection)
     serial: u32,
     /// wp_cursor_shape_device_v1 und zuletzt gesetzte Form
@@ -91,6 +98,23 @@ pub struct Window {
 }
 
 const TEXT_MIMES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"];
+
+/// Pfade als `text/uri-list` (RFC 2483): file://-Adressen, Sonderzeichen als %XX
+pub fn uri_list<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for p in paths {
+        out.push_str("file://");
+        for &b in p.as_os_str().as_bytes() {
+            match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(b as char),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
 
 fn socket_path() -> String {
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
@@ -156,6 +180,7 @@ impl Window {
             clip_text: String::new(),
             drag_source: 0,
             drag_text: String::new(),
+            dnd: None,
             serial: 0,
             shape_dev: 0,
             shape: 0,
@@ -350,6 +375,43 @@ impl Window {
                     let id = r.u();
                     self.offers.push((id, false));
                 }
+                // enter: Nur eigenes Ziehen annehmen, Fremdes können diese Apps noch nicht
+                1 => {
+                    let serial = r.u();
+                    let _surface = r.u();
+                    let (x, y) = (r.fixed() as f32 * self.scale, r.fixed() as f32 * self.scale);
+                    let id = r.u();
+                    self.offers.retain(|o| o.0 != id);
+                    self.dnd = (id != 0).then_some(id);
+                    if self.drag_source != 0 && id != 0 {
+                        self.conn.send(id, 0, Args::new().u(serial).s("text/uri-list"));
+                        self.conn.send(id, 4, Args::new().u(1).u(1));
+                        self.events.push(Event::DragMotion(x, y));
+                    }
+                }
+                2 => {
+                    if let Some(id) = self.dnd.take() {
+                        self.conn.send(id, 2, Args::new());
+                    }
+                    if self.drag_source != 0 {
+                        self.events.push(Event::DragLeave);
+                    }
+                }
+                3 => {
+                    let _ = r.u();
+                    let (x, y) = (r.fixed() as f32 * self.scale, r.fixed() as f32 * self.scale);
+                    if self.drag_source != 0 {
+                        self.events.push(Event::DragMotion(x, y));
+                    }
+                }
+                // drop: finish und das Angebot wegwerfen
+                4 => {
+                    if let Some(id) = self.dnd.take() {
+                        self.conn.send(id, 3, Args::new());
+                        self.conn.send(id, 2, Args::new());
+                    }
+                    self.events.push(Event::DragDrop);
+                }
                 // selection
                 5 => {
                     let id = r.u();
@@ -414,6 +476,7 @@ impl Window {
                     self.conn.send(self.drag_source, 1, Args::new());
                     self.drag_source = 0;
                     self.drag_text.clear();
+                    self.events.push(Event::DragEnd);
                 }
                 _ => {}
             }
@@ -566,22 +629,34 @@ impl Window {
     }
 
     /// Dateien ziehen: eine Datenquelle mit den Datei-Pfaden anbieten und den Zieh-Vorgang
-    /// starten. `paths` sind die vollen Pfade, durch Zeilenumbruch getrennt. Der Compositor
-    /// liefert sie dem Ziel als `text/uri-list`. Nutzt die Seriennummer des letzten Klicks.
-    pub fn start_drag(&mut self, paths: &str) {
+    /// starten. `uris` ist eine fertige `text/uri-list` (siehe `uri_list`). Nutzt die
+    /// Seriennummer des letzten Klicks. Danach kommen `Event::Drag…` statt Zeigerereignissen.
+    pub fn start_drag(&mut self, uris: &str) {
         if self.data_dev == 0 {
             return;
         }
         if self.drag_source != 0 {
             self.conn.send(self.drag_source, 1, Args::new());
         }
-        self.drag_text = paths.to_string();
+        self.drag_text = uris.to_string();
         self.drag_source = self.new_id();
         self.conn.send(self.data_mgr, 0, Args::new().u(self.drag_source));
         self.conn.send(self.drag_source, 0, Args::new().s("text/uri-list"));
+        // Nur kopieren: Nach einem „Verschieben“ müsste diese App die Dateien selbst löschen
+        self.conn.send(self.drag_source, 2, Args::new().u(1));
         // start_drag(Quelle, Ursprung, Bild, Seriennummer); das Bild lassen wir weg (0)
         self.conn.send(self.data_dev, 0, Args::new().u(self.drag_source).u(self.surface).u(0).u(self.serial));
         self.conn.flush();
+    }
+
+    /// Laufendes Ziehen abbrechen (Escape)
+    pub fn cancel_drag(&mut self) {
+        if self.drag_source != 0 {
+            self.conn.send(self.drag_source, 1, Args::new());
+            self.drag_source = 0;
+            self.drag_text.clear();
+            self.conn.flush();
+        }
     }
 
     /// Text aus der Zwischenablage (eigener oder von einem anderen Programm)

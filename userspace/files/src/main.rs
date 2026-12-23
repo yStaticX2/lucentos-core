@@ -158,6 +158,15 @@ struct Drag {
     active: bool,
 }
 
+/// Rahmen, der alles auswählt, was er berührt
+struct Band {
+    /// Anfang; y zählt ab der ersten Zeile, so wandert er beim Blättern mit
+    from: (f32, f32),
+    /// Vorher Markiertes (Strg oder Umschalt behält es)
+    base: Vec<usize>,
+    active: bool,
+}
+
 /// Dateien, Ordner, Bytes
 type Sum = (u64, u64, u64);
 
@@ -383,6 +392,15 @@ struct App {
     view_h: f32,
     menu: Option<Menu>,
     drag: Option<Drag>,
+    band: Option<Band>,
+    /// Bis hierhin (x) reicht in jeder Zeile der Name: dort beginnt ein Ziehen, dahinter ein Rahmen
+    grips: Vec<(usize, f32)>,
+    /// Gerade begonnenes Ziehen, auch für andere Apps (text/uri-list)
+    drag_out: Option<String>,
+    /// Mit Escape abgebrochen: auch der Oberfläche sagen
+    drag_stop: bool,
+    /// Gezogenes ist gerade außerhalb des Fensters
+    outside: bool,
     /// Klick auf eine von mehreren markierten Zeilen: erst beim Loslassen nur diese markieren
     collapse: Option<usize>,
     dialog: Option<Dialog>,
@@ -461,6 +479,11 @@ impl App {
             view_h: H as f32,
             menu: None,
             drag: None,
+            band: None,
+            grips: Vec::new(),
+            drag_out: None,
+            drag_stop: false,
+            outside: false,
             collapse: None,
             dialog: None,
             addr: None,
@@ -902,6 +925,10 @@ impl App {
 
     fn release(&mut self) {
         let collapse = self.collapse.take();
+        if self.band.take().is_some() {
+            self.dirty = true;
+            return;
+        }
         let target = self.drop_target(self.hover);
         let Some(d) = &self.drag else { return };
         if !d.active {
@@ -1182,6 +1209,7 @@ impl App {
         // Durchsichtig: Der Compositor legt Glas und Tönung darunter (beides zusammen wäre fast deckend)
         cv.cv.clear(if self.settings.bool("glass.windows") { Color::TRANSPARENT } else { pal.window_solid });
         self.hits.clear();
+        self.grips.clear();
 
         // Seitenleiste
         cv.fill_rect(Rect::new(SIDE_W as i32, 0, 1, h), pal.line);
@@ -1330,6 +1358,12 @@ impl App {
         if let Some(b) = before {
             cv.cv.reveal(&b, area, come);
         }
+        if let Some((x0, y0, x1, y1)) = self.band_rect() {
+            let r = Rect::new(x0 as i32, y0 as i32, (x1 - x0).max(1.0) as i32, (y1 - y0).max(1.0) as i32);
+            cv.fill_rrect(r, 4.0, pal.accent.with_alpha(0.16));
+            // Textfarbe statt Akzent: bleibt auch auf markierten Zeilen sichtbar
+            cv.stroke_rrect(r, 4.0, pal.text.with_alpha(0.55));
+        }
         let lx = home_x;
         cv.cv.reset_clip();
 
@@ -1367,7 +1401,7 @@ impl App {
         if self.pick.is_some() {
             self.draw_pick(&mut cv, w as f32, h as f32);
         }
-        if self.drag.as_ref().is_some_and(|d| d.active) {
+        if !self.outside && self.drag.as_ref().is_some_and(|d| d.active) {
             self.draw_drag(&mut cv, w as f32, h as f32, target);
         }
         // Menü und Rückfrage wachsen herein und blenden auch wieder aus
@@ -1857,7 +1891,72 @@ impl App {
         }
         if let Some(i) = i {
             self.hits.push((r, Hit::Row(i)));
+            let name = self.entries.get(i).map(|e| self.measure(&e.name, 13.0)).unwrap_or(0.0);
+            self.grips.push((i, (x + 34.0 + name + 8.0).min(size_x - 14.0)));
         }
+    }
+
+    // ------------------------------------------------------------------ Rahmen
+
+    /// Rahmen in Fensterkoordinaten: links, oben, rechts, unten
+    fn band_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let b = self.band.as_ref().filter(|b| b.active)?;
+        let y = b.from.1 + BAR_H + HEAD_H - self.scroll;
+        let (px, py) = (self.pointer.0.max(SIDE_W + 2.0), self.pointer.1);
+        Some((b.from.0.min(px), y.min(py), b.from.0.max(px), y.max(py)))
+    }
+
+    fn band_start(&mut self) {
+        // Auswahlfenster für eine einzelne Datei: da gibt es nichts aufzuziehen
+        if self.pick.as_ref().is_some_and(|p| !p.multiple) {
+            return;
+        }
+        let keep = self.mods.ctrl || self.mods.shift;
+        let (x, y) = self.pointer;
+        self.band = Some(Band { from: (x, y - BAR_H - HEAD_H + self.scroll), base: if keep { self.selected.clone() } else { Vec::new() }, active: false });
+    }
+
+    fn band_motion(&mut self) {
+        let Some(b) = &mut self.band else { return };
+        let y = self.pointer.1 - BAR_H - HEAD_H + self.scroll;
+        if !b.active && (self.pointer.0 - b.from.0).hypot(y - b.from.1) <= 6.0 {
+            return;
+        }
+        b.active = true;
+        let (a, z) = (b.from.1.min(y), b.from.1.max(y));
+        let mut sel = b.base.clone();
+        for i in 0..self.entries.len() {
+            let top = i as f32 * ROW_H;
+            if top < z && top + ROW_H > a && !sel.contains(&i) {
+                sel.push(i);
+            }
+        }
+        // Umschalt+Klick setzt danach dort an, wo der Rahmen begann
+        self.anchor = Some(((b.from.1 / ROW_H).max(0.0) as usize).min(self.entries.len().saturating_sub(1)));
+        self.last_click = None;
+        self.selected = sel;
+        self.dirty = true;
+    }
+
+    /// Mit Rahmen oder Gezogenem am Rand der Liste: weiterblättern
+    fn edge_scroll(&mut self) -> bool {
+        if self.outside || !(self.band.as_ref().is_some_and(|b| b.active) || self.drag.as_ref().is_some_and(|d| d.active)) {
+            return false;
+        }
+        let (x, y) = self.pointer;
+        let (top, bottom) = (BAR_H + HEAD_H, self.view_h - self.foot());
+        let step = if x > SIDE_W && y < top + 20.0 && y > BAR_H {
+            -10.0
+        } else if x > SIDE_W && y > bottom - 20.0 {
+            10.0
+        } else {
+            return false;
+        };
+        let to = (self.scroll + step).clamp(0.0, self.max_scroll);
+        let moved = to != self.scroll;
+        self.scroll = to;
+        self.dirty |= moved;
+        moved
     }
 
     // ------------------------------------------------------------------ Eingabe
@@ -1874,19 +1973,16 @@ impl App {
             if !d.active && (x - d.from.0).hypot(y - d.from.1) > 6.0 {
                 let items = self.sel_paths();
                 self.collapse = None;
+                // Auch für andere Apps; aus dem Papierkorb und aus Auswahlfenstern nicht
+                if !items.is_empty() && self.pick.is_none() && !self.in_trash() {
+                    self.drag_out = Some(lucent_wayland::client::uri_list(items.iter().map(PathBuf::as_path)));
+                }
                 self.drag = (!items.is_empty()).then(|| Drag { from: (x, y), items, active: true });
             }
-            if self.drag.as_ref().is_some_and(|d| d.active) {
-                // Am Rand der Liste weiterblättern
-                let (top, bottom) = (BAR_H + HEAD_H, self.view_h - self.foot());
-                if x > SIDE_W && y < top + 20.0 && y > BAR_H {
-                    self.scroll -= 10.0;
-                } else if x > SIDE_W && y > bottom - 20.0 && y < bottom {
-                    self.scroll += 10.0;
-                }
-                self.dirty = true;
-            }
+            self.dirty |= self.drag.as_ref().is_some_and(|d| d.active);
         }
+        self.edge_scroll();
+        self.band_motion();
         let h = self.hit_at(x, y);
         if h != self.hover {
             self.hover = h;
@@ -1897,6 +1993,8 @@ impl App {
     fn click(&mut self, right: bool) {
         let Some(h) = self.hit_at(self.pointer.0, self.pointer.1) else { return };
         self.drag = None;
+        self.band = None;
+        self.outside = false;
         self.collapse = None;
         if self.dialog.is_some() {
             match h {
@@ -1991,6 +2089,11 @@ impl App {
                 let now = Instant::now();
                 let double = matches!(self.last_click, Some((j, t)) if j == i && now.duration_since(t).as_millis() < 450);
                 let plain = !right && !self.mods.ctrl && !self.mods.shift;
+                // Neben dem Namen einer nicht markierten Zeile: Von hier lässt sich ein Rahmen ziehen
+                let beside = !self.selected.contains(&i) && self.grips.iter().any(|g| g.0 == i && self.pointer.0 > g.1);
+                if beside && !right && self.edit.is_none() {
+                    self.band_start();
+                }
                 self.last_click = (plain && !double).then_some((i, now));
                 if double && plain {
                     self.selected = vec![i];
@@ -2022,12 +2125,17 @@ impl App {
                 self.status = None;
                 if right {
                     self.open_menu(h);
-                } else if self.edit.is_none() {
+                } else if self.edit.is_none() && self.band.is_none() {
                     self.drag = Some(Drag { from: self.pointer, items: Vec::new(), active: false });
                 }
             }
             Hit::Empty => {
-                self.selected.clear();
+                if self.pointer.1 >= BAR_H + HEAD_H {
+                    self.band_start();
+                }
+                if !self.mods.ctrl && !self.mods.shift {
+                    self.selected.clear();
+                }
                 self.status = None;
             }
         }
@@ -2117,7 +2225,14 @@ impl App {
         if self.menu.take().is_some() && key == Key::Escape {
             return;
         }
+        if key == Key::Escape && self.band.as_ref().is_some_and(|b| b.active) {
+            self.selected = self.band.take().map(|b| b.base).unwrap_or_default();
+            self.dirty = true;
+            return;
+        }
         if key == Key::Escape && self.drag.take().is_some_and(|d| d.active) {
+            self.drag_stop = true;
+            self.outside = false;
             return;
         }
         if let Some(ed) = &mut self.edit {
@@ -2473,7 +2588,12 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
             extra.push(lsys::PollFd::new(u.fd()));
         }
         let busy = app.job.is_some() || app.dialog.as_ref().is_some_and(|d| d.sum.is_some()) || app.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running));
-        let timeout = if busy { 100 } else { -1 };
+        // Am Rand der Liste blättert es weiter, auch wenn die Maus stillsteht
+        let rolling = app.edge_scroll();
+        if rolling {
+            app.band_motion();
+        }
+        let timeout = if rolling { 16 } else if busy { 100 } else { -1 };
         let events = win.wait(timeout, &mut extra)?;
         app.poll_job();
         app.poll_search();
@@ -2507,6 +2627,21 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
                 Event::Button(0x110, true) => app.click(false),
                 Event::Button(0x111, true) => app.click(true),
                 Event::Button(0x110, false) => app.release(),
+                Event::DragMotion(x, y) => {
+                    app.outside = false;
+                    app.motion(x / app.k, y / app.k);
+                }
+                Event::DragLeave => {
+                    app.outside = true;
+                    app.hover = None;
+                    app.dirty = true;
+                }
+                Event::DragDrop => app.release(),
+                Event::DragEnd => {
+                    app.drag = None;
+                    app.outside = false;
+                    app.dirty = true;
+                }
                 // Seitliche Maustaste: zurück
                 Event::Button(0x113, true) if app.menu.is_none() && app.dialog.is_none() => {
                     if let Some(p) = app.history.pop() {
@@ -2534,6 +2669,12 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
         }
         if let Some(t) = app.clip_out.take() {
             win.set_clipboard(&t);
+        }
+        if let Some(t) = app.drag_out.take() {
+            win.start_drag(&t);
+        }
+        if std::mem::take(&mut app.drag_stop) {
+            win.cancel_drag();
         }
         if std::mem::take(&mut app.want_paste) {
             if let Some(t) = win.clipboard() {
@@ -2605,6 +2746,72 @@ mod tests {
     fn pick(a: &mut App, act: Act) {
         let i = a.menu.as_ref().expect("Menü offen").items.iter().position(|x| x.2 == act && x.3).unwrap_or_else(|| panic!("{act:?} nicht im Menü"));
         click(a, Hit::Menu(i), false);
+    }
+
+    /// Rahmen aufziehen: neben den Namen oder auf freier Fläche; am Namen wird gezogen
+    #[test]
+    fn rahmen_waehlt_mehrere() {
+        let d = folder("rahmen");
+        for i in 0..40 {
+            std::fs::write(d.join(format!("m{i:02}.txt")), "x").unwrap();
+        }
+        let mut a = app(&d);
+        let names = |a: &App| {
+            let mut v: Vec<String> = a.selected.iter().map(|&i| a.entries[i].name.clone()).collect();
+            v.sort();
+            v
+        };
+        let y = |a: &App, n: &str| at(a, row(a, n)).1;
+        let right = W as f32 - 40.0;
+        let band = |a: &mut App, from: (f32, f32), to: (f32, f32)| {
+            a.motion(from.0, from.1);
+            a.click(false);
+            a.motion(to.0, to.1);
+            draw(a);
+        };
+        // Nach unten und wieder zurück: Es zählt nur, was der Rahmen gerade berührt
+        let (p, q) = ((right, y(&a, "a.txt")), (300.0, y(&a, "m02.txt")));
+        band(&mut a, p, q);
+        assert!(a.band_rect().is_some() && a.drag.is_none() && a.drag_out.is_none());
+        assert_eq!(names(&a), ["a.txt", "b.txt", "m00.txt", "m01.txt", "m02.txt"]);
+        a.motion(300.0, y(&a, "b.txt"));
+        a.release();
+        assert_eq!(names(&a), ["a.txt", "b.txt"]);
+        assert!(a.band.is_none());
+        // Strg behält das Bisherige, Escape stellt es wieder her
+        a.mods.ctrl = true;
+        let (p, q) = ((right, y(&a, "m03.txt")), (300.0, y(&a, "m04.txt")));
+        band(&mut a, p, q);
+        assert_eq!(names(&a), ["a.txt", "b.txt", "m03.txt", "m04.txt"]);
+        a.key(1, true);
+        a.mods.ctrl = false;
+        assert!(a.band.is_none());
+        // Am unteren Rand blättert die Liste, der Anfang wandert mit
+        let (p, q) = ((right, y(&a, "m05.txt")), (300.0, a.view_h - a.foot() - 5.0));
+        band(&mut a, p, q);
+        let mut n = 0;
+        while a.edge_scroll() {
+            a.band_motion();
+            draw(&mut a);
+            n += 1;
+            assert!(n < 1000);
+        }
+        a.release();
+        let v = names(&a);
+        assert!(n > 0 && v[0] == "m05.txt" && v.last().unwrap() == "m39.txt" && v.len() == 35, "{v:?}");
+        // Am Namen angefasst: ziehen, auch für andere Apps
+        a.scroll = 0.0;
+        a.selected.clear();
+        draw(&mut a);
+        let p = at(&a, row(&a, "a.txt"));
+        let p = (p.0 + 20.0, p.1);
+        band(&mut a, p, (p.0 + 30.0, p.1 + 40.0));
+        assert!(a.band.is_none() && a.drag.as_ref().is_some_and(|d| d.active));
+        assert_eq!(a.drag_out.take().unwrap(), format!("file://{}/a.txt\r\n", d.display()));
+        a.key(1, true);
+        assert!(a.drag.is_none() && a.drag_stop);
+        assert_eq!(lucent_wayland::client::uri_list([Path::new("/x/Größe 1#.txt")]), "file:///x/Gr%C3%B6%C3%9Fe%201%23.txt\r\n");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

@@ -211,7 +211,7 @@ enum Obj {
     Toplevel { surface: u32 },
     Popup { surface: u32 },
     DataManager,
-    DataSource { mimes: Vec<String> },
+    DataSource { mimes: Vec<String>, actions: u32 },
     DataDevice,
     DataOffer { src: Option<(u32, u32)> },
     DecoManager,
@@ -241,6 +241,10 @@ struct Drag {
     source: (u32, u32),
     /// Ziel: (Client, data_device, data_offer); None = über keinem passenden Fenster
     target: Option<(u32, u32, u32)>,
+    /// Das Ziel nimmt einen der angebotenen Typen
+    accepted: bool,
+    /// Ausgehandelt: 1 kopieren, 2 verschieben, 4 nachfragen, 0 nichts
+    action: u32,
 }
 
 /// Maussperre einer App (zwp_locked_pointer_v1 / zwp_confined_pointer_v1)
@@ -439,6 +443,10 @@ pub struct Server {
     backup: Option<OwnClip>,
     /// Laufendes Ziehen und Ablegen
     drag: Option<Drag>,
+    /// Abgelegt, aber vom Ziel noch nicht fertig abgeholt: (Quelle, Ziel-Client, Angebot)
+    dropped: Vec<((u32, u32), u32, u32)>,
+    /// Ist gerade eine Maustaste gedrückt? Nur dann beginnt ein Ziehen
+    pressed: bool,
     /// Kopiertes für den Verlauf abholen: Leseende und ob es ein Bild ist
     pub record: bool,
     pub captures: Vec<(i32, bool)>,
@@ -514,6 +522,8 @@ impl Server {
             own: None,
             backup: None,
             drag: None,
+            dropped: Vec::new(),
+            pressed: false,
             record: false,
             captures: Vec::new(),
             start: std::time::Instant::now(),
@@ -702,8 +712,12 @@ impl Server {
             }
             // Stirbt die Quelle oder das Ziel eines Ziehens, endet es ersatzlos
             if self.drag.as_ref().is_some_and(|d| d.source.0 == cid || d.target.is_some_and(|t| t.0 == cid)) {
-                self.drag = None;
+                self.drag_cancel();
             }
+            for (src, _, _) in self.dropped.iter().filter(|d| d.1 == cid).copied().collect::<Vec<_>>() {
+                self.source_send(src, 2, Args::new());
+            }
+            self.dropped.retain(|d| d.0 .0 != cid && d.1 != cid);
             self.clients.remove(i);
             if self.x.cid == Some(cid) {
                 eprintln!("lucent-shell: Xwayland beendet");
@@ -1128,7 +1142,7 @@ impl Server {
             // ---------------------------------------------------------- Zwischenablage
             ("data_manager", 0) => {
                 let id = r.u();
-                c.objs.insert(id, Ent { o: Obj::DataSource { mimes: Vec::new() }, v: ver });
+                c.objs.insert(id, Ent { o: Obj::DataSource { mimes: Vec::new(), actions: 0 }, v: ver });
             }
             ("data_manager", 1) => {
                 let id = r.u();
@@ -1139,8 +1153,13 @@ impl Server {
             }
             ("data_source", 0) => {
                 let mime = r.s();
-                if let Some(Ent { o: Obj::DataSource { mimes }, .. }) = c.objs.get_mut(&m.obj) {
+                if let Some(Ent { o: Obj::DataSource { mimes, .. }, .. }) = c.objs.get_mut(&m.obj) {
                     mimes.push(mime);
+                }
+            }
+            ("data_source", 2) => {
+                if let Some(Ent { o: Obj::DataSource { actions, .. }, .. }) = c.objs.get_mut(&m.obj) {
+                    *actions = r.u();
                 }
             }
             ("data_device", 0) => {
@@ -1149,9 +1168,15 @@ impl Server {
                 let _origin = r.u();
                 let _icon = r.u();
                 let _serial = r.u();
-                let new = if source != 0 { Some((c.id, source)) } else { None };
-                if let Some(src) = new {
-                    self.drag = Some(Drag { source: src, target: None });
+                if source != 0 {
+                    let src = (c.id, source);
+                    // Taste schon wieder losgelassen: sonst klebte das Ziehen am Zeiger
+                    if !self.pressed || self.drag.is_some() {
+                        return self.source_send(src, 2, Args::new());
+                    }
+                    self.drag = Some(Drag { source: src, target: None, accepted: false, action: 0 });
+                    // Ab jetzt bekommt niemand mehr Zeigerereignisse, nur noch Ziehen
+                    self.pointer_enter(None);
                 }
             }
             ("data_device", 1) => {
@@ -1172,6 +1197,38 @@ impl Server {
                     self.offer_selection(ti);
                 }
             }
+            // Ziel nimmt den Typ (leer = keinen)
+            ("data_offer", 0) => {
+                let _serial = r.u();
+                let mime = r.s();
+                let at = (c.id, m.obj);
+                if let Some(d) = self.drag.as_mut().filter(|d| d.target.is_some_and(|t| (t.0, t.2) == at)) {
+                    d.accepted = !mime.is_empty();
+                    let src = d.source;
+                    self.source_send(src, 0, if mime.is_empty() { Args::new().u(0) } else { Args::new().s(&mime) });
+                }
+            }
+            ("data_offer", 3) => {
+                let at = (c.id, m.obj);
+                if let Some(i) = self.dropped.iter().position(|d| (d.1, d.2) == at) {
+                    let (src, _, _) = self.dropped.remove(i);
+                    self.source_send(src, 4, Args::new());
+                }
+            }
+            ("data_offer", 4) => {
+                let (can, best) = (r.u(), r.u());
+                let at = (c.id, m.obj);
+                let Some(src) = self.drag.as_ref().filter(|d| d.target.is_some_and(|t| (t.0, t.2) == at)).map(|d| d.source) else { return };
+                let both = can & self.source_actions(src);
+                let action = if both & best != 0 { best } else { both & both.wrapping_neg() };
+                if self.drag.as_ref().is_some_and(|d| d.action != action) {
+                    self.clients[ci].conn.send(m.obj, 2, Args::new().u(action));
+                    self.source_send(src, 5, Args::new().u(action));
+                    if let Some(d) = &mut self.drag {
+                        d.action = action;
+                    }
+                }
+            }
             ("data_offer", 1) => {
                 let mime = r.s();
                 let Some(fd) = c.conn.take_fd() else { return self.fail(ci, m.obj, "fd fehlt") };
@@ -1187,8 +1244,8 @@ impl Server {
                     return;
                 }
                 match src.and_then(|(sc, ss)| self.ci(sc).map(|i| (i, ss))) {
-                    Some((si, ss)) => self.clients[si].conn.send_fds(ss, 1, Args::new().s(&mime), &[fd]),
-                    None => lsys::close(fd),
+                    Some((si, ss)) if self.clients[si].objs.contains_key(&ss) => self.clients[si].conn.send_fds(ss, 1, Args::new().s(&mime), &[fd]),
+                    _ => lsys::close(fd),
                 }
             }
 
@@ -1416,8 +1473,22 @@ impl Server {
                 }
                 self.sync_keyboard();
             }
+            // Angebot weggeworfen: Alte Apps (vor Version 3) melden so, dass sie fertig sind
+            "data_offer" => {
+                let c = &self.clients[ci];
+                let (cid, v) = (c.id, c.objs.get(&id).map_or(3, |e| e.v));
+                if let Some(i) = self.dropped.iter().position(|d| (d.1, d.2) == (cid, id)) {
+                    let (src, _, _) = self.dropped.remove(i);
+                    self.source_send(src, if v < 3 { 4 } else { 2 }, Args::new());
+                }
+            }
             "data_source" => {
                 let cid = self.clients[ci].id;
+                self.dropped.retain(|d| d.0 != (cid, id));
+                if self.drag.as_ref().is_some_and(|d| d.source == (cid, id)) {
+                    self.drag_motion(None);
+                    self.drag = None;
+                }
                 if self.selection == Some((cid, id)) {
                     self.selection = None;
                     self.own = self.backup.take();
@@ -2289,7 +2360,7 @@ impl Server {
     fn capture(&mut self) {
         let Some((sc, ss)) = self.selection.filter(|_| self.record) else { return };
         let Some(si) = self.ci(sc) else { return };
-        let Some(Ent { o: Obj::DataSource { mimes }, .. }) = self.clients[si].objs.get(&ss) else { return };
+        let Some(Ent { o: Obj::DataSource { mimes, .. }, .. }) = self.clients[si].objs.get(&ss) else { return };
         let has = |m: &str| mimes.iter().any(|x| x.eq_ignore_ascii_case(m));
         if has("x-kde-passwordManagerHint") {
             return;
@@ -2327,7 +2398,7 @@ impl Server {
         let src = own.or_else(|| self.selection.and_then(|(sc, ss)| {
             let si = self.ci(sc)?;
             match self.clients[si].objs.get(&ss) {
-                Some(Ent { o: Obj::DataSource { mimes }, .. }) => Some(((sc, ss), mimes.clone())),
+                Some(Ent { o: Obj::DataSource { mimes, .. }, .. }) => Some(((sc, ss), mimes.clone())),
                 _ => None,
             }
         }));
@@ -2355,7 +2426,7 @@ impl Server {
         // MIME-Typen der Quelle abholen (für das neue Angebot)
         let mimes: Vec<String> = match self.ci(source.0) {
             Some(si) => match self.clients[si].objs.get(&source.1) {
-                Some(Ent { o: Obj::DataSource { mimes }, .. }) => mimes.clone(),
+                Some(Ent { o: Obj::DataSource { mimes, .. }, .. }) => mimes.clone(),
                 _ => Vec::new(),
             },
             None => Vec::new(),
@@ -2390,29 +2461,71 @@ impl Server {
                     Some((_, s, x, y)) => (s, x, y),
                     None => (0, 0.0, 0.0),
                 };
-                let offer = self.clients[ti].alloc();
-                self.clients[ti].objs.insert(offer, Ent { o: Obj::DataOffer { src: Some(source) }, v: 3 });
                 let serial = self.next_serial();
-                self.clients[ti].conn.send(dev, 1, Args::new().u(serial).u(sid).fixed(x as f64).fixed(y as f64).u(offer));
+                let actions = self.source_actions(source);
+                let c = &mut self.clients[ti];
+                let v = c.objs.get(&dev).map_or(1, |e| e.v);
+                let offer = c.alloc();
+                c.objs.insert(offer, Ent { o: Obj::DataOffer { src: Some(source) }, v });
+                // Erst das Angebot ankündigen und beschreiben, dann das Fenster betreten
+                c.conn.send(dev, 0, Args::new().u(offer));
                 for mime in &mimes {
-                    self.clients[ti].conn.send(offer, 0, Args::new().s(mime));
+                    c.conn.send(offer, 0, Args::new().s(mime));
                 }
+                if v >= 3 {
+                    c.conn.send(offer, 1, Args::new().u(actions));
+                }
+                c.conn.send(dev, 1, Args::new().u(serial).u(sid).fixed(x as f64).fixed(y as f64).u(offer));
                 new = Some((cid, dev, offer));
             }
         }
-        self.drag.as_mut().map(|d| d.target = new);
+        if let Some(d) = &mut self.drag {
+            (d.target, d.accepted, d.action) = (new, false, 0);
+        }
+        self.source_send(source, 0, Args::new().u(0));
     }
 
-    /// Ziehen beenden: Ziel bekommt drop, die Quelle dnd_finished – dann aufräumen.
-    fn drag_drop(&mut self) {
-        let Some(drag) = self.drag.take() else { return };
-        if let Some((tc, td, _)) = drag.target {
-            if let Some(ti) = self.ci(tc) {
-                self.clients[ti].conn.send(td, 4, Args::new());
+    /// Ereignis an die Quelle eines Ziehens; `cancelled` und alles Neuere nur, wenn sie es kennt
+    fn source_send(&mut self, (cid, id): (u32, u32), op: u16, a: Args) {
+        let Some(ci) = self.ci(cid) else { return };
+        let c = &mut self.clients[ci];
+        if let Some(e) = c.objs.get(&id) {
+            if op <= 2 || e.v >= 3 {
+                c.conn.send(id, op, a);
             }
         }
-        if let Some(si) = self.ci(drag.source.0) {
-            self.clients[si].conn.send(drag.source.1, 4, Args::new());
+    }
+
+    /// Was die Quelle erlaubt. Alte Apps sagen nichts dazu, dann gilt Kopieren.
+    fn source_actions(&self, (cid, id): (u32, u32)) -> u32 {
+        match self.ci(cid).and_then(|ci| self.clients[ci].objs.get(&id)) {
+            Some(Ent { o: Obj::DataSource { actions, .. }, v }) if *v >= 3 => *actions,
+            _ => 1,
+        }
+    }
+
+    fn drag_cancel(&mut self) {
+        self.drag_motion(None);
+        if let Some(d) = self.drag.take() {
+            self.source_send(d.source, 2, Args::new());
+        }
+    }
+
+    /// Losgelassen: Nimmt das Ziel die Daten, bekommt es `drop` und holt sie ab. Die Quelle
+    /// erfährt erst nach dem Abholen, dass alles fertig ist; vorher braucht das Ziel sie noch.
+    fn drag_drop(&mut self) {
+        let Some(d) = &self.drag else { return };
+        let (source, target) = (d.source, d.target);
+        let at = target.and_then(|(tc, td, offer)| Some((self.ci(tc)?, td, offer)));
+        let old = at.is_some_and(|(ti, _, o)| self.clients[ti].objs.get(&o).is_some_and(|e| e.v < 3));
+        match at.filter(|_| d.accepted && (d.action != 0 || old)) {
+            Some((ti, td, offer)) => {
+                self.drag = None;
+                self.clients[ti].conn.send(td, 4, Args::new());
+                self.dropped.push((source, self.clients[ti].id, offer));
+                self.source_send(source, 3, Args::new());
+            }
+            None => self.drag_cancel(),
         }
     }
 
@@ -2482,6 +2595,13 @@ impl Server {
             self.drag_motion(None);
             return;
         };
+        if self.drag.is_some() {
+            self.rel = [0.0; 4];
+            self.drag_motion(Some(target));
+            // Zeigt, wenn das Fenster nichts damit anfangen kann
+            self.pointer_shape = if self.drag.as_ref().is_some_and(|d| d.accepted) { 1 } else { 15 };
+            return;
+        }
         let (_, _, sx, sy) = target;
         let entering = self.pointer_focus != Some((self.clients[target.0].id, target.1));
         self.pointer_enter(Some(target));
@@ -2493,7 +2613,6 @@ impl Server {
             self.pointer_send(win, |_, t, _| vec![(2, Args::new().u(t).fixed(sx as f64).fixed(sy as f64))]);
         }
         self.rel = [0.0; 4];
-        self.drag_motion(Some(target));
     }
 
     // ------------------------------------------------------------------ Bildschirmübertragung
@@ -2649,11 +2768,16 @@ impl Server {
     }
 
     pub fn button(&mut self, win: u32, btn: u16, pressed: bool) {
-        self.pointer_send(win, |serial, t, _| vec![(3, Args::new().u(serial).u(t).u(btn as u32).u(pressed as u32))]);
-        // Loslassen beendet ein laufendes Ziehen
-        if !pressed {
-            self.drag_drop();
+        self.pressed = pressed;
+        if self.drag.is_some() {
+            // Loslassen beendet ein laufendes Ziehen; als Klick zählt es nirgends
+            if !pressed {
+                self.drag_drop();
+                self.pointer_shape = 1;
+            }
+            return;
         }
+        self.pointer_send(win, |serial, t, _| vec![(3, Args::new().u(serial).u(t).u(btn as u32).u(pressed as u32))]);
     }
 
     pub fn scroll(&mut self, win: u32, dx: f32, dy: f32) {
@@ -2922,6 +3046,75 @@ mod tests {
         // Andere Programme sehen die Schnittstelle nicht
         assert!(!globals(false).any(|g| g.1.contains("capture")));
         assert!(!share_service(-1));
+    }
+
+    /// Dateien ziehen: Angebot vor dem Betreten, Abholen erst nach dem Ablegen, dann fertig
+    #[test]
+    fn ziehen_und_ablegen() {
+        use std::os::fd::IntoRawFd;
+        let mut s = Server::on(-1, 1280, 800, 60);
+        let mut d = Desktop::new(1280, 800, "");
+        let mut apps = Vec::new();
+        for id in [1u32, 2] {
+            let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+            for x in [&a, &b] {
+                x.set_nonblocking(true).unwrap();
+            }
+            let mut objs = HashMap::new();
+            for (n, o) in [(1, Obj::Display), (3, Obj::Surface(Box::default())), (4, Obj::DataManager), (5, Obj::DataDevice), (6, Obj::Pointer)] {
+                objs.insert(n, Ent { o, v: 3 });
+            }
+            s.clients.push(Client { id, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
+            s.windows.insert(id * 10, (id, 3));
+            apps.push(Conn::new(b.into_raw_fd()));
+        }
+        let (mut from, mut to) = (apps.remove(0), apps.remove(0));
+        let ops = |m: Vec<(u32, u16, Vec<i32>)>| m.into_iter().map(|m| (m.0, m.1)).collect::<Vec<_>>();
+        const SRC: u32 = 7;
+        const OFFER: u32 = SERVER_ID_START;
+        let source = |s: &mut Server, d: &mut Desktop| {
+            ask(s, d, 4, 0, Args::new().u(SRC));
+            ask(s, d, SRC, 0, Args::new().s("text/uri-list"));
+            ask(s, d, SRC, 2, Args::new().u(1));
+            ask(s, d, 5, 0, Args::new().u(SRC).u(3).u(0).u(1));
+        };
+        // Ohne gedrückte Taste beginnt nichts
+        source(&mut s, &mut d);
+        assert!(s.drag.is_none() && ops(got(&mut s, &mut from)) == [(SRC, 2)]);
+        ask(&mut s, &mut d, SRC, 1, Args::new());
+
+        s.motion(10, 5.0, 5.0);
+        s.button(10, 0x110, true);
+        source(&mut s, &mut d);
+        got(&mut s, &mut from);
+        s.motion(20, 5.0, 6.0);
+        // data_offer, Typ, erlaubte Aktionen, enter – und keine Zeigerereignisse
+        assert_eq!(ops(got(&mut s, &mut to)), [(5, 0), (OFFER, 0), (OFFER, 1), (5, 1)]);
+        let to_app = |s: &mut Server, d: &mut Desktop, op: u16, a: Args| s.request(1, Msg { obj: OFFER, op, data: a.buf }, d, 0);
+        to_app(&mut s, &mut d, 0, Args::new().u(1).s("text/uri-list"));
+        to_app(&mut s, &mut d, 4, Args::new().u(3).u(2));
+        // Verschieben gewünscht, erlaubt ist nur Kopieren
+        assert_eq!(got(&mut s, &mut to), [(OFFER, 2, vec![1])]);
+        got(&mut s, &mut from);
+        s.button(10, 0x110, false);
+        assert_eq!(ops(got(&mut s, &mut to)), [(5, 4)]);
+        // Abgelegt, aber noch nicht fertig: Die Quelle muss die Daten noch haben
+        assert_eq!(ops(got(&mut s, &mut from)), [(SRC, 3)]);
+        to_app(&mut s, &mut d, 3, Args::new());
+        assert_eq!(ops(got(&mut s, &mut from)), [(SRC, 4)]);
+
+        // Ziel nimmt nichts: abgebrochen, kein drop
+        ask(&mut s, &mut d, SRC, 1, Args::new());
+        s.motion(10, 5.0, 5.0);
+        s.button(10, 0x110, true);
+        source(&mut s, &mut d);
+        s.motion(20, 5.0, 6.0);
+        got(&mut s, &mut to);
+        got(&mut s, &mut from);
+        s.button(10, 0x110, false);
+        assert_eq!(ops(got(&mut s, &mut to)), [(5, 2)]);
+        assert_eq!(ops(got(&mut s, &mut from)).last(), Some(&(SRC, 2)));
+        assert!(s.drag.is_none() && s.dropped.is_empty());
     }
 
     #[test]
