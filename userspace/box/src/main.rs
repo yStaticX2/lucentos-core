@@ -947,7 +947,9 @@ fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             // WirePlumber meldet neue Geräte kurz nach dem Start: notfalls kurz warten
             for i in 0..10 {
                 let out = wpctl(&["status"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                let devs = parse_wpctl(&out);
+                let mut devs = parse_wpctl(&out);
+                // Platzhalter von PipeWire, solange noch keine Soundkarte da ist
+                devs.retain(|d| !is_dummy(&d.3));
                 if !devs.is_empty() || i == 9 {
                     for (out_dev, id, def, name) in devs {
                         println!("{}\t{id}\t{}\t{name}", if out_dev { "aus" } else { "ein" }, if def { "*" } else { "-" });
@@ -973,6 +975,11 @@ fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         }
         _ => die("ton: liste | standard ID | hoeren"),
     }
+}
+
+/// „Schein-Ausgabe“: gibt keinen Ton aus und gehört nicht in die Auswahl
+fn is_dummy(name: &str) -> bool {
+    matches!(name.trim(), "Schein-Ausgabe" | "Dummy Output")
 }
 
 /// Ausgabe von `wpctl status` lesen: (Ausgabe?, ID, Standard?, Name) für Audio-Sinks/-Sources
@@ -1020,6 +1027,7 @@ mod ton_tests {
 
     #[test]
     fn wpctl_status_lesen() {
+        assert!(super::is_dummy("Schein-Ausgabe") && super::is_dummy("Dummy Output") && !super::is_dummy("USB_Audio Speakers"));
         let t = "PipeWire 'pipewire-0' [1.2.7, lucent@pc, cookie:1]\n └─ Clients:\n        33. WirePlumber\n\nAudio\n ├─ Devices:\n │      42. Built-in Audio                      [alsa]\n │\n ├─ Sinks:\n │  *   48. Built-in Audio Analog Stereo        [vol: 0.40]\n │      51. HDMI / DisplayPort 1                [vol: 1.00]\n │\n ├─ Sources:\n │  *   49. Built-in Audio Analog Stereo        [vol: 1.00]\n │\n ├─ Filters:\n │\n └─ Streams:\n\nVideo\n ├─ Sinks:\n │  *   70. Fake                         \n";
         let d = super::parse_wpctl(t);
         assert_eq!(d.len(), 3);
