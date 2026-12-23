@@ -7,6 +7,8 @@ Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen 
 - Spiele: Im Vollbild bleiben die Bilder auf der Grafikkarte und gehen ohne Umweg an den Bildschirm. Das entlastet den Prozessor deutlich
 - Spiele mit OpenGL nutzen jetzt die Grafikkarte, vorher rechnete der Prozessor alles selbst
 - Bei Bildfehlern in Spielen: Einstellungen → Fenster → „Direkte Bildausgabe“ ausschalten und neu starten
+- Dateien: Mehrere Dateien auf einmal auswählen: Maus auf freier Fläche oder rechts neben einem Namen gedrückt halten und einen Rahmen aufziehen. Mit Strg kommt er zur bisherigen Auswahl dazu
+- Dateien in andere Apps ziehen geht jetzt wirklich: am Namen oder Symbol anfassen und über dem Fenster der App loslassen. Die Datei bleibt dabei, wo sie ist
 - Bildschirm übertragen: Discord und Browser können jetzt deinen ganzen Bildschirm zeigen. VitreOS fragt vorher jedes Mal nach und meldet, wenn die Übertragung läuft und endet. Dafür einmal im Terminal: lucent-box pacman -S xdg-desktop-portal-wlr
 - Dunkles Design: Browser und andere Apps erfahren jetzt, ob du Hell oder Dunkel eingestellt hast
 - Spiele: Arbeit im Hintergrund bremst weniger, die Rechenzeit wird gerecht zwischen den Apps geteilt

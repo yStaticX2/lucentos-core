@@ -17,6 +17,20 @@
 
 ---
 
+# Dateien: Rahmenauswahl und Ziehen in andere Apps (23.12.2026): Branch `dateien-auswahl`, noch nicht veröffentlicht
+
+- Rahmen (`files/src/main.rs` `Band`): beginnt auf freier Fläche oder in einer nicht markierten Zeile rechts vom Namen (`grips`). Am Namen oder Symbol wird gezogen.
+  Strg oder Umschalt behält die Auswahl, Escape stellt sie wieder her, am Rand blättert die Liste weiter (`edge_scroll`).
+- Ziehen nach außen ging seit 0.8.7 nicht: „Dateien“ rief `start_drag` nie auf, die Shell kündigte das Angebot nicht an (`data_offer` fehlte) und meldete
+  „fertig“, bevor das Ziel die Daten holte. Jetzt samt `accept`, `set_actions`, `finish` und Abbruch (`shell/src/wl.rs` `drag_motion`, `drag_drop`, `dropped`).
+  Während des Ziehens bekommt keine App Zeigerereignisse. „Dateien“ bietet nur Kopieren an; im eigenen Fenster wird weiter verschoben (`Event::Drag…`).
+- Kopfloser Betrieb: neue Befehle `press` und `release` (linke Maustaste halten).
+- Geprüft: Tests mit leerem HOME (neu: `rahmen_waehlt_mehrere`, `ziehen_und_ablegen`), kopflos mit echten Fenstern von GTK 3 und GTK 4 (vier Dateien, auch mit Umlaut, Leerzeichen und #).
+- Offen: X11-Programme (Steam) nehmen nichts an, dafür fehlt die Brücke zu XDND. Flatpak-Apps können nur Dateien öffnen, auf die sie Zugriff haben.
+  Browser und Discord am PC. Aus anderen Apps in „Dateien“ ziehen geht noch nicht.
+
+---
+
 # Beta v0.9.0: Bildschirmübertragung, dunkles Design für Apps, gerechte Rechenzeit (23.12.2026): noch nicht veröffentlicht
 
 - Übertragung: `shell/src/wl.rs` `ext_image_copy_capture_manager_v1` (nur ganzer Bildschirm, wl_shm). Sichtbar nur für `/usr/lib/xdg-desktop-portal-wlr`

@@ -936,7 +936,7 @@ fn move_pointer(desk: &mut Desktop, server: &mut wl::Server, d: (f32, f32), raw:
 
 /// Kopfloser Betrieb für Tests: Wayland-Server ohne Grafikkarte und Eingabegeräte.
 /// Befehle kommen zeilenweise über stdin:
-///   shot NAME | move X Y | rel DX DY | pos | click X Y | key CODE | down CODE | up CODE | quit
+///   shot NAME | move X Y | rel DX DY | pos | click X Y | press | release | key CODE | down CODE | up CODE | quit
 fn headless(args: &[String]) -> Result<(), String> {
     let (w, h) = args
         .first()
@@ -1080,6 +1080,11 @@ fn headless(args: &[String]) -> Result<(), String> {
                         desk.pointer_motion(num(1), num(2));
                         desk.button(0x110, true, now);
                         desk.button(0x110, false, now);
+                    }
+                    // Linke Maustaste halten und loslassen (zum Ziehen)
+                    Some(p @ ("press" | "release")) => {
+                        moved = true;
+                        desk.button(0x110, p == "press", now);
                     }
                     Some("key") => {
                         let c = num(1) as u16;
