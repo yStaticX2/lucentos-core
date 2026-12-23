@@ -214,16 +214,55 @@ pub fn launch(exec: &str) {
     }
 }
 
-/// Hell oder dunkel an fremde Apps weitergeben (Browser, GTK, Discord …)
-pub fn tell_scheme(scheme: &str) {
+/// Aussehen fremder Apps: „dark|light GTK-Thema Symbolthema“ („-“ = Standard). Namen mit
+/// Leerzeichen oder Pfad gehen nicht durch (launch trennt an Leerzeichen).
+pub fn look(s: &lucent_ui::settings::Settings) -> String {
+    let name = |k: &str| {
+        let v = s.get(k).trim();
+        if v.is_empty() || v.starts_with(['-', '.']) || v.contains(['/', '\\']) || v.chars().any(char::is_whitespace) { "-".to_string() } else { v.to_string() }
+    };
+    let scheme = if s.get("appearance.scheme") == "light" { "light" } else { "dark" };
+    // Designs mit hell und dunkel: eigene Wahl für hell (appearance.gtk.light, appearance.icons.light)
+    let pick = |k: &str| match name(&format!("{k}.light")) {
+        l if scheme == "light" && l != "-" => l,
+        _ => name(k),
+    };
+    format!("{scheme} {} {}", pick("appearance.gtk"), pick("appearance.icons"))
+}
+
+/// Hell oder dunkel, GTK-Thema und Symbole an fremde Apps weitergeben (Browser, GTK, Qt, Flatpak …)
+pub fn tell_look(look: &str) {
     if std::path::Path::new("/data/arch/.lucent-box").exists() {
-        launch(if scheme == "light" { "/bin/lucent-box theme light" } else { "/bin/lucent-box theme dark" });
+        launch(&format!("/bin/lucent-box theme {look}"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aussehen_fuer_fremde_apps() {
+        let mut s = lucent_ui::settings::Settings::defaults();
+        assert_eq!(look(&s), "dark - -");
+        s.set("appearance.scheme", "light");
+        s.set("appearance.gtk", "Orchis-Light");
+        s.set("appearance.icons", "Suru++-Asprómauros");
+        assert_eq!(look(&s), "light Orchis-Light Suru++-Asprómauros");
+        s.set("appearance.gtk", "Orchis-Dark");
+        s.set("appearance.gtk.light", "Orchis-Light");
+        s.set("appearance.icons", "Papirus-Dark");
+        s.set("appearance.icons.light", "Papirus");
+        assert_eq!(look(&s), "light Orchis-Light Papirus");
+        s.set("appearance.scheme", "dark");
+        assert_eq!(look(&s), "dark Orchis-Dark Papirus-Dark");
+        s.set("appearance.scheme", "light");
+        s.set("appearance.gtk.light", "");
+        s.set("appearance.icons.light", "");
+        s.set("appearance.gtk", "x; rm -rf /");
+        s.set("appearance.icons", "../../etc");
+        assert_eq!(look(&s), "light - -");
+    }
 
     #[test]
     fn spiele_erkennen() {

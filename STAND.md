@@ -1,3 +1,25 @@
+# Designs, Symbole und Steam-Klicks (23.12.2026): Branches `steam-klicks` und `designs`, noch nicht veröffentlicht
+
+- Steam-Klicks: XWayland gibt Klicks dem Fenster, das bei X oben liegt; die Shell meldete die Reihenfolge nie. Jetzt `wl.rs` `sync_x` →
+  `xwm.rs` `restack` (ConfigureWindow, Nachbar + Above) nach `desktop.rs` `stacking` (Verstecktes zuunterst), neu nach jedem MapRequest.
+  Nachgestellt kopflos mit Xwayland: vorher Klick → Spiel, nachher → Steam. Die Zwischenlösung `klick-fix` beim Nutzer ist danach überflüssig.
+- Designs: Katalog `box/src/designs.txt` (von lucent-box und lucent-settings gelesen), Arbeit in `box/src/design.sh` (als Benutzer im Container):
+  `lucent-box design liste|vorschau|installieren|entfernen`, `lucent-box theme SCHEMA GTK SYMBOLE`. Geladenes liegt in `~/.local/share/{icons,themes}`
+  (Marke `.vom-store`), Verweise in `~/.icons` und `~/.themes`, weil Flatpak-Apps `~/.local/share` nicht als Datenordner sehen.
+- Angewendet: gsettings (Portal: Flatpak, GTK 4, Browser), settings.ini von GTK 3 und 4, `~/.config/gtk-4.0/gtk.css` → Thema (libadwaita),
+  `kdeglobals` [Icons], `QT_QPA_PLATFORMTHEME=gtk3` über die Marke `~/.config/lucent/qt-gtk`, einmal `flatpak override --user` (Lesezugriff auf Themen).
+  Systemthemen aus `/usr/share/icons` sehen Flatpaks über `/run/host/share` (geprüft); GTK-Themen nur aus `/usr/share/themes` werden kopiert.
+- Startmenü und Dock nehmen Symbole aus dem gewählten Thema (`IconTheme`, Marke `.symbole` im App-Ordner). Dateien im Heimordner nur,
+  wenn sie dem Benutzer gehören und im Thema liegen (lucent-box läuft als root).
+- Einstellungen: Seite `Page::Designs` (`settings/src/designs.rs`), Schlüssel `appearance.design`, `appearance.gtk[.light]`, `appearance.icons[.light]`.
+  Die Shell gibt sie über `apps::look` weiter. Store: Seiten „Symbole“ und „Designs“, `lucent-settings store symbole|designs`.
+- Vorschau: `lucent-settings --preview bild.png designs|store-designs|store-symbole SCHRIFTEN` (mit `LUCENT_BOX` als Testskript).
+- Geprüft: Tests mit leerem HOME (neu: `design_tests`, `designs::tests`, `aussehen_fuer_fremde_apps`, restack in `anmelden_und_fenster_zuordnen`),
+  design.sh mit Test-HOME (Laden von Suru++, Nordic, adw-gtk3, Vorschauen, Anwenden und Zurücksetzen), Vorschaubilder der drei Seiten, musl-Bau.
+- Offen: am PC mit echten Apps (Flatpak-GTK-3 über das Portal, Qt-Apps, libadwaita), Papirus-Download (großes Archiv), Steam mit echtem Spiel.
+
+---
+
 # Beta v0.9.1: Ton beim Einschalten (23.12.2026)
 
 - Fehler in 0.9.0, am PC gefunden: Cozy World startete nicht, Mikrofon und Tongeräte fehlten, Übertragung ging nicht. Eine Ursache: `lucent-gpu` startete über `lucent-box run`

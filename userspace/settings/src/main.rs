@@ -19,6 +19,7 @@ use std::io::Write;
 use std::os::fd::IntoRawFd;
 use std::process::{Child, Command, Stdio};
 
+mod designs;
 mod store;
 use store::Store;
 
@@ -50,10 +51,15 @@ enum Page {
     /// Kategorie (Index in store::CATS)
     StoreCat(u8),
     StoreInstalled,
+    /// Globale Designs und Symbole wählen
+    Designs,
+    /// Store: Symbolthemen und Designs laden
+    StoreIcons,
+    StoreDesigns,
 }
 
 /// Seiten, wenn die App als „Store“ läuft
-const STORE_PAGES: [(Page, &str); 8] = [
+const STORE_PAGES: [(Page, &str); 10] = [
     (Page::Store, "Entdecken"),
     (Page::StoreCat(0), store::CATS[0].1),
     (Page::StoreCat(1), store::CATS[1].1),
@@ -61,11 +67,14 @@ const STORE_PAGES: [(Page, &str); 8] = [
     (Page::StoreCat(3), store::CATS[3].1),
     (Page::StoreCat(4), store::CATS[4].1),
     (Page::StoreCat(5), store::CATS[5].1),
+    (Page::StoreIcons, "Symbole"),
+    (Page::StoreDesigns, "Designs"),
     (Page::StoreInstalled, "Installiert"),
 ];
 
-const PAGES: [(Page, &str); 14] = [
+const PAGES: [(Page, &str); 15] = [
     (Page::Look, "Darstellung"),
+    (Page::Designs, "Designs"),
     (Page::Wallpaper, "Hintergrund"),
     (Page::Display, "Bildschirm"),
     (Page::Bar, "Leiste"),
@@ -267,6 +276,15 @@ enum Action {
     AutoToggle(String),
     /// Fenster „Was ist neu?“ der Shell zeigen
     News,
+    /// Designs: Katalogeintrag verwenden, Symbolthema bzw. GTK-Thema wählen (Ordner, "" = Standard)
+    DesignUse(String),
+    IconsUse(String),
+    GtkUse(String),
+    /// Store-Eintrag laden / entfernen (lucent-box design)
+    DesignInstall(String),
+    DesignRemove(String),
+    /// Store öffnen (true: Seite „Symbole“)
+    DesignStore(bool),
 }
 
 struct Job {
@@ -494,7 +512,7 @@ fn page(p: Page, has_pw: Option<bool>) -> Vec<Group> {
                 Group { title: "Passwort", rows: pw, sorted: false },
             ]
         }
-        Page::Apps | Page::Keys | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled => Vec::new(),
+        Page::Apps | Page::Keys | Page::Wallpaper | Page::Bluetooth | Page::Store | Page::StoreCat(_) | Page::StoreInstalled | Page::Designs | Page::StoreIcons | Page::StoreDesigns => Vec::new(),
         Page::Power => vec![
             Group {
                 title: "Bildschirm",
@@ -703,6 +721,7 @@ struct App {
     /// Läuft als „Store“ (eigene Seitenleiste)
     store_mode: bool,
     store: Store,
+    designs: designs::Designs,
     bt: Bt,
     pads: Pads,
     row_drag: Option<RowDrag>,
@@ -765,6 +784,7 @@ impl App {
             gal: Gallery::new(),
             store_mode: false,
             store: Store::new(),
+            designs: designs::Designs::new(),
             bt: Bt::default(),
             pads: Pads::default(),
             row_drag: None,
@@ -896,6 +916,8 @@ impl App {
                 _ if !self.store_mode => None,
                 Page::StoreCat(c) => Some(store::CATS[c as usize].2),
                 Page::StoreInstalled => Some(lucent_ui::icons::Icon::Download),
+                Page::StoreIcons => Some(lucent_ui::icons::Icon::Apps),
+                Page::StoreDesigns => Some(lucent_ui::icons::Icon::Contrast),
                 _ => Some(lucent_ui::icons::Icon::Sparkle),
             };
             if let Some(i) = icon {
@@ -925,6 +947,12 @@ impl App {
         self.text(&mut cv, x0 + 2.0, y + 30.0, title, 22.0, pal.text, true);
         y += 44.0;
         self.actions.clear();
+        if self.page == Page::Designs {
+            let end = self.draw_designs(&mut cv, x0, cw, y, &pal);
+            self.content_h = end + self.scroll + 16.0 - shift;
+            cv.reset_clip();
+            return;
+        }
         if self.page == Page::Wallpaper {
             let end = self.draw_wallpapers(&mut cv, x0, cw, y, &pal);
             self.content_h = end + self.scroll + 16.0 - shift;
@@ -1458,6 +1486,9 @@ impl App {
                         self.refresh_account();
                         self.store_open();
                     }
+                    if matches!(p, Page::Designs | Page::StoreIcons | Page::StoreDesigns) {
+                        self.designs_open();
+                    }
                     if p == Page::Account {
                         self.refresh_account();
                         self.focus_field = Some(if self.has_pw == Some(true) { 0 } else { 1 });
@@ -1526,6 +1557,7 @@ impl App {
                     self.dirty = true;
                 }
                 Some(a @ (Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_))) => self.store_action(a),
+                Some(a @ (Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_))) => self.design_action(a),
                 Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
                     if let Some(e) = self.store.exec(&id) {
@@ -2296,6 +2328,9 @@ impl App {
                 Action::ArchUpdate => "Arch-Pakete werden aktualisiert".to_string(),
                 Action::FlatUpdate => "Flathub-Apps werden aktualisiert".to_string(),
                 Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) => String::new(),
+                Action::DesignInstall(id) => format!("Lade {}", self.designs.entry(id).map(|e| e.name).unwrap_or_default()),
+                Action::DesignRemove(id) => format!("Entferne {}", self.designs.entry(id).map(|e| e.name).unwrap_or_default()),
+                Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_) => String::new(),
             };
             v.push(row2(what, j.last.clone(), Text("läuft …".into())));
         } else if let Some((m, _)) = &self.status {
@@ -2380,6 +2415,13 @@ impl App {
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
             Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
+            Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_) => return,
+            Action::DesignInstall(id) => {
+                c.args(["design", "installieren", id]);
+            }
+            Action::DesignRemove(id) => {
+                c.args(["design", "entfernen", id]);
+            }
             Action::DiskInstall(d) => {
                 c.args(["auf", d, "--ja"]);
                 needs_pw = self.has_pw == Some(true);
@@ -2638,6 +2680,20 @@ impl App {
                 (format!("{n} wurde entfernt"), true)
             }
             (Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_), true) => (String::new(), true),
+            (Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_), true) => (String::new(), true),
+            (Action::DesignInstall(id), true) => {
+                let e = self.designs.entry(id);
+                if let Some(e) = &e {
+                    self.designs.forget(e);
+                }
+                self.designs.refresh();
+                (format!("{} ist geladen – mit „Verwenden“ einschalten", e.map(|e| e.name).unwrap_or_default()), true)
+            }
+            (Action::DesignRemove(id), true) => {
+                let id = id.clone();
+                self.design_removed(&id);
+                ("Entfernt".into(), true)
+            }
             (Action::ArchUpdate, true) => ("Arch-Pakete sind auf dem neuesten Stand".into(), true),
             (Action::FlatUpdate, true) => ("Flathub-Apps sind auf dem neuesten Stand".into(), true),
             (_, false) => (err, false),
@@ -2815,6 +2871,9 @@ fn main() {
             Some("store") => Page::Store,
             Some("store-spiele") => Page::StoreCat(0),
             Some("store-installiert") => Page::StoreInstalled,
+            Some("designs") => Page::Designs,
+            Some("store-symbole") => Page::StoreIcons,
+            Some("store-designs") => Page::StoreDesigns,
             Some("hintergrund") => Page::Wallpaper,
             Some("bluetooth") => Page::Bluetooth,
             Some("power") => Page::Power,
@@ -2852,6 +2911,20 @@ fn main() {
         }
         if app.on_store() {
             app.store_preview(std::env::var("LUCENT_APP").ok().as_deref());
+        }
+        // Designs: Liste und Beispielsymbole abwarten (LUCENT_BOX kann ein Testskript sein)
+        if app.page == Page::Designs {
+            app.designs_open();
+            let t = std::time::Instant::now();
+            let mut scrap = Image::new(W, 2400);
+            loop {
+                app.poll_designs();
+                app.draw(&mut scrap.px, W, 2400);
+                if !app.designs.busy() || t.elapsed().as_secs() > 60 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
         if app.page == Page::Sound {
             // Vorschau: Geräteliste abwarten (LUCENT_BOX kann ein Testskript sein)
@@ -2908,7 +2981,15 @@ fn run() -> Result<(), String> {
     if store {
         app.store_mode = true;
         app.page = Page::Apps;
-        app.click(Hit::Nav(Page::Store));
+        // `lucent-settings store symbole|designs` öffnet gleich diese Seite
+        app.click(Hit::Nav(match args.get(2).map(String::as_str) {
+            Some("symbole") => Page::StoreIcons,
+            Some("designs") => Page::StoreDesigns,
+            _ => Page::Store,
+        }));
+    }
+    if args.get(1).map(String::as_str) == Some("designs") {
+        app.click(Hit::Nav(Page::Designs));
     }
     // `lucent-settings apps [suchbegriff]` öffnet direkt die Seite „Apps“
     if args.get(1).map(String::as_str) == Some("netzwerk") {
@@ -2943,9 +3024,10 @@ fn run() -> Result<(), String> {
     loop {
         let mut extra = vec![lsys::PollFd::new(notify)];
         extra.extend(app.job_fds());
-        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.page == Page::Bluetooth || app.store_busy() || app.sound_busy() { 100 } else { -1 }, &mut extra)?;
+        let events = win.wait(if app.gallery_busy() || app.bt_busy() || app.page == Page::Bluetooth || app.store_busy() || app.sound_busy() || app.designs.busy() { 100 } else { -1 }, &mut extra)?;
         app.poll_gallery();
         app.poll_store();
+        app.poll_designs();
         app.poll_sound();
         app.poll_bt();
         app.poll_pads();

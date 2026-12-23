@@ -183,7 +183,7 @@ pub struct Store {
     shot_max: f32,
     installed: Vec<String>,
     /// None = Status wird noch gelesen
-    state: Option<(bool, bool)>,
+    pub(crate) state: Option<(bool, bool)>,
     pending: usize,
     /// Seite gleitet herein: (Versatz, waagerecht?)
     slide: Option<(Anim, bool)>,
@@ -320,6 +320,11 @@ impl Store {
     fn get(&self, id: &str) -> StoreApp {
         self.names.get(id).cloned().unwrap_or_else(|| StoreApp { id: id.into(), name: self.name_of(id), ..Default::default() })
     }
+}
+
+/// Datei aus dem Netz (Vorschaubilder der Designs)
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    net::fetch(url)
 }
 
 /// Pakete suchen (`lucent-box suche`): offizielle Quellen und AUR
@@ -544,7 +549,7 @@ impl App {
     }
 
     pub fn on_store(&self) -> bool {
-        matches!(self.page, Page::Store | Page::StoreCat(_) | Page::StoreInstalled)
+        matches!(self.page, Page::Store | Page::StoreCat(_) | Page::StoreInstalled | Page::StoreIcons | Page::StoreDesigns)
     }
 
     pub fn store_key(&self) -> String {
@@ -614,7 +619,7 @@ impl App {
 
     fn store_lists(&mut self, again: bool) {
         match self.page {
-            Page::StoreInstalled => {}
+            Page::StoreInstalled | Page::StoreIcons | Page::StoreDesigns => {}
             Page::Store if self.store.query.is_empty() => (if self.store.arch { ARCH_SHELVES } else { SHELVES }).iter().for_each(|s| self.store.want_list(s.0, again)),
             _ => {
                 let k = self.store_key();
@@ -750,12 +755,12 @@ impl App {
 
     // ------------------------------------------------------------ Zeichnen
 
-    fn cut(&self, s: &str, px: f32, w: f32, bold: bool) -> String {
+    pub(crate) fn cut(&self, s: &str, px: f32, w: f32, bold: bool) -> String {
         let f = if bold { self.bold.as_ref().or(self.regular.as_ref()) } else { self.regular.as_ref() };
         f.map(|f| f.ellipsize(s, px, w)).unwrap_or_else(|| s.to_string())
     }
 
-    fn wrap(&self, t: &str, px: f32, w: f32) -> Vec<String> {
+    pub(crate) fn wrap(&self, t: &str, px: f32, w: f32) -> Vec<String> {
         let mut out = vec![String::new()];
         for wd in t.split(' ') {
             let last = out.last_mut().unwrap();
@@ -789,7 +794,7 @@ impl App {
         self.text(cv, x + (s - tw) / 2.0, y + s / 2.0 + px * 0.36, &l, px, pal.text_dim, true);
     }
 
-    fn glow(&mut self, key: &str, on: bool) -> f32 {
+    pub(crate) fn glow(&mut self, key: &str, on: bool) -> f32 {
         let now = ticks();
         let ms = if self.settings.bool("anim.enabled") { 220 } else { 0 };
         let to = on as u8 as f32;
@@ -809,7 +814,7 @@ impl App {
     }
 
     /// Runder Knopf wie im App Store, rechtsbündig bis `right`; gibt die Breite zurück
-    fn pill(&mut self, cv: &mut Sc, right: f32, cy: f32, label: &str, act: Option<Action>, strong: bool, pal: &Palette) -> f32 {
+    pub(crate) fn pill(&mut self, cv: &mut Sc, right: f32, cy: f32, label: &str, act: Option<Action>, strong: bool, pal: &Palette) -> f32 {
         let tw = self.measure(label, 12.5, true);
         let (bw, bh) = (tw + 28.0, 28.0);
         let x = right - bw;
@@ -895,7 +900,7 @@ impl App {
         ids.len().div_ceil(cols as usize) as f32 * (h + gap)
     }
 
-    fn store_h(&self, cv: &Sc) -> f32 {
+    pub(crate) fn store_h(&self, cv: &Sc) -> f32 {
         cv.cv.bounds().h as f32 / cv.k
     }
 
@@ -929,7 +934,7 @@ impl App {
     }
 
     /// Laufender Auftrag, Einrichtung; gibt die neue y-Stelle zurück
-    fn store_notes(&mut self, cv: &mut Sc, x0: f32, cw: f32, mut y: f32, pal: &Palette) -> f32 {
+    pub(crate) fn store_notes(&mut self, cv: &mut Sc, x0: f32, cw: f32, mut y: f32, pal: &Palette) -> f32 {
         let mut rows = self.job_rows();
         match self.store.state {
             Some((false, _)) => {
@@ -990,6 +995,9 @@ impl App {
         y += dy;
         if let Some((id, _)) = self.store.open.clone() {
             return self.draw_app(cv, x0, cw, y, &id, pal);
+        }
+        if matches!(self.page, Page::StoreIcons | Page::StoreDesigns) {
+            return self.draw_design_store(cv, x0, cw, y, self.page == Page::StoreIcons, pal);
         }
         let title = match self.page {
             _ if !self.store.query.is_empty() => format!("„{}“", self.store.query),
@@ -1216,12 +1224,16 @@ impl App {
         if let Some(id) = show {
             self.store_action(Action::StoreShow(id.into()));
         }
+        if matches!(self.page, Page::StoreIcons | Page::StoreDesigns) {
+            self.designs_open();
+        }
         let t = std::time::Instant::now();
         let mut scrap = Image::new(STORE_W, 2400);
         loop {
             self.poll_store();
+            self.poll_designs();
             self.draw(&mut scrap.px, STORE_W, 2400); // fordert die Bilder an
-            if !self.store_busy() || t.elapsed().as_secs() > 60 {
+            if !(self.store_busy() || self.designs.busy()) || t.elapsed().as_secs() > 60 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));

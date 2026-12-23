@@ -380,8 +380,8 @@ fn run() -> Result<(), String> {
     if std::path::Path::new("/data/arch/.lucent-box").exists() {
         apps::launch("/bin/lucent-box apps --neu");
     }
-    let mut scheme = desk.settings.get("appearance.scheme").to_string();
-    apps::tell_scheme(&scheme);
+    let mut look = apps::look(&desk.settings);
+    apps::tell_look(&look);
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
     // Ausnahme: Neustart nur für einen neuen Bildschirmmodus in dieser Sitzung (Marke in /run,
     // nach einem echten Neustart also nie) – sonst ließe sich „Behalten“ nicht rechtzeitig klicken.
@@ -560,9 +560,9 @@ fn run() -> Result<(), String> {
             }
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
-                if desk.settings.get("appearance.scheme") != scheme {
-                    scheme = desk.settings.get("appearance.scheme").to_string();
-                    apps::tell_scheme(&scheme);
+                if apps::look(&desk.settings) != look {
+                    look = apps::look(&desk.settings);
+                    apps::tell_look(&look);
                 }
                 // Anderer Bildschirmmodus gewählt: Desktop mit dem neuen Modus neu starten
                 let m = desk.settings.get("display.mode").trim().to_string();

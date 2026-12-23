@@ -552,6 +552,10 @@ fn env(cmd: &mut Command, u: &User) {
         cmd.env("MESA_VK_WSI_DEBUG", "sw");
     }
     cmd.env("XDG_CURRENT_DESKTOP", "LucentOS");
+    // Eigenes Design gewählt (design.sh legt die Marke an): Qt-Apps übernehmen Thema und Symbole von GTK
+    if Path::new(&u.home).join(".config/lucent/qt-gtk").exists() {
+        cmd.env("QT_QPA_PLATFORMTHEME", "gtk3");
+    }
     // GTK-Programme (Firefox) nehmen das Dateifenster von LucentOS statt ihres eigenen
     if Path::new("/usr/lib/xdg-desktop-portal").exists() {
         cmd.env("GTK_USE_PORTAL", "1");
@@ -615,18 +619,202 @@ fn daemon(u: &User, prog: &str, args: &[&str]) {
     let _ = c.spawn();
 }
 
-/// Hell oder dunkel für fremde Apps. Browser, Electron, GTK 4 und Qt 6 fragen das Portal, das
-/// die GNOME-Einstellung weitergibt; GTK 3 liest seine settings.ini. Den Themennamen nicht
-/// ändern: „Adwaita-dark“ gibt es ohne Zusatzpaket nicht, GTK 3 würde damit wieder hell.
-const THEME: &str = r#"
-if [ "$1" = light ]; then s=prefer-light n=0; else s=prefer-dark n=1; fi
-command -v gsettings > /dev/null && gsettings set org.gnome.desktop.interface color-scheme $s
-f="$HOME/.config/gtk-3.0/settings.ini" k=gtk-application-prefer-dark-theme
-mkdir -p "${f%/*}"
-if grep -q "^$k" "$f" 2> /dev/null; then sed -i --follow-symlinks "s/^$k.*/$k=$n/" "$f"
-elif grep -q '^\[Settings\]' "$f" 2> /dev/null; then sed -i --follow-symlinks "/^\[Settings\]/a $k=$n" "$f"
-else printf '[Settings]\n%s=%s\n' $k $n >> "$f"; fi
-"#;
+/// Hell/dunkel, GTK-Thema und Symbole für fremde Apps; Laden und Auflisten der Designs.
+/// Läuft als Benutzer im Container (siehe Kopf von design.sh).
+const DESIGN: &str = include_str!("design.sh");
+
+/// Store-Katalog der Symbolthemen und Designs (auch von lucent-settings gelesen)
+const DESIGNS: &str = include_str!("designs.txt");
+
+struct Design {
+    art: String,
+    id: String,
+    url: String,
+    dirs: String,
+    extra: Vec<(String, String)>,
+}
+
+impl Design {
+    fn get(&self, k: &str) -> &str {
+        self.extra.iter().find(|(a, _)| a == k).map(|(_, b)| b.as_str()).unwrap_or("")
+    }
+    /// Art für design.sh: Symbole oder GTK-Thema
+    fn kind(&self) -> &'static str {
+        if self.art == "symbole" { "symbole" } else { "gtk" }
+    }
+}
+
+fn designs() -> Vec<Design> {
+    DESIGNS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('|').collect();
+            (f.len() >= 9).then(|| Design {
+                art: f[0].into(),
+                id: f[1].into(),
+                url: f[4].into(),
+                dirs: f[5].into(),
+                extra: f[8].split(';').filter_map(|kv| kv.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect(),
+            })
+        })
+        .collect()
+}
+
+/// Einfacher Ordnername eines Themas (wie ok_name in design.sh)
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 120 && !s.starts_with('.') && !s.starts_with('-') && !s.contains(['/', '\\']) && !s.chars().any(char::is_whitespace)
+}
+
+/// design.sh als Benutzer ausführen
+fn design_script(u: &User, args: &[&str]) -> i32 {
+    let mut c = Command::new("sh");
+    c.args(["-c", DESIGN, "design"]).args(args);
+    as_user(&mut c, u);
+    run(&mut c).code().unwrap_or(1)
+}
+
+/// `lucent-box design liste | vorschau ORDNER | installieren ID | entfernen ID`
+fn design_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    let arg = rest.get(1).map(String::as_str).unwrap_or("");
+    if !ready(root) {
+        die("Designs brauchen den Arch-Container (Einstellungen → Apps → Einrichten)");
+    }
+    let all = designs();
+    let find = |id: &str| all.iter().find(|d| d.id == id).unwrap_or_else(|| die(&format!("unbekanntes Design: {id}")));
+    match sub {
+        "liste" => {}
+        "vorschau" if plain_name(arg) => {}
+        "installieren" | "entfernen" => {
+            find(arg);
+        }
+        _ => die("design: liste | vorschau ORDNER | installieren ID | entfernen ID"),
+    }
+    enter(root, apps);
+    match sub {
+        "liste" => design_script(u, &["liste"]),
+        "vorschau" => design_script(u, &["vorschau", arg]),
+        "entfernen" => {
+            let d = find(arg);
+            design_script(u, &["weg", d.kind(), &d.dirs])
+        }
+        _ => {
+            let d = find(arg);
+            // Zuerst, was das Design braucht (schon vorhanden: überspringen), dann es selbst
+            for dep in d.get("braucht").split(',').filter(|x| !x.is_empty()) {
+                let dep = find(dep);
+                if dep.url.is_empty() || design_script(u, &["hat", dep.kind(), &dep.dirs]) == 0 {
+                    continue;
+                }
+                let code = design_script(u, &["laden", dep.kind(), &dep.url, &dep.dirs]);
+                if code != 0 {
+                    return code;
+                }
+            }
+            if d.url.is_empty() {
+                println!("Fertig");
+                return 0;
+            }
+            design_script(u, &["laden", d.kind(), &d.url, &d.dirs])
+        }
+    }
+}
+
+/// Gewähltes Symbolthema auch für Startmenü und Dock: Ordner des Themas samt geerbter.
+/// Steht in `.symbole` im App-Ordner (Name, Heimordner), gesetzt von `lucent-box theme`.
+struct IconTheme {
+    name: String,
+    dirs: Vec<std::path::PathBuf>,
+    home: String,
+    owner: u32,
+}
+
+impl IconTheme {
+    fn load(out: &str) -> Option<IconTheme> {
+        use std::os::unix::fs::MetadataExt;
+        let t = std::fs::read_to_string(Path::new(out).join(".symbole")).ok()?;
+        let (name, home) = t.split_once('\n')?;
+        let home = home.trim();
+        if !plain_name(name) || !home.starts_with("/home/") || home.contains("..") {
+            return None;
+        }
+        let owner = std::fs::metadata(home).ok()?.uid();
+        let mut me = IconTheme { name: name.into(), dirs: Vec::new(), home: home.into(), owner };
+        let mut queue = vec![name.to_string()];
+        while let Some(n) = queue.pop() {
+            if n == "hicolor" || me.dirs.len() >= 4 {
+                continue;
+            }
+            let Some(d) = [format!("{home}/.local/share/icons/{n}"), format!("{home}/.icons/{n}"), format!("/usr/share/icons/{n}")].into_iter().map(std::path::PathBuf::from).find(|d| d.join("index.theme").is_file()) else { continue };
+            let text = std::fs::read_to_string(d.join("index.theme")).unwrap_or_default();
+            if let Some(i) = text.lines().find_map(|l| l.strip_prefix("Inherits=")) {
+                queue.extend(i.split(',').rev().map(|x| x.trim().to_string()).filter(|x| plain_name(x)));
+            }
+            me.dirs.push(d);
+        }
+        (!me.dirs.is_empty()).then_some(me)
+    }
+
+    /// Unterordner mit App-Symbolen, die besten zuerst (Vektor, dann groß)
+    fn app_dirs(dir: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("index.theme")).unwrap_or_default();
+        let mut v: Vec<(i32, String)> = Vec::new();
+        let mut cur: Option<(String, i32, bool, bool)> = None;
+        let push = |c: Option<(String, i32, bool, bool)>, v: &mut Vec<(i32, String)>| {
+            if let Some((n, size, scal, apps)) = c {
+                if apps && !n.contains("symbolic") {
+                    v.push((if scal { 1000 } else { size }, n));
+                }
+            }
+        };
+        for l in text.lines() {
+            let l = l.trim();
+            if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                push(cur.take(), &mut v);
+                if n != "Icon Theme" {
+                    cur = Some((n.to_string(), 0, false, n.contains("apps")));
+                }
+            } else if let (Some(c), Some((k, val))) = (cur.as_mut(), l.split_once('=')) {
+                match k.trim() {
+                    "Size" => c.1 = val.trim().parse().unwrap_or(0),
+                    "Type" => c.2 = val.trim() == "Scalable",
+                    "Context" => c.3 |= val.trim() == "Applications",
+                    _ => {}
+                }
+            }
+        }
+        push(cur, &mut v);
+        // 48 bis 256 Pixel sind gut, kleinere nur zur Not
+        v.sort_by_key(|(s, _)| if *s >= 48 { -*s.min(&256) - 1000 } else { -*s });
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Datei eines Symbols; im Heimordner nur, was wirklich dem Benutzer gehört und im Thema liegt
+    fn find(&self, name: &str) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        if name.is_empty() || name.contains('/') {
+            return None;
+        }
+        for d in &self.dirs {
+            for sub in Self::app_dirs(d) {
+                for ext in ["svg", "png"] {
+                    let p = d.join(&sub).join(format!("{name}.{ext}"));
+                    let Ok(real) = std::fs::canonicalize(&p) else { continue };
+                    let r = real.to_string_lossy().into_owned();
+                    let mine = [format!("{}/.local/share/icons/", self.home), format!("{}/.icons/", self.home)].iter().any(|b| r.starts_with(b.as_str()));
+                    let ok = if r.starts_with("/usr/share/icons/") { true } else { mine && std::fs::metadata(&real).is_ok_and(|m| m.uid() == self.owner && m.is_file()) };
+                    if ok && r.ends_with(&format!(".{ext}")) {
+                        return Some(r);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+
 
 /// Sitzungsdienste der Apps: D-Bus-Sitzungsbus und Sound (PipeWire), einmal je Sitzung.
 /// Sie laufen im Container und leben, solange die Sitzung läuft.
@@ -838,6 +1026,8 @@ fn export_apps(root: &str, out: &str) {
         }
     }
     let owners = desktop_owners(root);
+    // Nur im Container (root "/") kommt man an die Themen
+    let theme = if root == "/" { IconTheme::load(out) } else { None };
     let mut n = 0;
     // Pakete aus Arch, dazu Flathub-Apps (Flatpak legt ihre Einträge unter exports/ ab)
     let mut files: Vec<(std::path::PathBuf, bool)> = Vec::new();
@@ -856,7 +1046,7 @@ fn export_apps(root: &str, out: &str) {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let icon = icon_file(root, &app.2).or_else(|| flat.then(|| flatpak_store_icon(root, &id)).flatten()).unwrap_or(app.2.clone());
+        let icon = theme.as_ref().and_then(|t| themed_icon(t, &app.2)).or_else(|| icon_file(root, &app.2)).or_else(|| flat.then(|| flatpak_store_icon(root, &id)).flatten()).unwrap_or(app.2.clone());
         let exec = if flat {
             format!("/bin/lucent-box flathub starten {id}")
         } else if id == "steam" {
@@ -1219,6 +1409,29 @@ fn icon_file(root: &str, name: &str) -> Option<String> {
         let mut c = Command::new("/usr/bin/rsvg-convert");
         // (über die Eingabe: den Benutzerordner, in dem Flatpaks liegen, dürfte es nicht lesen)
         c.args(["-w", "128", "-h", "128", "-a"]).env_clear().uid(65534).gid(65534).current_dir("/").stdin(std::fs::File::open(&svg).ok()?);
+        let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
+        std::fs::create_dir_all(ICONS).ok()?;
+        std::fs::write(&file, o.stdout).ok()?;
+    }
+    Some(format!("{ROOT}{file}"))
+}
+
+/// Symbol aus dem gewählten Thema als PNG-Pfad für die Shell
+fn themed_icon(t: &IconTheme, name: &str) -> Option<String> {
+    let name = name.strip_suffix(".png").or_else(|| name.strip_suffix(".svg")).unwrap_or(name);
+    let f = t.find(name)?;
+    if f.ends_with(".png") {
+        if !simple_png(Path::new(&f)) {
+            return None;
+        }
+        return Some(if f.starts_with("/home/") { f } else { format!("{ROOT}{f}") });
+    }
+    let stem: String = format!("{}-{name}", t.name).chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let file = format!("{ICONS}/thema-{stem}.png");
+    let newer = |a: &str, b: &str| Some(std::fs::metadata(a).ok()?.modified().ok()? >= std::fs::metadata(b).ok()?.modified().ok()?);
+    if newer(&file, &f) != Some(true) {
+        let mut c = Command::new("/usr/bin/rsvg-convert");
+        c.args(["-w", "128", "-h", "128", "-a"]).env_clear().uid(65534).gid(65534).current_dir("/").stdin(std::fs::File::open(&f).ok()?);
         let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
         std::fs::create_dir_all(ICONS).ok()?;
         std::fs::write(&file, o.stdout).ok()?;
@@ -2087,16 +2300,26 @@ fn main() {
             }
         }
         "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
+        "design" => std::process::exit(design_command(root, apps, &u, &rest)),
+        // theme dark|light [GTK-Thema] [Symbolthema] („-“ = Standard)
         "theme" => {
             if !ready(root) {
                 return;
             }
+            let scheme = if rest.first().is_some_and(|s| s == "light") { "light" } else { "dark" };
+            let pick = |i: usize| rest.get(i).map(String::as_str).filter(|s| plain_name(s)).unwrap_or("-");
+            let (gtk, icons) = (pick(1), pick(2));
             enter(root, apps);
             session_services(&u);
-            let mut c = Command::new("sh");
-            c.args(["-c", THEME, "theme"]).args(rest.first());
-            as_user(&mut c, &u);
-            std::process::exit(run(&mut c).code().unwrap_or(1));
+            let code = design_script(&u, &["anwenden", scheme, gtk, icons]);
+            // Startmenü und Dock: Symbole aus dem Thema, sobald es sich ändert
+            let mark = Path::new(INSIDE_APPS).join(".symbole");
+            let want = if icons == "-" { String::new() } else { format!("{icons}\n{}", u.home) };
+            if std::fs::read_to_string(&mark).unwrap_or_default() != want {
+                let _ = if want.is_empty() { std::fs::remove_file(&mark) } else { std::fs::write(&mark, &want) };
+                export_apps("/", INSIDE_APPS);
+            }
+            std::process::exit(code);
         }
         "ton" => std::process::exit(sound_command(root, apps, &u, &rest)),
         "apps" => {
@@ -2246,5 +2469,77 @@ fn main() {
             help();
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::*;
+
+    #[test]
+    fn katalog_ist_vollstaendig() {
+        let all = designs();
+        assert!(all.iter().any(|d| d.id == "papirus") && all.iter().any(|d| d.id == "suru-aspromauros"));
+        for d in &all {
+            assert!(matches!(d.art.as_str(), "symbole" | "design"), "{}", d.id);
+            assert!(d.url.is_empty() || d.url.starts_with("https://"), "{}", d.id);
+            for dir in d.dirs.split(',').filter(|x| !x.is_empty()) {
+                assert!(plain_name(dir), "{dir}");
+            }
+            for dep in d.get("braucht").split(',').filter(|x| !x.is_empty()) {
+                assert!(all.iter().any(|x| x.id == dep), "{} braucht {dep}", d.id);
+            }
+            // Was ein Design einstellt, muss es selbst oder über „braucht“ mitbringen
+            let mut have: Vec<&str> = d.dirs.split(',').collect();
+            for dep in d.get("braucht").split(',') {
+                if let Some(x) = all.iter().find(|x| x.id == dep) {
+                    have.extend(x.dirs.split(','));
+                }
+            }
+            for k in ["dunkel", "hell", "symbole", "symbole-hell"] {
+                let v = d.get(k);
+                assert!(v.is_empty() || have.contains(&v), "{}: {k}={v}", d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn namen_pruefen() {
+        for n in ["Papirus-Dark", "Suru++-Asprómauros", "catppuccin-mocha-mauve-standard+default"] {
+            assert!(plain_name(n), "{n}");
+        }
+        for n in ["", "-", ".hidden", "../etc", "a/b", "mit leer", "-x"] {
+            assert!(!plain_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn app_ordner_eines_themas() {
+        let d = std::env::temp_dir().join(format!("thema-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("index.theme"),
+            "[Icon Theme]\nName=X\nDirectories=16x16/apps,48x48/apps,scalable/apps,symbolic/apps,64x64/places\n\n[16x16/apps]\nSize=16\nContext=Applications\n\n[48x48/apps]\nSize=48\nContext=Applications\n\n[scalable/apps]\nSize=64\nType=Scalable\nContext=Applications\n\n[symbolic/apps]\nSize=16\nType=Scalable\nContext=Applications\n\n[64x64/places]\nSize=64\nContext=Places\n",
+        )
+        .unwrap();
+        assert_eq!(IconTheme::app_dirs(&d), ["scalable/apps", "48x48/apps", "16x16/apps"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Nur, wo Papirus im System liegt (Arch-Container)
+    #[test]
+    fn symbol_aus_papirus() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if !Path::new("/usr/share/icons/Papirus-Dark/index.theme").exists() || !home.starts_with("/home/") {
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("symbole-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join(".symbole"), format!("Papirus-Dark\n{home}")).unwrap();
+        let t = IconTheme::load(out.to_str().unwrap()).unwrap();
+        let f = t.find("firefox").unwrap();
+        assert!(f.ends_with("firefox.svg") && !f.contains("/16x16/"), "{f}");
+        assert!(t.find("../../etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
