@@ -659,10 +659,14 @@ pub fn socketpair(domain: usize, ty: usize) -> Result<(i32, i32)> {
 }
 /// Prozessnummer am anderen Ende eines Unix-Sockets (SO_PEERCRED)
 pub fn peer_pid(fd: i32) -> Option<i32> {
+    peer(fd).map(|p| p.0)
+}
+/// Prozess und Benutzer am anderen Ende eines Unix-Sockets
+pub fn peer(fd: i32) -> Option<(i32, u32)> {
     let mut cred = [0i32; 3];
     let mut len: u32 = 12;
     unsafe { syscall6(nr::GETSOCKOPT, fd as usize, 1, 17, cred.as_mut_ptr() as usize, &mut len as *mut u32 as usize, 0) }.ok()?;
-    (cred[0] > 0).then_some(cred[0])
+    (cred[0] > 0).then_some((cred[0], cred[1] as u32))
 }
 pub fn setsockopt_int(fd: i32, level: usize, opt: usize, val: i32) -> Result<usize> {
     unsafe { syscall6(nr::SETSOCKOPT, fd as usize, level, opt, &val as *const i32 as usize, 4, 0) }

@@ -1,10 +1,24 @@
-# Branch `maussperre` (22.12.2026): Maussperre für Spiele, noch nicht veröffentlicht
+# Beta v0.9.0: Bildschirmübertragung, dunkles Design für Apps, gerechte Rechenzeit (23.12.2026): noch nicht veröffentlicht
+
+- Übertragung: `shell/src/wl.rs` `ext_image_copy_capture_manager_v1` (nur ganzer Bildschirm, wl_shm). Sichtbar nur für `/usr/lib/xdg-desktop-portal-wlr`
+  aus dem Arch-Paket (`share_service`), gefragt wird in der Shell (`share_tick`, `quick.rs` `ask_share`), deshalb `chooser_type=none`.
+  Nicht `zwlr_screencopy`: xdg-desktop-portal-wlr 0.8.4 stürzt damit ohne dmabuf ab. Einrichtung in `box/src/main.rs` `desktop_files`.
+- Dunkel: `lucent-box theme dark|light` setzt `color-scheme` (Portal) und die settings.ini von GTK 3, die Shell ruft es beim Start und beim Umschalten auf.
+- Rechenzeit: `CONFIG_SCHED_AUTOGROUP`, jede App startet in eigener Sitzung (`setsid`). Messung mit nachgestelltem Spiel (144 Hz, 4 Threads) und 16 Jobs:
+  35 % der Bilder zu spät, mit nice 10 für die Jobs 0,3 %. Die Wirkung von Autogroup selbst ist noch nicht gemessen.
+- Geprüft: Tests (neu: `uebertragung`), Übertragung kopflos mit echtem Portal und PipeWire, GTK 3 und 4 hell/dunkel.
+- Offen: Discord und Browser am PC, Übertragung aus dem Vollbild (`direct`), neuer Kernel, Ruckler im echten Spiel.
+- Größter Rest bei Spielen: Fertige Bilder laufen über den Arbeitsspeicher (`MESA_VK_WSI_DEBUG=sw`), nötig wären GPU-Puffer (dmabuf).
+
+---
+
+# Maussperre für Spiele (22.12.2026): veröffentlicht mit 4cf144d, hieß noch „Beta v0.8.7“
 
 - `shell/src/wl.rs`: `zwp_relative_pointer_manager_v1` und `zwp_pointer_constraints_v1` (sperren und im Fenster halten), Zustand in `hold`, `sync_hold`.
   Gilt nur für das Fenster vorn unter dem Zeiger (`Desktop::lockable`), alles vom Desktop davor gibt die Maus frei.
   Rohe Bewegung kommt aus `input.rs` (`Event::Motion`, Werte 3 und 4). Der gewünschte Bereich (region) wird nicht beachtet.
 - Kopfloser Betrieb: neue Befehle `rel DX DY` (wie eine echte Maus) und `pos` (Zeiger und Form). Test `maussperre`.
-- Geprüft: Tests (mit leerem HOME, sonst stören eigene Einstellungen), Cozy World über Xwayland im kopflosen Betrieb (Vollbild und Fenster, Spielmenü, Suche, Fensterwechsel). Offen: am PC mit echter Maus.
+- Geprüft: Tests (mit leerem HOME, sonst stören eigene Einstellungen), Cozy World über Xwayland im kopflosen Betrieb (Vollbild und Fenster, Spielmenü, Suche, Fensterwechsel). Vom Nutzer am PC mit echter Maus bestätigt.
 
 ---
 

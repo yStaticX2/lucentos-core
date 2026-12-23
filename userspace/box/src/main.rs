@@ -212,7 +212,9 @@ const FIREFOX_ASK: &str = r#"{"policies":{"PromptForDownloadLocation":true}}"#;
 /// (`lucent-files --dienst` nimmt sie am Sitzungsbus entgegen)
 fn desktop_files() {
     put_file("/usr/share/xdg-desktop-portal/portals/lucent.portal", b"[portal]\nDBusName=org.freedesktop.impl.portal.desktop.lucent\nInterfaces=org.freedesktop.impl.portal.FileChooser;\nUseIn=LucentOS\n", 0o644);
-    put_file("/etc/xdg/xdg-desktop-portal/lucentos-portals.conf", b"[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=lucent\n", 0o644);
+    put_file("/etc/xdg/xdg-desktop-portal/lucentos-portals.conf", b"[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=lucent\norg.freedesktop.impl.portal.ScreenCast=wlr\norg.freedesktop.impl.portal.Screenshot=none\n", 0o644);
+    // Bildschirmübertragung: xdg-desktop-portal-wlr reicht das Bild weiter, gefragt wird in der Shell
+    put_file("/etc/xdg/xdg-desktop-portal-wlr/LucentOS", b"[screencast]\nmax_fps=60\nchooser_type=none\n", 0o644);
     put_file("/usr/local/bin/xdg-open", XDG_OPEN.as_bytes(), 0o755);
     put_file("/etc/vitreos.bashrc", BASHRC.as_bytes(), 0o644);
     for n in HOST_PROGRAMS.iter().chain(&HOST_COMMANDS) {
@@ -590,6 +592,19 @@ fn daemon(u: &User, prog: &str, args: &[&str]) {
     }
     let _ = c.spawn();
 }
+
+/// Hell oder dunkel für fremde Apps. Browser, Electron, GTK 4 und Qt 6 fragen das Portal, das
+/// die GNOME-Einstellung weitergibt; GTK 3 liest seine settings.ini. Den Themennamen nicht
+/// ändern: „Adwaita-dark“ gibt es ohne Zusatzpaket nicht, GTK 3 würde damit wieder hell.
+const THEME: &str = r#"
+if [ "$1" = light ]; then s=prefer-light n=0; else s=prefer-dark n=1; fi
+command -v gsettings > /dev/null && gsettings set org.gnome.desktop.interface color-scheme $s
+f="$HOME/.config/gtk-3.0/settings.ini" k=gtk-application-prefer-dark-theme
+mkdir -p "${f%/*}"
+if grep -q "^$k" "$f" 2> /dev/null; then sed -i --follow-symlinks "s/^$k.*/$k=$n/" "$f"
+elif grep -q '^\[Settings\]' "$f" 2> /dev/null; then sed -i --follow-symlinks "/^\[Settings\]/a $k=$n" "$f"
+else printf '[Settings]\n%s=%s\n' $k $n >> "$f"; fi
+"#;
 
 /// Sitzungsdienste der Apps: D-Bus-Sitzungsbus und Sound (PipeWire), einmal je Sitzung.
 /// Sie laufen im Container und leben, solange die Sitzung läuft.
@@ -1078,7 +1093,7 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         "einrichten" => {
             sync_password(u);
             let mut c = Command::new("pacman");
-            c.args(["-S", "--noconfirm", "--needed", "--noprogressbar", "--color", "never", "flatpak", "xorg-xwayland"]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
+            c.args(["-S", "--noconfirm", "--needed", "--noprogressbar", "--color", "never", "flatpak", "xorg-xwayland", "xdg-desktop-portal-wlr"]).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
             if !run(&mut c).success() {
                 return 1;
             }
@@ -2028,6 +2043,17 @@ fn main() {
             }
         }
         "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
+        "theme" => {
+            if !ready(root) {
+                return;
+            }
+            enter(root, apps);
+            session_services(&u);
+            let mut c = Command::new("sh");
+            c.args(["-c", THEME, "theme"]).args(rest.first());
+            as_user(&mut c, &u);
+            std::process::exit(run(&mut c).code().unwrap_or(1));
+        }
         "ton" => std::process::exit(sound_command(root, apps, &u, &rest)),
         "apps" => {
             if !ready(root) {

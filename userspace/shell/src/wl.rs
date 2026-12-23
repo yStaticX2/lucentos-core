@@ -37,6 +37,9 @@ const GLOBALS: &[(u32, &str, u32)] = &[
     (13, "zwp_pointer_constraints_v1", 1),
 ];
 
+/// Nur für den Dienst, der den Bildschirm an Discord, Browser usw. weiterreicht
+const SHARE_GLOBALS: &[(u32, &str, u32)] = &[(14, "ext_output_image_capture_source_manager_v1", 1), (15, "ext_image_copy_capture_manager_v1", 1)];
+
 const SERVER_ID_START: u32 = 0xff00_0000;
 
 struct Pool {
@@ -223,6 +226,13 @@ enum Obj {
     RelPointer,
     Constraints,
     Constraint(Hold),
+    CapSources,
+    CapSource,
+    CapManager,
+    /// Laufende Übertragung: mit Zeiger?, erstes Bild schon geliefert?
+    CapSession(bool, bool),
+    /// Ein Bild davon: (Übertragung, Puffer)
+    CapFrame(u32, u32),
 }
 
 /// Laufendes Ziehen und Ablegen (Drag-and-Drop): Quelle plus aktuellem Ziel
@@ -286,6 +296,11 @@ fn kind(o: &Obj) -> &'static str {
         Obj::RelPointer => "rel_pointer",
         Obj::Constraints => "constraints",
         Obj::Constraint(_) => "constraint",
+        Obj::CapSources => "cap_sources",
+        Obj::CapSource => "cap_source",
+        Obj::CapManager => "cap_manager",
+        Obj::CapSession(..) => "cap_session",
+        Obj::CapFrame(..) => "cap_frame",
     }
 }
 
@@ -324,6 +339,11 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("rel_pointer", 0)
             | ("constraints", 0)
             | ("constraint", 0)
+            | ("cap_sources", 1)
+            | ("cap_source", 0)
+            | ("cap_manager", 2)
+            | ("cap_session", 1)
+            | ("cap_frame", 0)
     )
 }
 
@@ -336,6 +356,8 @@ struct Client {
     id: u32,
     conn: Conn,
     objs: HashMap<u32, Ent>,
+    /// Darf den Bildschirm lesen (nach Rückfrage)
+    share: bool,
     dead: bool,
     next_server_id: u32,
 }
@@ -394,6 +416,10 @@ pub struct Server {
     hold: Option<(u32, u32, u32, bool)>,
     /// Bewegung seit der letzten Meldung: beschleunigt (logisch) und roh
     rel: [f32; 4],
+    /// Bildschirmübertragung: erlaubt?, offene Bilder, neues Bild da
+    share: Share,
+    caps: Vec<Cap>,
+    pub cap_changed: bool,
     /// Zeiger soll nach dem Freigeben hierhin (Bildschirmpunkt)
     warp: Option<(f32, f32)>,
     /// Fenster mit Tastaturfokus (Toplevel)
@@ -475,6 +501,9 @@ impl Server {
             hold: None,
             rel: [0.0; 4],
             warp: None,
+            share: Share::Idle,
+            caps: Vec::new(),
+            cap_changed: false,
             keyboard_focus: None,
             kb_target: None,
             depressed: 0,
@@ -625,7 +654,7 @@ impl Server {
             while let Ok(fd) = lsys::accept(self.listen_fd) {
                 let mut objs = HashMap::new();
                 objs.insert(1, Ent { o: Obj::Display, v: 1 });
-                self.clients.push(Client { id: self.next_client_id, conn: Conn::new(fd), objs, dead: false, next_server_id: SERVER_ID_START });
+                self.clients.push(Client { id: self.next_client_id, conn: Conn::new(fd), objs, dead: false, share: share_service(fd), next_server_id: SERVER_ID_START });
                 self.next_client_id += 1;
             }
         }
@@ -660,6 +689,7 @@ impl Server {
                 }
             }
             self.popups.retain(|p| p.0 != cid);
+            self.caps.retain(|x| x.cid != cid);
             if self.pointer_focus.map(|p| p.0) == Some(cid) {
                 self.pointer_focus = None;
             }
@@ -732,7 +762,7 @@ impl Server {
             ("display", 1) => {
                 let id = r.u();
                 c.objs.insert(id, Ent { o: Obj::Registry, v: 1 });
-                for (name, iface, v) in GLOBALS {
+                for (name, iface, v) in globals(c.share) {
                     c.conn.send(id, 0, Args::new().u(*name).s(iface).u(*v));
                 }
             }
@@ -741,7 +771,7 @@ impl Server {
                 let iface = r.s();
                 let v = r.u();
                 let id = r.u();
-                match GLOBALS.iter().find(|g| g.0 == name) {
+                match globals(c.share).find(|g| g.0 == name) {
                     Some(g) if g.1 == iface && v >= 1 && v <= g.2 => self.bind(ci, name, v, id),
                     _ => self.fail(ci, m.obj, &format!("unbekanntes Global {iface} v{v}")),
                 }
@@ -853,7 +883,7 @@ impl Server {
                 let id = r.u();
                 let size = r.i().max(0) as usize;
                 let Some(fd) = c.conn.take_fd() else { return self.fail(ci, m.obj, "fd fehlt") };
-                match unsafe { lsys::mmap(size, lsys::PROT_READ, lsys::MAP_SHARED, fd, 0) } {
+                match unsafe { lsys::mmap(size, pool_prot(c.share), lsys::MAP_SHARED, fd, 0) } {
                     Ok(ptr) => {
                         c.objs.insert(id, Ent { o: Obj::Pool(Rc::new(RefCell::new(Pool { fd, ptr, len: size }))), v: 1 });
                     }
@@ -878,10 +908,11 @@ impl Server {
             }
             ("pool", 2) => {
                 let size = r.i().max(0) as usize;
+                let prot = pool_prot(c.share);
                 if let Some(Ent { o: Obj::Pool(p), .. }) = c.objs.get(&m.obj) {
                     let mut p = p.borrow_mut();
                     if size > p.len {
-                        if let Ok(ptr) = unsafe { lsys::mmap(size, lsys::PROT_READ, lsys::MAP_SHARED, p.fd, 0) } {
+                        if let Ok(ptr) = unsafe { lsys::mmap(size, prot, lsys::MAP_SHARED, p.fd, 0) } {
                             unsafe { lsys::munmap(p.ptr, p.len) };
                             p.ptr = ptr;
                             p.len = size;
@@ -912,6 +943,36 @@ impl Server {
                 if self.pointer_focus.map(|p| p.0) == Some(cid) {
                     self.pointer_shape = if surface == 0 { 0 } else { 1 };
                 }
+            }
+
+            // ---------------------------------------------------------- Bildschirmübertragung
+            ("cap_sources", 0) => {
+                c.objs.insert(r.u(), Ent { o: Obj::CapSource, v: ver });
+            }
+            ("cap_manager", 0) => {
+                let (id, _source, options) = (r.u(), r.u(), r.u());
+                c.objs.insert(id, Ent { o: Obj::CapSession(options & 1 != 0, false), v: ver });
+                c.conn.send(id, 0, Args::new().u(self.out_w as u32).u(self.out_h as u32));
+                c.conn.send(id, 1, Args::new().u(1)); // XRGB8888
+                c.conn.send(id, 4, Args::new());
+            }
+            ("cap_session", 0) => {
+                c.objs.insert(r.u(), Ent { o: Obj::CapFrame(m.obj, 0), v: ver });
+            }
+            ("cap_frame", 1) => {
+                if let Some(Ent { o: Obj::CapFrame(_, buf), .. }) = c.objs.get_mut(&m.obj) {
+                    *buf = r.u();
+                }
+            }
+            ("cap_frame", 3) => {
+                let cid = c.id;
+                let Some(Ent { o: Obj::CapFrame(session, buf), .. }) = c.objs.get(&m.obj) else { return };
+                let (session, buf) = (*session, *buf);
+                let Some(Ent { o: Obj::CapSession(cursor, seen), .. }) = c.objs.get(&session).filter(|_| self.share != Share::No) else {
+                    c.conn.send(m.obj, 4, Args::new().u(2));
+                    return;
+                };
+                self.caps.push(Cap { cid, frame: m.obj, session, buf, cursor: *cursor, wait: *seen, since: now });
             }
 
             // ---------------------------------------------------------- Maussperre
@@ -1280,6 +1341,8 @@ impl Server {
             11 => Obj::ShapeManager,
             12 => Obj::RelManager,
             13 => Obj::Constraints,
+            14 => Obj::CapSources,
+            15 => Obj::CapManager,
             _ => return,
         };
         c.objs.insert(id, Ent { o, v });
@@ -1362,6 +1425,10 @@ impl Server {
                         self.offer_selection(ti);
                     }
                 }
+            }
+            "cap_frame" | "cap_session" => {
+                let cid = self.clients[ci].id;
+                self.caps.retain(|x| x.cid != cid || (x.frame != id && x.session != id));
             }
             "constraint" => {
                 let c = &self.clients[ci];
@@ -1866,6 +1933,7 @@ impl Server {
             c.pre_exec(move || {
                 // Die Shell ignoriert SIGCHLD; Xwayland muss auf xkbcomp warten können
                 lsys::default_signal(lsys::SIGCHLD);
+                let _ = lsys::setsid();
                 // Diese drei erbt Xwayland (alle anderen bleiben „close-on-exec“)
                 for fd in keep {
                     let _ = lsys::fcntl(fd, lsys::F_SETFD, 0);
@@ -1892,7 +1960,7 @@ impl Server {
         objs.insert(1, Ent { o: Obj::Display, v: 1 });
         let id = self.next_client_id;
         self.next_client_id += 1;
-        self.clients.push(Client { id, conn: Conn::new(wl_ours), objs, dead: false, next_server_id: SERVER_ID_START });
+        self.clients.push(Client { id, conn: Conn::new(wl_ours), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
         self.x.cid = Some(id);
         self.x.wm = Some(Xwm::new(wm_ours));
         eprintln!("lucent-shell: Xwayland gestartet (:{})", self.x.display);
@@ -2428,6 +2496,79 @@ impl Server {
         self.drag_motion(Some(target));
     }
 
+    // ------------------------------------------------------------------ Bildschirmübertragung
+
+    /// Nachfragen, wenn jemand den Bildschirm lesen will. Gibt true zurück, solange übertragen
+    /// oder gefragt wird. Die Erlaubnis gilt, bis die App die Übertragung beendet.
+    pub fn share_tick(&mut self, desk: &mut Desktop, now: u64) -> bool {
+        if self.share == Share::Idle {
+            if !self.caps.is_empty() {
+                self.share = Share::Asking;
+                desk.ask_share();
+            }
+        } else if !self.clients.iter().any(|c| c.share && c.objs.values().any(|e| matches!(e.o, Obj::CapSession(..)))) {
+            if self.share == Share::Yes {
+                desk.notify("system", "Übertragung beendet", "Dein Bildschirm ist nicht mehr zu sehen", now);
+            }
+            desk.cancel_share();
+            self.share = Share::Idle;
+        }
+        self.share != Share::Idle
+    }
+
+    /// Antwort des Nutzers
+    pub fn share_answer(&mut self, yes: bool, desk: &mut Desktop, now: u64) {
+        if yes {
+            self.share = Share::Yes;
+            self.cap_changed = true;
+            desk.notify("system", "Dein Bildschirm wird übertragen", "Beenden kannst du das in der App", now);
+            return;
+        }
+        self.share = Share::No;
+        self.caps.clear();
+        for c in self.clients.iter_mut().filter(|c| c.share) {
+            for (f, _) in c.ids(|o| matches!(o, Obj::CapFrame(..))) {
+                c.conn.send(f, 4, Args::new().u(2));
+            }
+            for (id, _) in c.ids(|o| matches!(o, Obj::CapSession(..))) {
+                c.conn.send(id, 5, Args::new());
+            }
+        }
+    }
+
+    /// Will jemand jetzt ein Bild? Ohne Änderung reicht alle 250 ms eins.
+    pub fn share_due(&self, now: u64) -> bool {
+        self.share == Share::Yes && self.caps.iter().any(|x| x.due(self.cap_changed, now))
+    }
+
+    /// Bild in die wartenden Puffer schreiben. `cursor`: Zeigerbild mit linker oberer Ecke, falls er nicht schon im Bild ist.
+    pub fn share_frame(&mut self, img: &Image, cursor: Option<(&Image, i32, i32)>, now: u64) {
+        let ts = self.start.elapsed();
+        let (due, rest) = std::mem::take(&mut self.caps).into_iter().partition(|x: &Cap| x.due(self.cap_changed, now));
+        self.caps = rest;
+        self.cap_changed = false;
+        for x in due {
+            let Some(ci) = self.ci(x.cid) else { continue };
+            let c = &mut self.clients[ci];
+            let ok = match c.objs.get(&x.buf) {
+                Some(Ent { o: Obj::Buffer(b), .. }) => c.share && fill_buffer(b, img, cursor.filter(|_| x.cursor)),
+                _ => false,
+            };
+            if !ok {
+                c.conn.send(x.frame, 4, Args::new().u(1));
+                continue;
+            }
+            if let Some(Ent { o: Obj::CapSession(_, seen), .. }) = c.objs.get_mut(&x.session) {
+                *seen = true;
+            }
+            c.conn.send(x.frame, 0, Args::new().u(0));
+            c.conn.send(x.frame, 1, Args::new().i(0).i(0).i(img.w).i(img.h));
+            c.conn.send(x.frame, 2, Args::new().u((ts.as_secs() >> 32) as u32).u(ts.as_secs() as u32).u(ts.subsec_nanos()));
+            c.conn.send(x.frame, 3, Args::new());
+        }
+        self.flush_all();
+    }
+
     // ------------------------------------------------------------------ Maussperre
 
     /// Bewegung merken (beschleunigt in Bildschirmpunkten, dahinter roh)
@@ -2532,6 +2673,78 @@ impl Server {
             out
         });
     }
+}
+
+/// Darf der Bildschirm übertragen werden?
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Share {
+    Idle,
+    Asking,
+    Yes,
+    No,
+}
+
+/// Wartende Anfrage nach einem Bild des Bildschirms
+struct Cap {
+    cid: u32,
+    frame: u32,
+    session: u32,
+    buf: u32,
+    cursor: bool,
+    /// Erst liefern, wenn sich etwas geändert hat
+    wait: bool,
+    since: u64,
+}
+
+impl Cap {
+    fn due(&self, changed: bool, now: u64) -> bool {
+        !self.wait || changed || now >= self.since + 250
+    }
+}
+
+fn globals(share: bool) -> impl Iterator<Item = &'static (u32, &'static str, u32)> {
+    GLOBALS.iter().chain(if share { SHARE_GLOBALS } else { &[] })
+}
+
+/// Nur der Übertragungsdienst bekommt Bilder geschrieben, bei allen anderen wird nur gelesen
+fn pool_prot(share: bool) -> usize {
+    if share { lsys::PROT_READ | lsys::PROT_WRITE } else { lsys::PROT_READ }
+}
+
+/// Ist das xdg-desktop-portal-wlr aus dem Arch-Paket? Das Programm darf nicht dem Benutzer
+/// gehören, der es startet: sonst könnte sich jede App dafür ausgeben.
+fn share_service(fd: i32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some((pid, uid)) = lsys::peer(fd) else { return false };
+    let exe = format!("/proc/{pid}/exe");
+    std::fs::read_link(&exe).is_ok_and(|p| p.ends_with("usr/lib/xdg-desktop-portal-wlr")) && std::fs::metadata(&exe).is_ok_and(|m| m.uid() != uid)
+}
+
+/// Bild (und Zeiger) in den Puffer einer App schreiben
+fn fill_buffer(b: &Buf, img: &Image, cursor: Option<(&Image, i32, i32)>) -> bool {
+    let pool = b.pool.borrow();
+    if (b.w, b.h) != (img.w, img.h) || b.offset + b.stride as usize * b.h as usize > pool.len {
+        return false;
+    }
+    let put = |im: &Image, x: i32, y: i32| {
+        for row in 0..im.h as usize {
+            let src = &im.px[row * im.w as usize..(row + 1) * im.w as usize];
+            unsafe {
+                let dst = pool.ptr.add(b.offset + (y as usize + row) * b.stride as usize + x as usize * 4);
+                std::ptr::copy_nonoverlapping(src.as_ptr() as *const u8, dst, src.len() * 4);
+            }
+        }
+    };
+    put(img, 0, 0);
+    if let Some((cur, x, y)) = cursor {
+        let r = Rect::new(x, y, cur.w, cur.h).intersect(&Rect::new(0, 0, img.w, img.h));
+        if r.w > 0 && r.h > 0 {
+            let mut part = img.crop(r);
+            part.canvas().draw_image(cur, x - r.x, y - r.y, 1.0);
+            put(&part, r.x, r.y);
+        }
+    }
+    true
 }
 
 /// Nächster Punkt im Rechteck
@@ -2640,6 +2853,77 @@ mod tests {
         s.request(0, Msg { obj, op, data: a.buf }, d, 0);
     }
 
+    /// Bildschirm übertragen: erst fragen, dann Bild samt Zeiger, bei „Nein“ Schluss
+    #[test]
+    fn uebertragung() {
+        use std::os::fd::IntoRawFd;
+        let start = || {
+            let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+            for x in [&a, &b] {
+                x.set_nonblocking(true).unwrap();
+            }
+            let mut s = Server::on(-1, 8, 4, 60);
+            let f = std::env::temp_dir().join(format!("lucent-teilen-{}-{:p}", std::process::id(), &s));
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&f).unwrap();
+            file.set_len(8 * 4 * 4).unwrap();
+            let _ = std::fs::remove_file(&f);
+            let fd = file.into_raw_fd();
+            let ptr = unsafe { lsys::mmap(128, pool_prot(true), lsys::MAP_SHARED, fd, 0) }.unwrap();
+            let pool = Rc::new(RefCell::new(Pool { fd, ptr, len: 128 }));
+            let mut objs = HashMap::new();
+            for (id, o) in [(1, Obj::Display), (2, Obj::CapSource), (3, Obj::CapManager), (4, Obj::Buffer(Buf { pool: pool.clone(), offset: 0, w: 8, h: 4, stride: 32, opaque: true }))] {
+                objs.insert(id, Ent { o, v: 1 });
+            }
+            s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: true, next_server_id: SERVER_ID_START });
+            (s, Conn::new(b.into_raw_fd()), pool, Desktop::new(1280, 800, ""))
+        };
+        const SESSION: u32 = 10;
+        let frame = |s: &mut Server, d: &mut Desktop, id: u32| {
+            ask(s, d, SESSION, 0, Args::new().u(id));
+            ask(s, d, id, 1, Args::new().u(4));
+            ask(s, d, id, 3, Args::new());
+        };
+        let ops = |s: &mut Server, app: &mut Conn, id: u32| got(s, app).iter().filter(|m| m.0 == id).map(|m| m.1).collect::<Vec<_>>();
+        let img = Image { w: 8, h: 4, px: vec![0xff11_2233; 32] };
+        let cur = Image { w: 2, h: 2, px: vec![0xffff_ffff; 4] };
+
+        let (mut s, mut app, pool, mut d) = start();
+        ask(&mut s, &mut d, 3, 0, Args::new().u(SESSION).u(2).u(1));
+        assert_eq!(ops(&mut s, &mut app, SESSION), [0, 1, 4]);
+        assert!(!s.share_tick(&mut d, 0));
+        // Ohne Antwort kein Bild
+        frame(&mut s, &mut d, 11);
+        assert!(s.share_tick(&mut d, 0) && !s.share_due(1000));
+        s.share_answer(true, &mut d, 0);
+        assert!(s.share_due(0));
+        s.share_frame(&img, Some((&cur, 7, -1)), 0);
+        assert_eq!(ops(&mut s, &mut app, 11), [0, 1, 2, 3]);
+        let px = |i: usize| unsafe { *(pool.borrow().ptr as *const u32).add(i) };
+        assert_eq!((px(0), px(6), px(7), px(15)), (0xff11_2233, 0xff11_2233, 0xffff_ffff, 0xff11_2233));
+        // Das nächste erst, wenn sich etwas ändert, spätestens nach 250 ms
+        frame(&mut s, &mut d, 12);
+        assert!(!s.share_due(100) && s.share_due(250));
+        s.cap_changed = true;
+        assert!(s.share_due(100));
+        // Ende: Erlaubnis gilt nicht weiter
+        ask(&mut s, &mut d, SESSION, 1, Args::new());
+        assert!(!s.share_due(1000) && !s.share_tick(&mut d, 0));
+
+        // „Nein“: Bild abgelehnt, Übertragung beendet
+        let (mut s, mut app, _pool, mut d) = start();
+        ask(&mut s, &mut d, 3, 0, Args::new().u(SESSION).u(2).u(1));
+        frame(&mut s, &mut d, 11);
+        s.share_tick(&mut d, 0);
+        got(&mut s, &mut app);
+        s.share_answer(false, &mut d, 0);
+        let m = got(&mut s, &mut app);
+        assert_eq!(m.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(11, 4), (SESSION, 5)]);
+
+        // Andere Programme sehen die Schnittstelle nicht
+        assert!(!globals(false).any(|g| g.1.contains("capture")));
+        assert!(!share_service(-1));
+    }
+
     #[test]
     fn maussperre() {
         use std::os::fd::IntoRawFd;
@@ -2659,7 +2943,7 @@ mod tests {
         for (id, o) in [(1, Obj::Display), (2, Obj::Surface(Box::default())), (3, Obj::Seat), (4, Obj::RelManager), (5, Obj::Constraints), (POINTER, Obj::Pointer)] {
             objs.insert(id, Ent { o, v: 7 });
         }
-        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, next_server_id: SERVER_ID_START });
+        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
         s.windows.insert(win, (1, 2));
         s.keyboard_focus = Some(win);
         ask(&mut s, &mut d, 4, 1, Args::new().u(REL).u(POINTER));

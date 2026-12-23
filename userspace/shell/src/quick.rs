@@ -560,6 +560,23 @@ impl Desktop {
         self.damage_all();
     }
 
+    /// Eine App will den Bildschirm übertragen: nachfragen. Antwort kommt als Action::Share.
+    pub fn ask_share(&mut self) {
+        self.share_ask = true;
+        self.damage_all();
+    }
+
+    pub fn cancel_share(&mut self) {
+        if std::mem::take(&mut self.share_ask) {
+            self.damage_all();
+        }
+    }
+
+    /// Ist eine Rückfrage offen (Bildschirmmodus oder Übertragung)?
+    pub(super) fn asking(&self) -> bool {
+        self.mode_confirm.is_some() || self.share_ask
+    }
+
     fn confirm_geo(&self) -> (Rect, Rect, Rect) {
         let (w, h) = (self.px(420.0), self.px(170.0));
         let r = Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h);
@@ -586,18 +603,23 @@ impl Desktop {
 
     /// Klick oder Taste während der Rückfrage. true = verbraucht.
     pub(super) fn mode_confirm_input(&mut self, click: Option<(f32, f32)>, key: Option<Key>) -> bool {
-        if self.mode_confirm.is_none() {
+        if !self.asking() {
             return false;
         }
         let (_, revert, keep) = self.confirm_geo();
         let choice = match (click, key) {
             (Some((x, y)), _) if keep.contains(x as i32, y as i32) => Some(true),
             (Some((x, y)), _) if revert.contains(x as i32, y as i32) => Some(false),
-            (_, Some(Key::Enter)) => Some(true),
+            // Die Übertragung nur mit der Maus erlauben: Wer gerade tippt, soll nicht versehentlich zustimmen
+            (_, Some(Key::Enter)) if self.mode_confirm.is_some() => Some(true),
             (_, Some(Key::Escape)) => Some(false),
             _ => None,
         };
-        if let Some(keep_it) = choice {
+        if let Some(yes) = choice.filter(|_| self.mode_confirm.is_none()) {
+            self.share_ask = false;
+            self.actions.push(Action::Share(yes));
+            self.damage_all();
+        } else if let Some(keep_it) = choice {
             self.mode_confirm = None;
             self.actions.push(if keep_it { Action::ModeKeep } else { Action::ModeRevert });
             self.damage_all();
@@ -606,7 +628,14 @@ impl Desktop {
     }
 
     pub(super) fn draw_mode_confirm(&mut self, cv: &mut Canvas) {
-        let Some((mode, deadline)) = self.mode_confirm.clone() else { return };
+        let (title, lines, labels) = if let Some((mode, deadline)) = self.mode_confirm.clone() {
+            let left = (deadline as i64 - now_unix()).max(0);
+            ("Bildschirmeinstellung behalten?", [mode.replace('@', " · ") + " Hz", format!("Sonst wird sie in {left} s zurückgestellt.")], ["Zurückstellen", "Behalten"])
+        } else if self.share_ask {
+            ("Bildschirm übertragen?", ["Eine App möchte deinen ganzen Bildschirm zeigen.".into(), "Auch Mitteilungen und andere Fenster sind zu sehen.".into()], ["Nein", "Übertragen"])
+        } else {
+            return;
+        };
         let (r, revert, keep) = self.confirm_geo();
         if !r.inset(-self.px(30.0)).overlaps(&cv.clip()) {
             return;
@@ -614,16 +643,14 @@ impl Desktop {
         let s = self.s;
         cv.shadow(r, 18.0 * s, 30.0 * s, 10.0 * s, self.pal.shadow);
         glass::panel(cv, r, 18.0 * s, &self.pal, true);
-        let left = (deadline as i64 - now_unix()).max(0);
         let Some(f) = self.fonts.ui() else { return };
         let b = self.fonts.bold().unwrap_or(f);
         let x = (r.x + self.px(20.0)) as f32;
         let y = (r.y + self.px(36.0)) as f32;
-        b.draw(cv, x, y, "Bildschirmeinstellung behalten?", 16.0 * s, self.pal.text);
-        let (mw, rest) = (mode.replace('@', " · ") + " Hz", format!("Sonst wird sie in {left} s zurückgestellt."));
-        f.draw(cv, x, y + self.px(26.0) as f32, &mw, 13.0 * s, self.pal.text_dim);
-        f.draw(cv, x, y + self.px(46.0) as f32, &rest, 13.0 * s, self.pal.text_dim);
-        for (rect, label, primary) in [(revert, "Zurückstellen", false), (keep, "Behalten", true)] {
+        b.draw(cv, x, y, title, 16.0 * s, self.pal.text);
+        f.draw(cv, x, y + self.px(26.0) as f32, &lines[0], 13.0 * s, self.pal.text_dim);
+        f.draw(cv, x, y + self.px(46.0) as f32, &lines[1], 13.0 * s, self.pal.text_dim);
+        for (rect, label, primary) in [(revert, labels[0], false), (keep, labels[1], true)] {
             let bg = if primary { self.pal.accent } else { self.pal.hover };
             cv.fill_rrect(rect, 10.0 * s, &Paint::Solid(bg), true);
             let size = 14.0 * s;

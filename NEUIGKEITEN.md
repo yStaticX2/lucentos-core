@@ -3,6 +3,11 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 23.12.2026
+- Bildschirm übertragen: Discord und Browser können jetzt deinen ganzen Bildschirm zeigen. VitreOS fragt vorher jedes Mal nach und meldet, wenn die Übertragung läuft und endet. Dafür einmal im Terminal: lucent-box pacman -S xdg-desktop-portal-wlr
+- Dunkles Design: Browser und andere Apps erfahren jetzt, ob du Hell oder Dunkel eingestellt hast
+- Spiele: Arbeit im Hintergrund bremst weniger, die Rechenzeit wird gerecht zwischen den Apps geteilt
+
 ## 22.12.2026
 - Spiele: Die Maus stößt beim Umschauen nicht mehr an den Bildschirmrand, die Kamera dreht sich frei weiter. Im Spielmenü, bei der Suche und beim Fensterwechsel ist der Zeiger wieder da
 - Dock: Downloads und Papierkorb öffnen sich nur noch einmal. Ist das Fenster schon offen, kommt es nach vorn

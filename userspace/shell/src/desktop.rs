@@ -83,6 +83,8 @@ pub enum Action {
     NetCommand(String),
     /// Neuen Bildschirmmodus behalten / zurückstellen
     ModeKeep,
+    /// Antwort auf „Bildschirm übertragen?“
+    Share(bool),
     ModeRevert,
     /// Neuigkeiten gelesen: Build merken
     NewsSeen(String),
@@ -392,6 +394,8 @@ pub struct Desktop {
     shot_done: Option<Image>,
     /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
     mode_confirm: Option<(String, u64)>,
+    /// Frage „Bildschirm übertragen?“ offen
+    share_ask: bool,
     /// Fenster „VitreOS wurde aktualisiert“
     news: Option<quick::News>,
     news_scroll: anim::Scroller,
@@ -547,6 +551,7 @@ impl Desktop {
             shot_held: None,
             shot_done: None,
             mode_confirm: None,
+            share_ask: false,
             news: None,
             news_scroll: Default::default(),
             news_anim: Anim::fixed(1.0),
@@ -2248,7 +2253,7 @@ impl Desktop {
             && !self.sw_cursor
             && matches!(self.overlay, Overlay::None)
             && self.switcher.is_none()
-            && self.mode_confirm.is_none()
+            && !self.asking()
             && !self.news_open()
             && self.notes.list.is_empty()
             && self.snap.is_none()
@@ -2558,7 +2563,7 @@ impl Desktop {
         if self.shot.is_some() {
             return 8; // Fadenkreuz
         }
-        if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news_open() || self.mode_confirm.is_some() {
+        if self.lock.is_some() || !matches!(self.overlay, Overlay::None) || self.news_open() || self.asking() {
             return 1;
         }
         let by_edges = |e: u8| match e {
@@ -2601,7 +2606,7 @@ impl Desktop {
         if self.lock.is_some()
             || self.shot.is_some()
             || self.drag.is_some()
-            || self.mode_confirm.is_some()
+            || self.asking()
             || self.countdown_open()
             || self.register_open()
             || self.switcher_open()
@@ -3536,7 +3541,7 @@ impl Desktop {
             }
             return;
         }
-        if self.mode_confirm.is_some() {
+        if self.asking() {
             if pressed {
                 let p = self.pointer;
                 self.mode_confirm_input(Some(p), None);
@@ -3932,7 +3937,7 @@ impl Desktop {
 
     /// Kürzel aus der Liste ausführen. true = verbraucht
     fn shortcut_key(&mut self, code: u16, now: u64) -> bool {
-        if self.lock.is_some() || self.mode_confirm.is_some() || self.news_open() {
+        if self.lock.is_some() || self.asking() || self.news_open() {
             return false;
         }
         let c = self.combo(code);
@@ -4191,7 +4196,7 @@ impl Desktop {
             }
             return true;
         }
-        if self.mode_confirm.is_some() {
+        if self.asking() {
             if pressed {
                 self.mode_confirm_input(None, Some(key));
             }

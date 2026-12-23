@@ -372,6 +372,8 @@ fn run() -> Result<(), String> {
     if std::path::Path::new("/data/arch/.lucent-box").exists() {
         apps::launch("/bin/lucent-box apps --neu");
     }
+    let mut scheme = desk.settings.get("appearance.scheme").to_string();
+    apps::tell_scheme(&scheme);
     // Mit Passwort beginnt die Sitzung gesperrt – der Sperrbildschirm ist zugleich die Anmeldung.
     // Ausnahme: Neustart nur für einen neuen Bildschirmmodus in dieser Sitzung (Marke in /run,
     // nach einem echten Neustart also nie) – sonst ließe sich „Behalten“ nicht rechtzeitig klicken.
@@ -390,6 +392,10 @@ fn run() -> Result<(), String> {
     let mut cursor_state = (u32::MAX, String::new(), 0.0f32);
     let mut frame = Image::new(drm.width, drm.height);
     let mut direct = false;
+    // Zuletzt gezeigtes Bild im direkten Vollbild und Zeigerbild, für die Bildschirmübertragung
+    let mut shown: Option<std::rc::Rc<Image>> = None;
+    let mut pointer = (Image::new(64, 64), 0, 0);
+    let mut pointer_at = (0, 0);
     let mut events = Vec::new();
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
     // Letzte Stelle von Tablets und USB-Zeigern, für die Bewegung bei Maussperre
@@ -420,6 +426,7 @@ fn run() -> Result<(), String> {
             let size = desk.settings.num("cursor.size", 1.0);
             if (shape, &style, size) != (cursor_state.0, &cursor_state.1, cursor_state.2) {
                 let (img, hx, hy) = cursor::image(shape, &style, size, desk.pal.accent);
+                pointer = (Image { w: 64, h: 64, px: img.clone() }, hx, hy);
                 if drm.has_hw_cursor() {
                     drm.set_cursor_hot(&img, hx, hy);
                     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
@@ -427,6 +434,7 @@ fn run() -> Result<(), String> {
                     desk.use_software_cursor_hot(img, hx, hy);
                 }
                 cursor_state = (shape, style, size);
+                server.cap_changed = true;
             }
         }
 
@@ -439,6 +447,7 @@ fn run() -> Result<(), String> {
                     eprintln!("lucent-shell: Vollbild direkt");
                 }
                 direct = true;
+                shown = Some(img);
             } else {
                 if std::mem::take(&mut direct) {
                     // `frame` ist veraltet: einmal alles neu zeichnen
@@ -447,11 +456,23 @@ fn run() -> Result<(), String> {
                 let mut cv = frame.canvas();
                 desk.render(&mut cv, dmg, now);
                 drm.present(&frame, dmg);
+                shown = None;
             }
+            server.cap_changed = true;
             server.frame_done();
         } else if !desk.has_damage() && server.has_pending_frames() && !drm.flip_pending {
             // Nichts Sichtbares geändert: Apps trotzdem weiterzeichnen lassen.
             server.frame_done();
+        }
+
+        let sharing = server.share_tick(&mut desk, now);
+        if sharing {
+            let at = (desk.pointer.0 as i32, desk.pointer.1 as i32);
+            server.cap_changed |= std::mem::replace(&mut pointer_at, at) != at;
+            if server.share_due(now) {
+                let cur = (&pointer.0, at.0 - pointer.1, at.1 - pointer.2);
+                server.share_frame(shown.as_deref().unwrap_or(&frame), drm.has_hw_cursor().then_some(cur), now);
+            }
         }
 
         // Fds: drm, input-hotplug, settings, clock, geräte…
@@ -473,6 +494,9 @@ fn run() -> Result<(), String> {
         if let Some(t) = desk.next_deadline() {
             let ms = t.saturating_sub(now_ms()).min(60_000) as i32;
             timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
+        if sharing {
+            timeout = if desk.has_damage() && !drm.flip_pending { 0 } else if timeout < 0 { 250 } else { timeout.min(250) };
         }
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
@@ -497,6 +521,10 @@ fn run() -> Result<(), String> {
             }
             if names.iter().any(|n| n == "settings.conf") {
                 desk.reload_settings();
+                if desk.settings.get("appearance.scheme") != scheme {
+                    scheme = desk.settings.get("appearance.scheme").to_string();
+                    apps::tell_scheme(&scheme);
+                }
                 // Anderer Bildschirmmodus gewählt: Desktop mit dem neuen Modus neu starten
                 let m = desk.settings.get("display.mode").trim().to_string();
                 let target = if m.is_empty() || m == "auto" { drm.preferred.clone() } else { m };
@@ -845,6 +873,7 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
             Action::Focus(id) => server.set_keyboard_focus(id),
             Action::Configure(id, w, h, tile) => server.configure(id, w, h, tile),
             Action::DismissPopups => server.dismiss_popups(),
+            Action::Share(yes) => server.share_answer(yes, desk, now),
             Action::Clip(data, image, pick) => server.set_clip(data, image, pick),
             other => sys(desk, other),
         }
@@ -905,11 +934,17 @@ fn headless(args: &[String]) -> Result<(), String> {
             let dmg = desk.take_damage();
             let mut cv = frame.canvas();
             desk.render(&mut cv, dmg, now);
+            server.cap_changed = true;
             server.frame_done();
             last_frame = now;
         } else if server.has_pending_frames() && now >= last_frame + 16 {
             server.frame_done();
             last_frame = now;
+        }
+        if server.share_tick(&mut desk, now) && server.share_due(now) {
+            let (px, hx, hy) = cursor::image(desk.cursor_shape(server.pointer_shape), "", 1.0, desk.pal.accent);
+            let (x, y) = (desk.pointer.0 as i32 - hx, desk.pointer.1 as i32 - hy);
+            server.share_frame(&frame, Some((&Image { w: 64, h: 64, px }, x, y)), now);
         }
         if let Some(sys) = &mut system {
             for (fd, image) in std::mem::take(&mut server.captures) {
@@ -920,7 +955,7 @@ fn headless(args: &[String]) -> Result<(), String> {
         let mut fds = vec![lsys::PollFd::new(0)];
         server.sync_x(&desk);
         fds.extend(server.poll_fds());
-        let timeout = if animating || server.has_pending_frames() { 16 } else { 200 };
+        let timeout = if animating || desk.has_damage() || server.has_pending_frames() { 16 } else { 200 };
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
         }

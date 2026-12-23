@@ -198,6 +198,8 @@ pub fn launch(exec: &str) {
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut c, || {
             lsys::default_signal(lsys::SIGCHLD);
+            // Eigene Sitzung: Der Kernel teilt die Rechenzeit gerecht zwischen Sitzungen auf
+            let _ = lsys::setsid();
             Ok(())
         });
     }
@@ -209,6 +211,13 @@ pub fn launch(exec: &str) {
     c.env("GTK_CSD", "0");
     if let Err(e) = c.spawn() {
         eprintln!("lucent-shell: {exec} lässt sich nicht starten: {e}");
+    }
+}
+
+/// Hell oder dunkel an fremde Apps weitergeben (Browser, GTK, Discord …)
+pub fn tell_scheme(scheme: &str) {
+    if std::path::Path::new("/data/arch/.lucent-box").exists() {
+        launch(if scheme == "light" { "/bin/lucent-box theme light" } else { "/bin/lucent-box theme dark" });
     }
 }
 
