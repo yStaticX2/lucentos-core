@@ -4,6 +4,8 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 23.12.2026
+- Behoben: Nach dem Einschalten konnte der Ton komplett hängen. Dann starteten Spiele wie Cozy World nicht, das Mikrofon fehlte und die Bildschirmübertragung brach ab
+- Die direkte Bildausgabe für Spiele ist jetzt wirklich aktiv, vorher gab VitreOS beim Einschalten zu früh auf
 - Spiele: Im Vollbild bleiben die Bilder auf der Grafikkarte und gehen ohne Umweg an den Bildschirm. Das entlastet den Prozessor deutlich
 - Spiele mit OpenGL nutzen jetzt die Grafikkarte, vorher rechnete der Prozessor alles selbst
 - Bei Bildfehlern in Spielen: Einstellungen → Fenster → „Direkte Bildausgabe“ ausschalten und neu starten

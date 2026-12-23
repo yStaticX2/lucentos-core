@@ -563,7 +563,7 @@ fn env(cmd: &mut Command, u: &User) {
 /// shell/src/wl.rs). Direkt nach dem Einschalten kurz warten, bis das feststeht.
 fn gpu_buffers(runtime: &str) -> bool {
     let f = Path::new(runtime).join("lucent-gpu");
-    for _ in 0..100 {
+    for _ in 0..440 {
         match std::fs::read_to_string(&f).as_deref() {
             Ok("start") => std::thread::sleep(std::time::Duration::from_millis(50)),
             Ok("an") => return true,
@@ -635,6 +635,12 @@ fn session_services(u: &User) {
     if !Path::new(&rt).is_dir() {
         return;
     }
+    // Beim Einschalten kommen mehrere Aufrufe zugleich: Einer startet die Dienste, die anderen
+    // warten. Zwei WirePlumber blockieren PipeWire, dann hängt jede App, die Ton will.
+    let lock = std::fs::File::create(format!("{SHARED}/dienste")).ok();
+    if let Some(l) = &lock {
+        let _ = l.lock();
+    }
     let bus = format!("{rt}/bus");
     // Liegengebliebenes Socket (Dienst abgestürzt): weg damit, sonst hängen Apps beim Start
     let alive = |p: &str| std::os::unix::net::UnixStream::connect(p).is_ok();
@@ -657,9 +663,18 @@ fn session_services(u: &User) {
         let _ = std::fs::remove_file(format!("{pw}.lock"));
     }
     if Path::new("/usr/bin/pipewire").exists() && !Path::new(&pw).exists() {
-        daemon(u, "/usr/bin/pipewire", &[]);
-        daemon(u, "/usr/bin/wireplumber", &[]);
-        daemon(u, "/usr/bin/pipewire-pulse", &[]);
+        for d in ["pipewire", "wireplumber", "pipewire-pulse"] {
+            if !proc_running(d) {
+                daemon(u, &format!("/usr/bin/{d}"), &[]);
+            }
+        }
+        // Erst weitergeben, wenn der nächste Aufruf sieht, dass PipeWire läuft
+        for _ in 0..100 {
+            if alive(&pw) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -921,8 +936,9 @@ fn sound_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let wpctl = |args: &[&str]| {
-        let mut c = Command::new("wpctl");
-        c.args(args).stdin(std::process::Stdio::null());
+        // Antwortet PipeWire nicht, soll nicht jeder Aufruf für immer liegen bleiben
+        let mut c = Command::new("timeout");
+        c.args(["5", "wpctl"]).args(args).stdin(std::process::Stdio::null());
         as_user(&mut c, u);
         c
     };
@@ -2199,7 +2215,8 @@ fn main() {
                 }
             };
             as_user(&mut c, &u);
-            if cmd == "run" || cmd == "shell" {
+            // Das Hilfsprogramm der Oberfläche braucht keine Dienste und soll sofort da sein
+            if (cmd == "run" || cmd == "shell") && rest.first().map(String::as_str) != Some("lucent-gpu") {
                 session_services(&u);
             }
             if cmd == "run" || cmd == "shell" {

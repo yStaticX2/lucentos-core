@@ -214,10 +214,11 @@ impl Gpu {
         }
     }
 
-    /// Hängt etwas? Beim Start höchstens 4 s: `lucent-box` wartet 5 s auf das Ergebnis.
+    /// Hängt etwas? Beim Einschalten wird erst der Container
+    /// eingehängt, das dauert 5 s und mehr. `lucent-box` wartet 22 s auf das Ergebnis.
     pub fn check(&mut self) -> bool {
         let stuck = match self.state {
-            State::Starting => self.started.elapsed().as_secs() >= 4,
+            State::Starting => self.started.elapsed().as_secs() >= 20,
             State::Ready => self.jobs.first().is_some_and(|j| j.since.elapsed().as_secs() >= 2),
             State::Off => false,
         };
