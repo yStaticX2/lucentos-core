@@ -14,6 +14,8 @@ pub(super) enum Ctx {
     Tray(String),
     /// App mit Fenstern (app_id)
     App(String),
+    /// App im Register (ID)
+    Register(String),
 }
 
 /// Was ein Menüeintrag tut
@@ -34,6 +36,8 @@ pub(super) enum Do {
     /// Hintergrund-App öffnen oder beenden
     CtxOpen(Ctx),
     CtxQuit(Ctx),
+    /// Befehl aus dem Kontextmenü des App-Registers: starten und Register schließen
+    Reg(String),
 }
 
 pub(super) struct MenuEntry {
@@ -481,6 +485,18 @@ impl Desktop {
         let icon = |label: &str, icon, act| MenuEntry { label: label.into(), hint: String::new(), icon: Some(icon), act: Some(Do::Act(act)) };
         if which == CTX {
             let Some((c, _, _)) = &self.ctx else { return Vec::new() };
+            // App im Register: Deinstallieren (nur Container-Apps) und Dateispeicherort öffnen
+            if let Ctx::Register(id) = c {
+                let Some(app) = self.apps.iter().find(|a| &a.id == id) else { return Vec::new() };
+                let mut v = Vec::new();
+                if let Some(cmd) = app.uninstall_cmd() {
+                    v.push(MenuEntry { label: "Deinstallieren".into(), hint: String::new(), icon: Some(Icon::Trash), act: Some(Do::Reg(cmd)) });
+                }
+                if let Some(cmd) = app.open_dir_cmd() {
+                    v.push(MenuEntry { label: "Dateispeicherort öffnen".into(), hint: String::new(), icon: Some(Icon::Folder), act: Some(Do::Reg(cmd)) });
+                }
+                return v;
+            }
             let name = self.ctx_name(c);
             let quit = if name.is_empty() { "Beenden".to_string() } else { format!("{name} beenden") };
             return vec![
@@ -580,6 +596,11 @@ impl Desktop {
         let win = self.focused();
         match act {
             Do::Act(a) => self.actions.push(a),
+            Do::Reg(cmd) => {
+                // Wie beim Starten aus dem Register: Symbole blenden aus, der Befehl startet
+                self.close_register(now, true);
+                self.actions.push(Action::Launch(cmd));
+            }
             Do::Desktop => self.show_desktop(now),
             Do::Overview => self.open_overview(now),
             Do::Center => self.open_quick(QuickKind::Center, now),
@@ -591,6 +612,8 @@ impl Desktop {
             Do::CtxOpen(Ctx::App(id)) => self.show_app(&id, now),
             Do::CtxQuit(Ctx::Tray(key)) => self.actions.push(Action::TrayQuit(key)),
             Do::CtxQuit(Ctx::App(id)) => self.quit_app(&id),
+            // Im Register gibt es kein Öffnen/Beenden – dort gilt nur `Do::Reg`
+            Do::CtxOpen(Ctx::Register(_)) | Do::CtxQuit(Ctx::Register(_)) => {}
             Do::Full => self.toggle_full(),
             Do::Tile(t) => self.toggle_tile(t),
             Do::Minimize => {
@@ -639,6 +662,7 @@ impl Desktop {
         match c {
             Ctx::Tray(k) => self.tray.iter().find(|t| t.key == *k).map(|t| self.tray_name(t)),
             Ctx::App(id) => self.running_apps().into_iter().find(|a| a.0 == *id).map(|a| a.1),
+            Ctx::Register(id) => self.apps.iter().find(|a| &a.id == id).map(|a| a.name.clone()),
         }
         .unwrap_or_default()
     }

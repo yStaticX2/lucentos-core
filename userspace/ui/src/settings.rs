@@ -75,6 +75,13 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("notifications.dnd", "false"),
     // arch = bash aus dem Arch-Container (alle Arch-Befehle), fish = fish von dort, eigene = lsh
     ("term.program", "arch"),
+    // Terminal: Schriftgröße (px), Innenabstand (px), Farben und Deckkraft des Hintergrunds
+    ("term.font_size", "14"),
+    ("term.padding", "10"),
+    ("term.background", "#1C1C1E"),
+    ("term.foreground", "#F5F5F7"),
+    ("term.accent", "#0A84FF"),
+    ("term.opacity", "0.28"),
     // Apps, die nach dem Anmelden starten (IDs, mit Komma getrennt)
     ("session.autostart", ""),
     ("games.fullscreen", "true"),

@@ -757,6 +757,18 @@ fn run() -> Result<(), String> {
 /// (Frist, Fenster, Prozesse) – siehe Action::QuitApp
 static QUIT_LATER: std::sync::Mutex<Vec<(u64, Vec<u32>, Vec<i32>)>> = std::sync::Mutex::new(Vec::new());
 
+/// Normal geschlossene Fenster (X-Knopf, Super+Q): (Frist, Prozess, Startzeit, Client).
+/// Läuft der Prozess nach der Frist noch und hat keine Fenster mehr offen, wird er beendet –
+/// Apps, die ihr Fenster schließen, aber im Hintergrund weiterlaufen, bleiben sonst zurück.
+static CLOSE_LATER: std::sync::Mutex<Vec<(u64, i32, u64, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Startzeit eines Prozesses aus /proc/<pid>/stat (Feld 22), um ihn eindeutig zu erkennen.
+fn proc_start(pid: i32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let b = s.rfind(')')?;
+    s.get(b + 2..)?.split_whitespace().nth(19)?.parse().ok()
+}
+
 fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &mut dyn FnMut(&mut Desktop, Action)) -> bool {
     let mut over_window = false;
     // Beim Ziehen entstehen viele Größenänderungen: nur die letzte je Fenster senden.
@@ -786,6 +798,20 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
             false
         });
     }
+    // Normal geschlossene Apps, die nach 3 s weiterlaufen, ohne ein Fenster zu haben: beenden.
+    if let Ok(mut q) = CLOSE_LATER.lock() {
+        q.retain(|(due, pid, start, cid)| {
+            if now < *due {
+                return true;
+            }
+            // Prozess lebt noch, ist derselbe, und der Client hat kein Fenster mehr offen
+            if proc_start(*pid) == Some(*start) && !server.client_has_windows(*cid) {
+                eprintln!("lucent-shell: App lief nach dem Schließen weiter, beende Prozess {pid}");
+                let _ = lsys::kill(*pid, 15);
+            }
+            false
+        });
+    }
     for a in acts {
         match a {
             Action::QuitApp(ids) => {
@@ -795,6 +821,14 @@ fn handle_actions(desk: &mut Desktop, server: &mut wl::Server, now: u64, sys: &m
                 }
             }
             Action::Close(id) => {
+                // Prozess merken: Schließt die App nur ihr Fenster, läuft aber weiter, wird sie beendet.
+                if let (Some(pid), Some(cid)) = (server.toplevel_pid(id), server.window_client(id)) {
+                    if let Some(start) = proc_start(pid) {
+                        if let Ok(mut q) = CLOSE_LATER.lock() {
+                            q.push((now + 3000, pid, start, cid));
+                        }
+                    }
+                }
                 if !server.close(id) {
                     desk.remove_window(id, now);
                 }

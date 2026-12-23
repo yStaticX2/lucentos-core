@@ -4501,7 +4501,7 @@ impl Desktop {
         ];
         let mut list = apps::builtin();
         for (id, name, cat) in more {
-            list.push(App { id: id.into(), name: name.into(), exec: "x".into(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: cat.into() });
+            list.push(App { id: id.into(), name: name.into(), exec: "x".into(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: cat.into(), source: None, package: None, flatpak: None });
         }
         list.sort_by_key(|a| a.name.to_lowercase());
         self.apps = list;

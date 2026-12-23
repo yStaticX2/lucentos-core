@@ -225,6 +225,14 @@ enum Obj {
     Constraint(Hold),
 }
 
+/// Laufendes Ziehen und Ablegen (Drag-and-Drop): Quelle plus aktuellem Ziel
+struct Drag {
+    /// Quelle: (Client, Datenquelle)
+    source: (u32, u32),
+    /// Ziel: (Client, data_device, data_offer); None = über keinem passenden Fenster
+    target: Option<(u32, u32, u32)>,
+}
+
 /// Maussperre einer App (zwp_locked_pointer_v1 / zwp_confined_pointer_v1)
 #[derive(Clone, Copy)]
 struct Hold {
@@ -403,6 +411,8 @@ pub struct Server {
     own: Option<OwnClip>,
     /// Kopie der aktuellen Auswahl, falls die App endet
     backup: Option<OwnClip>,
+    /// Laufendes Ziehen und Ablegen
+    drag: Option<Drag>,
     /// Kopiertes für den Verlauf abholen: Leseende und ob es ein Bild ist
     pub record: bool,
     pub captures: Vec<(i32, bool)>,
@@ -474,6 +484,7 @@ impl Server {
             selection: None,
             own: None,
             backup: None,
+            drag: None,
             record: false,
             captures: Vec::new(),
             start: std::time::Instant::now(),
@@ -658,6 +669,10 @@ impl Server {
             if self.selection.map(|s| s.0) == Some(cid) {
                 self.selection = None;
                 self.own = self.backup.take(); // Kopiertes überlebt das Ende der App
+            }
+            // Stirbt die Quelle oder das Ziel eines Ziehens, endet es ersatzlos
+            if self.drag.as_ref().is_some_and(|d| d.source.0 == cid || d.target.is_some_and(|t| t.0 == cid)) {
+                self.drag = None;
             }
             self.clients.remove(i);
             if self.x.cid == Some(cid) {
@@ -1068,10 +1083,14 @@ impl Server {
                 }
             }
             ("data_device", 0) => {
-                // Ziehen und Ablegen: noch nicht unterstützt – Quelle gleich abbrechen
-                let src = r.u();
-                if src != 0 {
-                    c.conn.send(src, 2, Args::new());
+                // Ziehen starten: Quelle merken, statt sie sofort abzubrechen
+                let source = r.u();
+                let _origin = r.u();
+                let _icon = r.u();
+                let _serial = r.u();
+                let new = if source != 0 { Some((c.id, source)) } else { None };
+                if let Some(src) = new {
+                    self.drag = Some(Drag { source: src, target: None });
                 }
             }
             ("data_device", 1) => {
@@ -1127,9 +1146,10 @@ impl Server {
                 }
             }
             ("deco", 1) | ("deco", 2) => {
-                // Wunsch der App respektieren; ohne Wunsch zeichnet der Server
-                let mode = if m.op == 1 { r.u() } else { 2 };
-                let mode = if mode == 1 { 1 } else { 2 };
+                // Einheitliche VitreOS-Titelzeile für alle Apps: Der Server dekoriert immer
+                // selbst. Der Wunsch der App (z. B. GTK/Qt mit eigener Leiste) wird übergangen,
+                // damit es keine zwei Titelleisten und keine fremden Schließknöpfe gibt.
+                let mode = 2u32;
                 let surface = match c.objs.get(&m.obj) {
                     Some(Ent { o: Obj::Deco { surface }, .. }) => *surface,
                     _ => return,
@@ -1664,6 +1684,27 @@ impl Server {
         let &(cid, _) = self.windows.get(&win)?;
         let ci = self.ci(cid)?;
         lsys::peer_pid(self.clients[ci].conn.fd)
+    }
+
+    /// Prozess hinter einem echten Wayland-Toplevel (nicht X11, nicht Popup).
+    /// X11-Fenster gehören Xwayland – dessen Prozess darf hier nicht getroffen werden.
+    pub fn toplevel_pid(&self, win: u32) -> Option<i32> {
+        let &(cid, sid) = self.windows.get(&win)?;
+        let ci = self.ci(cid)?;
+        match self.clients[ci].surf(sid).map(|s| &s.role) {
+            Some(Role::Toplevel(_)) => lsys::peer_pid(self.clients[ci].conn.fd),
+            _ => None,
+        }
+    }
+
+    /// Client hinter einem Fenster (um zu prüfen, ob er noch weitere Fenster offen hat).
+    pub fn window_client(&self, win: u32) -> Option<u32> {
+        self.windows.get(&win).map(|&(c, _)| c)
+    }
+
+    /// Hat dieser Client noch irgendein Fenster offen?
+    pub fn client_has_windows(&self, cid: u32) -> bool {
+        self.windows.values().any(|&(c, _)| c == cid)
     }
 
     pub fn close(&mut self, win: u32) -> bool {
@@ -2239,6 +2280,74 @@ impl Server {
         }
     }
 
+    /// Dem Fenster unter dem Zeiger das gezogene Angebot zeigen: bei Zielwechsel
+    /// leave/enter, sonst nur motion. `None` heißt: Zeiger über keinem Fenster.
+    fn drag_motion(&mut self, target: Option<(usize, u32, f32, f32)>) {
+        let Some(source) = self.drag.as_ref().map(|d| d.source) else { return };
+        // MIME-Typen der Quelle abholen (für das neue Angebot)
+        let mimes: Vec<String> = match self.ci(source.0) {
+            Some(si) => match self.clients[si].objs.get(&source.1) {
+                Some(Ent { o: Obj::DataSource { mimes }, .. }) => mimes.clone(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        // Ziel: Client plus dessen data_device (falls die App eins angebunden hat)
+        let want: Option<(u32, u32)> = target.and_then(|(ci, _, _, _)| {
+            let cid = self.clients[ci].id;
+            self.clients[ci].ids(|o| matches!(o, Obj::DataDevice)).first().map(|(d, _)| (cid, *d))
+        });
+        let old = self.drag.as_ref().and_then(|d| d.target);
+        if old.map(|(c, d, _)| (c, d)) == want {
+            // Gleiches Ziel: nur die Bewegung melden
+            if let (Some((tc, td, _)), Some((_, _, x, y))) = (old, target) {
+                if let Some(ti) = self.ci(tc) {
+                    let t = self.time();
+                    self.clients[ti].conn.send(td, 3, Args::new().u(t).fixed(x as f64).fixed(y as f64));
+                }
+            }
+            return;
+        }
+        // Altes Ziel verlassen
+        if let Some((tc, td, _)) = old {
+            if let Some(ti) = self.ci(tc) {
+                self.clients[ti].conn.send(td, 2, Args::new());
+            }
+        }
+        // Neues Ziel betreten und ein Angebot anlegen
+        let mut new = None;
+        if let Some((cid, dev)) = want {
+            if let Some(ti) = self.ci(cid) {
+                let (sid, x, y) = match target {
+                    Some((_, s, x, y)) => (s, x, y),
+                    None => (0, 0.0, 0.0),
+                };
+                let offer = self.clients[ti].alloc();
+                self.clients[ti].objs.insert(offer, Ent { o: Obj::DataOffer { src: Some(source) }, v: 3 });
+                let serial = self.next_serial();
+                self.clients[ti].conn.send(dev, 1, Args::new().u(serial).u(sid).fixed(x as f64).fixed(y as f64).u(offer));
+                for mime in &mimes {
+                    self.clients[ti].conn.send(offer, 0, Args::new().s(mime));
+                }
+                new = Some((cid, dev, offer));
+            }
+        }
+        self.drag.as_mut().map(|d| d.target = new);
+    }
+
+    /// Ziehen beenden: Ziel bekommt drop, die Quelle dnd_finished – dann aufräumen.
+    fn drag_drop(&mut self) {
+        let Some(drag) = self.drag.take() else { return };
+        if let Some((tc, td, _)) = drag.target {
+            if let Some(ti) = self.ci(tc) {
+                self.clients[ti].conn.send(td, 4, Args::new());
+            }
+        }
+        if let Some(si) = self.ci(drag.source.0) {
+            self.clients[si].conn.send(drag.source.1, 4, Args::new());
+        }
+    }
+
     // ------------------------------------------------------------------ Zeiger
 
     /// Fensterpunkt → Oberflächenkoordinaten (Fenstergeometrie berücksichtigen)
@@ -2281,6 +2390,8 @@ impl Server {
 
     pub fn pointer_leave_all(&mut self) {
         self.pointer_enter(None);
+        // Ein Ziehen über keinem Fenster hat kein Ziel mehr
+        self.drag_motion(None);
     }
 
     fn pointer_send(&mut self, win: u32, f: impl Fn(u32, u32, u32) -> Vec<(u16, Args)>) {
@@ -2299,7 +2410,10 @@ impl Server {
     }
 
     pub fn motion(&mut self, win: u32, x: f32, y: f32) {
-        let Some(target) = self.surface_point(win, x, y) else { return };
+        let Some(target) = self.surface_point(win, x, y) else {
+            self.drag_motion(None);
+            return;
+        };
         let (_, _, sx, sy) = target;
         let entering = self.pointer_focus != Some((self.clients[target.0].id, target.1));
         self.pointer_enter(Some(target));
@@ -2311,6 +2425,7 @@ impl Server {
             self.pointer_send(win, |_, t, _| vec![(2, Args::new().u(t).fixed(sx as f64).fixed(sy as f64))]);
         }
         self.rel = [0.0; 4];
+        self.drag_motion(Some(target));
     }
 
     // ------------------------------------------------------------------ Maussperre
@@ -2394,6 +2509,10 @@ impl Server {
 
     pub fn button(&mut self, win: u32, btn: u16, pressed: bool) {
         self.pointer_send(win, |serial, t, _| vec![(3, Args::new().u(serial).u(t).u(btn as u32).u(pressed as u32))]);
+        // Loslassen beendet ein laufendes Ziehen
+        if !pressed {
+            self.drag_drop();
+        }
     }
 
     pub fn scroll(&mut self, win: u32, dx: f32, dy: f32) {

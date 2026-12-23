@@ -79,6 +79,9 @@ pub struct Window {
     /// Eigene Quelle und ihr Text
     source: u32,
     clip_text: String,
+    /// Eigene Drag-Quelle und ihre Daten (URI-Liste der gezogenen Dateien)
+    drag_source: u32,
+    drag_text: String,
     /// Seriennummer der letzten Taste/des letzten Klicks (für set_selection)
     serial: u32,
     /// wp_cursor_shape_device_v1 und zuletzt gesetzte Form
@@ -151,6 +154,8 @@ impl Window {
             selection: None,
             source: 0,
             clip_text: String::new(),
+            drag_source: 0,
+            drag_text: String::new(),
             serial: 0,
             shape_dev: 0,
             shape: 0,
@@ -388,6 +393,30 @@ impl Window {
                 }
                 _ => {}
             }
+        } else if self.drag_source != 0 && m.obj == self.drag_source {
+            match m.op {
+                // send: die URI-Liste in die Pipe schreiben
+                1 => {
+                    let _ = r.s();
+                    if let Some(fd) = self.conn.take_fd() {
+                        let mut d = self.drag_text.as_bytes();
+                        while !d.is_empty() {
+                            match lsys::write(fd, d) {
+                                Ok(n) if n > 0 => d = &d[n..],
+                                _ => break,
+                            }
+                        }
+                        lsys::close(fd);
+                    }
+                }
+                // cancelled / dnd_finished: Ziehen beendet, Quelle freigeben
+                2 | 4 => {
+                    self.conn.send(self.drag_source, 1, Args::new());
+                    self.drag_source = 0;
+                    self.drag_text.clear();
+                }
+                _ => {}
+            }
         } else if let Some(b) = self.bufs.iter_mut().find(|b| b.id == m.obj) {
             if m.op == buffer::EV_RELEASE {
                 b.busy = false;
@@ -533,6 +562,25 @@ impl Window {
             self.conn.send(self.source, 0, Args::new().s(m));
         }
         self.conn.send(self.data_dev, 1, Args::new().u(self.source).u(self.serial));
+        self.conn.flush();
+    }
+
+    /// Dateien ziehen: eine Datenquelle mit den Datei-Pfaden anbieten und den Zieh-Vorgang
+    /// starten. `paths` sind die vollen Pfade, durch Zeilenumbruch getrennt. Der Compositor
+    /// liefert sie dem Ziel als `text/uri-list`. Nutzt die Seriennummer des letzten Klicks.
+    pub fn start_drag(&mut self, paths: &str) {
+        if self.data_dev == 0 {
+            return;
+        }
+        if self.drag_source != 0 {
+            self.conn.send(self.drag_source, 1, Args::new());
+        }
+        self.drag_text = paths.to_string();
+        self.drag_source = self.new_id();
+        self.conn.send(self.data_mgr, 0, Args::new().u(self.drag_source));
+        self.conn.send(self.drag_source, 0, Args::new().s("text/uri-list"));
+        // start_drag(Quelle, Ursprung, Bild, Seriennummer); das Bild lassen wir weg (0)
+        self.conn.send(self.data_dev, 0, Args::new().u(self.drag_source).u(self.surface).u(0).u(self.serial));
         self.conn.flush();
     }
 

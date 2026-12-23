@@ -33,23 +33,43 @@ const ANSI: [(u8, u8, u8); 16] = [
     (0x40, 0x9C, 0xFF), (0xDA, 0x8F, 0xFF), (0x8F, 0xE0, 0xFF), (0xFF, 0xFF, 0xFF),
 ];
 
-fn color(c: Col, default: Color) -> Color {
-    match c {
-        Col::Default => default,
-        Col::Idx(i) if i < 16 => {
-            let (r, g, b) = ANSI[i as usize];
-            Color::rgb(r, g, b)
+/// Farben des Terminals. Die Grundfarben kommen aus der Einstellungsdatei (`term.*`),
+/// die 16 ANSI-Farben bleiben vorerst fest.
+struct Theme {
+    bg: Color,
+    fg: Color,
+    accent: Color,
+    ansi: [(u8, u8, u8); 16],
+}
+
+impl Theme {
+    fn load(s: &Settings) -> Theme {
+        Theme {
+            bg: Color::hex(s.get("term.background")).unwrap_or(BG),
+            fg: Color::hex(s.get("term.foreground")).unwrap_or(FG),
+            accent: Color::hex(s.get("term.accent")).unwrap_or(ACCENT),
+            ansi: ANSI,
         }
-        Col::Idx(i) if i < 232 => {
-            let i = i - 16;
-            let v = |x: u8| if x == 0 { 0 } else { 55 + x * 40 };
-            Color::rgb(v(i / 36), v(i / 6 % 6), v(i % 6))
+    }
+
+    fn color(&self, c: Col, default: Color) -> Color {
+        match c {
+            Col::Default => default,
+            Col::Idx(i) if i < 16 => {
+                let (r, g, b) = self.ansi[i as usize];
+                Color::rgb(r, g, b)
+            }
+            Col::Idx(i) if i < 232 => {
+                let i = i - 16;
+                let v = |x: u8| if x == 0 { 0 } else { 55 + x * 40 };
+                Color::rgb(v(i / 36), v(i / 6 % 6), v(i % 6))
+            }
+            Col::Idx(i) => {
+                let g = 8 + (i - 232) * 10;
+                Color::rgb(g, g, g)
+            }
+            Col::Rgb(r, g, b) => Color::rgb(r, g, b),
         }
-        Col::Idx(i) => {
-            let g = 8 + (i - 232) * 10;
-            Color::rgb(g, g, g)
-        }
-        Col::Rgb(r, g, b) => Color::rgb(r, g, b),
     }
 }
 
@@ -118,7 +138,14 @@ struct App {
     term: Term,
     pty: Pty,
     font: Option<Font>,
+    theme: Theme,
     size: f32,
+    /// Grundschriftgröße in Pixeln (ohne Bildschirmskalierung)
+    font_size: f32,
+    /// Grund-Innenabstand in Pixeln (ohne Bildschirmskalierung)
+    padding: f32,
+    /// Deckkraft des Terminal-Hintergrunds (0..1); das Glas legt der Compositor darunter
+    opacity: f32,
     cw: f32,
     ch: f32,
     pad: f32,
@@ -147,8 +174,8 @@ fn is_word(c: char) -> bool {
 impl App {
     /// Schrift und Abstände für eine neue Bildschirmskalierung berechnen
     fn set_scale(&mut self, scale: f32) {
-        self.size = 14.0 * scale;
-        self.pad = 10.0 * scale;
+        self.size = self.font_size * scale;
+        self.pad = self.padding * scale;
         if let Some(f) = &self.font {
             self.cw = f.advance(f.glyph_index('M'), self.size).max(1.0);
             self.ch = (f.line_height(self.size) * 1.12).ceil();
@@ -288,7 +315,7 @@ impl App {
     fn draw(&mut self, px: &mut [u32], w: i32, h: i32) {
         let mut cv = Canvas::new(px, w, h, w);
         // Nur leicht abdunkeln: Glas und Tönung legt der Compositor darunter
-        cv.clear(BG.with_alpha(0.28));
+        cv.clear(self.theme.bg.with_alpha(self.opacity));
         let sel = self.sel_range();
         let Some(font) = &self.font else { return };
         let t = &self.term;
@@ -320,13 +347,13 @@ impl App {
                     let a = if abs == l0 { c0 } else { 0 };
                     let b = if abs == l1 { c1 } else { t.cols };
                     if b > a {
-                        cv.fill_rect(Rect::new((self.pad + a as f32 * self.cw) as i32, y as i32, ((b - a) as f32 * self.cw).ceil() as i32, self.ch.ceil() as i32), ACCENT.with_alpha(0.4));
+                        cv.fill_rect(Rect::new((self.pad + a as f32 * self.cw) as i32, y as i32, ((b - a) as f32 * self.cw).ceil() as i32, self.ch.ceil() as i32), self.theme.accent.with_alpha(0.4));
                     }
                 }
             }
             for (col, cell) in line.iter().enumerate() {
                 let x = self.pad + col as f32 * self.cw;
-                let (mut fg, mut bg) = (color(cell.fg, FG), color(cell.bg, BG));
+                let (mut fg, mut bg) = (self.theme.color(cell.fg, self.theme.fg), self.theme.color(cell.bg, self.theme.bg));
                 if cell.attr & vt::REVERSE != 0 {
                     std::mem::swap(&mut fg, &mut bg);
                 }
@@ -357,14 +384,14 @@ impl App {
             let y = (self.pad + t.cy as f32 * self.ch) as i32;
             let r = Rect::new(x, y, self.cw.ceil() as i32, self.ch.ceil() as i32);
             if self.focused {
-                cv.fill_rect(r, ACCENT.with_alpha(0.85));
+                cv.fill_rect(r, self.theme.accent.with_alpha(0.85));
                 let c = t.cells[t.cy * t.cols + t.cx].ch;
                 if c != ' ' {
                     let mut buf = [0u8; 4];
                     font.draw(&mut cv, x as f32, y as f32 + asc + (self.ch - (asc - font.descent(self.size))) / 2.0, c.encode_utf8(&mut buf), self.size, Color::WHITE);
                 }
             } else {
-                cv.stroke_rrect(r, 0.0, 1.0, &lucent_ui::Paint::Solid(ACCENT), false);
+                cv.stroke_rrect(r, 0.0, 1.0, &lucent_ui::Paint::Solid(self.theme.accent), false);
             }
         }
     }
@@ -484,14 +511,18 @@ fn main() {
 fn run() -> Result<(), String> {
     let scale = 1.0f32;
     let settings = Settings::load();
+    let theme = Theme::load(&settings);
+    let font_size = settings.num("term.font_size", 14.0).max(6.0);
+    let padding = settings.num("term.padding", 10.0).max(0.0);
+    let opacity = settings.num("term.opacity", 0.28).clamp(0.0, 1.0);
     let fonts = Fonts::load(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"));
     let font = fonts.mono.or(fonts.regular);
-    let size = 14.0 * scale;
+    let size = font_size * scale;
     let (cw, ch) = match &font {
         Some(f) => (f.advance(f.glyph_index('M'), size).max(1.0), (f.line_height(size) * 1.12).ceil()),
         None => (8.0, 16.0),
     };
-    let pad = 10.0 * scale;
+    let pad = padding * scale;
     let (cols, rows) = (84usize, 26usize);
     let w = (cols as f32 * cw + 2.0 * pad).ceil() as i32;
     let h = (rows as f32 * ch + 2.0 * pad).ceil() as i32;
@@ -502,7 +533,11 @@ fn run() -> Result<(), String> {
         term: Term::new(cols, rows),
         pty,
         font,
+        theme,
         size,
+        font_size,
+        padding,
+        opacity,
         cw,
         ch,
         pad,

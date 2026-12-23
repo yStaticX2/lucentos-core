@@ -38,7 +38,9 @@ impl Air {
     /// Zeit zwischen zwei Bildern
     pub fn step(&self) -> u64 {
         match self.what {
-            What::Snow | What::Rain => 33,
+            // Schnee ist teuer (viele Flocken, große Fläche): gemächlicher als Regen reicht.
+            What::Snow => 100,
+            What::Rain => 33,
             What::Steam => 66,
             What::Glitter | What::Lights(_) => 100,
         }

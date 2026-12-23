@@ -599,6 +599,10 @@ impl Desktop {
         if !self.register_open() {
             return false;
         }
+        // Kontextmenü einer App im Register offen: die Klicks gehören dem Menü, nicht dem Register
+        if matches!(self.overlay, Overlay::Menu { which: dock::CTX, .. }) && matches!(&self.ctx, Some((dock::Ctx::Register(_), _, _))) {
+            return false;
+        }
         let (x, y) = self.pointer;
         let (xi, yi) = (x as i32, y as i32);
         // Ins Dock geklickt: Register schließen, der Klick wirkt dort ganz normal
@@ -610,6 +614,17 @@ impl Desktop {
             }
             self.close_register(now, false);
             return on_button;
+        }
+        // Rechtsklick auf eine App: Kontextmenü (Deinstallieren, Dateispeicherort öffnen)
+        if code == 0x111 {
+            if pressed {
+                let hit = self.register.as_ref().and_then(|r| r.hits.iter().rev().find(|(_, h)| h.contains(xi, yi)).map(|h| h.0));
+                if let Some(i) = hit {
+                    let id = self.apps[i].id.clone();
+                    self.open_context(dock::Ctx::Register(id), xi, yi, now);
+                }
+            }
+            return true;
         }
         if code != 0x110 {
             return true;
@@ -960,7 +975,7 @@ mod tests {
 
     #[test]
     fn themen() {
-        let a = |id: &str, name: &str, kw: &str, cat: &str| App { id: id.into(), name: name.into(), exec: "x".into(), icon: id.into(), keywords: kw.into(), pinned: false, wmclass: String::new(), image: None, category: cat.into() };
+        let a = |id: &str, name: &str, kw: &str, cat: &str| App { id: id.into(), name: name.into(), exec: "x".into(), icon: id.into(), keywords: kw.into(), pinned: false, wmclass: String::new(), image: None, category: cat.into(), source: None, package: None, flatpak: None };
         assert_eq!(TOPICS[topic(&a("box-steam", "Steam", "", ""))], "Spiele");
         assert_eq!(TOPICS[topic(&a("box-x", "Zen", "", "network webbrowser"))], "Internet");
         assert_eq!(TOPICS[topic(&a("box-com.spotify.Client", "Spotify", "music", ""))], "Medien");
@@ -1031,5 +1046,58 @@ mod tests {
         d.register_key(Key::Tab, 10);
         assert_eq!(d.register.as_ref().unwrap().view, View::List);
         assert_eq!(d.settings.get("register.view"), "liste");
+    }
+
+    #[test]
+    fn rechtsklick_oeffnet_kontextmenue() {
+        const RIGHT: u16 = 0x111;
+        let app = |id: &str, pkg: Option<&str>| App {
+            id: id.into(), name: id.into(), exec: "x".into(), icon: id.into(), keywords: String::new(),
+            pinned: false, wmclass: String::new(), image: None, category: String::new(),
+            source: Some(format!("/data/box/apps/{id}.app")), package: pkg.map(String::from), flatpak: None,
+        };
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.settings.set("anim.enabled", "false");
+        d.apps = vec![app("box-firefox", Some("firefox")), app("box-steam", None)];
+        d.open_register(0);
+        // Ein Bild zeichnen, damit die Symbolflächen (hits) feststehen
+        d.render(&mut Image::new(1280, 800).canvas(), Rect::new(0, 0, 1280, 800), 10);
+        let r = d.register.as_ref().and_then(|r| r.hits.iter().find(|(i, _)| *i == 0).map(|h| h.1)).unwrap();
+        d.pointer = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        d.button(RIGHT, true, 20);
+        d.button(RIGHT, false, 30);
+        assert!(matches!(&d.ctx, Some((dock::Ctx::Register(id), _, _)) if id == "box-firefox"), "Rechtsklick merkt die App im Kontext");
+        assert!(matches!(d.overlay, Overlay::Menu { which: dock::CTX, .. }), "Kontextmenü ist offen");
+    }
+
+    #[test]
+    fn kontextmenue_eintraege() {
+        let app = |id: &str, pkg: Option<&str>, flat: Option<&str>, src: Option<&str>| App {
+            id: id.into(), name: id.into(), exec: "x".into(), icon: id.into(), keywords: String::new(),
+            pinned: false, wmclass: String::new(), image: None, category: String::new(),
+            source: src.map(String::from), package: pkg.map(String::from), flatpak: flat.map(String::from),
+        };
+        let mut d = Desktop::new(1280, 800, "/nicht/da");
+        d.apps = vec![
+            app("box-firefox", Some("firefox"), None, Some("/data/box/apps/box-firefox.app")),
+            app("box-spotify", None, Some("com.spotify.Client"), Some("/data/box/apps/box-spotify.app")),
+            app("box-steam", None, None, Some("/data/box/apps/box-steam.app")),
+            app("terminal", None, None, Some("/usr/share/lucent/apps/terminal.app")),
+            app("settings", None, None, None),
+        ];
+        let labels = |d: &Desktop| d.menu_entries(dock::CTX).into_iter().map(|e| e.label).collect::<Vec<_>>();
+        // Arch-Paket und Flatpak: deinstallierbar, daneben immer der Dateispeicherort
+        for id in ["box-firefox", "box-spotify"] {
+            d.ctx = Some((dock::Ctx::Register(id.into()), 10, 10));
+            assert_eq!(labels(&d), ["Deinstallieren", "Dateispeicherort öffnen"], "{id}");
+        }
+        // Steam (kein Paket) und eigene App: nur der Dateispeicherort
+        for id in ["box-steam", "terminal"] {
+            d.ctx = Some((dock::Ctx::Register(id.into()), 10, 10));
+            assert_eq!(labels(&d), ["Dateispeicherort öffnen"], "{id}");
+        }
+        // Eingebaute Ersatz-App ohne .app-Datei: gar kein Eintrag
+        d.ctx = Some((dock::Ctx::Register("settings".into()), 10, 10));
+        assert!(d.menu_entries(dock::CTX).is_empty());
     }
 }

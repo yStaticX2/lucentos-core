@@ -22,6 +22,12 @@ pub struct App {
     pub image: Option<std::rc::Rc<Image>>,
     /// Kategorien laut .desktop-Datei (klein, durch Leerzeichen getrennt), fürs App-Register
     pub category: String,
+    /// Pfad der .app-Datei, aus der die App geladen wurde (None = eingebaute Ersatz-App)
+    pub source: Option<String>,
+    /// Arch-Paket der App im Container (für „Deinstallieren“)
+    pub package: Option<String>,
+    /// Flatpak-ID der App (für „Deinstallieren“)
+    pub flatpak: Option<String>,
 }
 
 impl App {
@@ -34,6 +40,24 @@ impl App {
         // „org.gimp.GIMP“ meldet sich oft nur als „gimp“
         let short = id.rsplit('.').next().unwrap_or(id);
         id.eq_ignore_ascii_case(app_id) || self.id == app_id || self.wmclass.eq_ignore_ascii_case(app_id) || short.len() > 2 && short.eq_ignore_ascii_case(app_id)
+    }
+
+    /// Befehl, der die App entfernt (im Terminal, wegen der Passwortfrage). None = nicht entfernbar.
+    pub fn uninstall_cmd(&self) -> Option<String> {
+        if let Some(f) = &self.flatpak {
+            Some(format!("/bin/lucent-box flathub entfernen {f}"))
+        } else if let Some(p) = &self.package {
+            Some(format!("/bin/lucent-box entfernen {p}"))
+        } else {
+            None
+        }
+    }
+
+    /// Ordner der .app-Datei im Dateimanager öffnen. None = keine .app-Datei (Ersatz-App).
+    pub fn open_dir_cmd(&self) -> Option<String> {
+        let source = self.source.as_deref()?;
+        let dir = std::path::Path::new(source).parent()?;
+        Some(format!("/bin/lucent-files {}", dir.display()))
     }
 }
 
@@ -68,7 +92,7 @@ pub fn load() -> Vec<App> {
             if p.extension().map(|x| x == "app").unwrap_or(false) {
                 if let Ok(text) = std::fs::read_to_string(&p) {
                     let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    if let Some(a) = parse(&id, &text) {
+                    if let Some(a) = parse(&id, &text, Some(p.to_string_lossy().into_owned())) {
                         apps.push(a);
                     }
                 }
@@ -94,8 +118,8 @@ pub fn load() -> Vec<App> {
     apps
 }
 
-fn parse(id: &str, text: &str) -> Option<App> {
-    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: String::new() };
+fn parse(id: &str, text: &str, source: Option<String>) -> Option<App> {
+    let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: String::new(), source, package: None, flatpak: None };
     for l in text.lines() {
         if let Some((k, v)) = l.split_once('=') {
             let v = v.trim().to_string();
@@ -107,6 +131,8 @@ fn parse(id: &str, text: &str) -> Option<App> {
                 "pinned" => a.pinned = v == "true",
                 "wmclass" => a.wmclass = v,
                 "category" => a.category = v.to_lowercase(),
+                "package" => a.package = Some(v),
+                "flatpak" => a.flatpak = Some(v),
                 _ => {}
             }
         }
@@ -133,6 +159,9 @@ pub fn builtin() -> Vec<App> {
         wmclass: String::new(),
         image: None,
         category: String::new(),
+        source: None,
+        package: None,
+        flatpak: None,
     };
     vec![
         a("terminal", "Terminal", "/bin/lucent-term", "shell konsole kommandozeile", true),
@@ -175,6 +204,9 @@ pub fn launch(exec: &str) {
     if std::env::var("WAYLAND_DISPLAY").is_err() {
         c.env("WAYLAND_DISPLAY", "wayland-0");
     }
+    // GTK zeichnet unter Wayland sonst seine eigene Titelleiste; die Variable sorgt dafür,
+    // dass GTK-Apps die einheitliche VitreOS-Leiste vom Compositor annehmen.
+    c.env("GTK_CSD", "0");
     if let Err(e) = c.spawn() {
         eprintln!("lucent-shell: {exec} lässt sich nicht starten: {e}");
     }
@@ -196,10 +228,10 @@ mod tests {
 
     #[test]
     fn fenster_gehoert_zur_app() {
-        let a = parse("box-com.heroicgameslauncher.hgl", "name = Heroic\nexec = x\nwmclass = heroic\n").unwrap();
+        let a = parse("box-com.heroicgameslauncher.hgl", "name = Heroic\nexec = x\nwmclass = heroic\n", None).unwrap();
         assert!(a.matches("heroic") && a.matches("com.heroicgameslauncher.hgl") && a.matches("hgl"));
         assert!(!a.matches("") && !a.matches("steam"));
-        let b = parse("box-vlc", "name = VLC\nexec = x\n").unwrap();
+        let b = parse("box-vlc", "name = VLC\nexec = x\n", None).unwrap();
         assert!(b.matches("VLC") && !b.matches(""));
     }
 }
