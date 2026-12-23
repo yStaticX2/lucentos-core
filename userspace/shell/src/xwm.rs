@@ -154,6 +154,8 @@ pub struct Xwm {
     /// Fenster, die gerade maximiert sind (für _NET_WM_STATE)
     maxed: HashSet<u32>,
     full: HashSet<u32>,
+    /// Ein Fenster kam (wieder) hinzu und liegt bei X jetzt oben: Reihenfolge neu melden
+    pub restack_due: bool,
 }
 
 impl Xwm {
@@ -178,6 +180,7 @@ impl Xwm {
             focused: 0,
             maxed: HashSet::new(),
             full: HashSet::new(),
+            restack_due: false,
         };
         // Verbindungsaufbau: Little Endian, Protokoll 11.0, ohne Anmeldung
         x.out.extend_from_slice(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -311,6 +314,19 @@ impl Xwm {
         xw.x = x;
         xw.y = y;
         self.configure_raw(win, 1 | 2, &[x, y]);
+    }
+
+    /// Reihenfolge der Fenster von unten nach oben (ConfigureWindow mit Nachbar und „Above“).
+    /// Menüs (override-redirect) bleiben, wo sie sind: Die Fenster werden nur untereinander geordnet.
+    pub fn restack(&mut self, order: &[u32]) {
+        if !self.ready {
+            return;
+        }
+        let known: Vec<u32> = order.iter().copied().filter(|w| self.windows.get(w).is_some_and(|xw| !xw.override_redirect)).collect();
+        for pair in known.windows(2) {
+            // Maske: Nachbar 32, Stapelmodus 64 (0 = Above)
+            self.configure_raw(pair[1], 32 | 64, &[pair[0] as i32, 0]);
+        }
     }
 
     /// Maximiert- und Vollbild-Zustand ins Fenster schreiben (die App richtet sich danach)
@@ -750,6 +766,7 @@ impl Xwm {
                 self.read_props(win);
                 self.set_wm_state(win, 1);
                 self.map(win);
+                self.restack_due = true;
             }
             // ConfigureNotify
             22 => {
@@ -989,5 +1006,17 @@ mod tests {
         let state = x.atom("_NET_WM_STATE");
         x.prop_reply(0x400001, state, &[0; 32]);
         assert!(x.windows[&0x400001].want_full);
+        // Steam kommt dazu und liegt in der Shell vorn: bei X über das Spiel legen
+        ev[8..12].copy_from_slice(&0x600001u32.to_le_bytes());
+        x.inp.extend(&ev);
+        x.process();
+        x.out.clear();
+        x.restack(&[0x400001, 0x600001, 0x999999]);
+        let mut want = vec![12, 0, 5, 0];
+        want.extend(0x600001u32.to_le_bytes());
+        want.extend([0x60, 0, 0, 0]);
+        want.extend(0x400001u32.to_le_bytes());
+        want.extend(0u32.to_le_bytes());
+        assert_eq!(x.out, want);
     }
 }

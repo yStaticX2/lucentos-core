@@ -1995,6 +1995,15 @@ impl Desktop {
         self.damage_window(id);
     }
 
+    /// Fenster von unten nach oben, wie sie zu sehen sind; Verstecktes (minimiert, andere
+    /// Arbeitsfläche, am Schließen) zuunterst. Für XWayland: Klicks gehen an das Fenster, das
+    /// dort oben liegt, nicht an das, das hier vorn ist.
+    pub fn stacking(&self) -> Vec<u32> {
+        let hidden = |w: &&Window| w.minimized || w.closing || w.ws != self.ws;
+        let all = || self.windows.iter().filter(|w| w.popup.is_none());
+        all().filter(hidden).chain(all().filter(|w| !hidden(w))).map(|w| w.id).collect()
+    }
+
     /// Inhaltsbereich eines Fensters (für Popup-Positionen)
     pub fn body_of(&self, id: u32) -> Option<Rect> {
         self.windows.iter().find(|w| w.id == id).map(|w| self.body_rect(w))

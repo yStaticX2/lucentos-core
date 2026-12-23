@@ -530,6 +530,8 @@ struct XState {
     surf: HashMap<u32, u32>,
     /// Zuletzt gesehene Stellen der X-Fenster (Entprellen)
     moves: Vec<(u32, i32, i32)>,
+    /// Zuletzt an XWayland gemeldete Reihenfolge (unten → oben)
+    stack: Vec<u32>,
 }
 
 impl Server {
@@ -2561,6 +2563,15 @@ impl Server {
             }
         }
         self.x.moves = moves;
+        // Reihenfolge: XWayland gibt Klicks dem Fenster, das bei X oben liegt. Ohne das bekam
+        // ein Vollbildspiel die Klicks, obwohl Steam davor zu sehen war.
+        let stack: Vec<u32> = desk.stacking().into_iter().filter_map(|w| self.x_window(w)).collect();
+        if let Some(wm) = &mut self.x.wm {
+            if stack != self.x.stack || std::mem::take(&mut wm.restack_due) {
+                wm.restack(&stack);
+                self.x.stack = stack;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Tastatur
