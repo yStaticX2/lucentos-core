@@ -3,10 +3,12 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
-## 23.12.2026
+## 24.12.2026
 - Neu: Einstellungen → Designs. Ein globales Design stellt Fensterstil, Symbole und Akzentfarbe in einem Klick um. Symbole lassen sich auch einzeln wählen. Das gilt für alle Apps, ob aus Arch, dem AUR oder Flatpak
 - Store: Neue Bereiche „Symbole“ (Papirus, Suru++ Asprómauros, Zafiro, Kora) und „Designs“ (Nordic, Dracula, Catppuccin, Orchis und mehr). Laden, verwenden, wieder entfernen
 - Behoben: Lief ein Spiel im Vollbild, landeten Klicks in Steam oft im Spiel. Jetzt bekommt immer das Fenster den Klick, das vorn zu sehen ist
+
+## 23.12.2026
 - Behoben: Nach dem Einschalten konnte der Ton komplett hängen. Dann starteten Spiele wie Cozy World nicht, das Mikrofon fehlte und die Bildschirmübertragung brach ab
 - Die direkte Bildausgabe für Spiele ist jetzt wirklich aktiv, vorher gab VitreOS beim Einschalten zu früh auf
 - Spiele: Im Vollbild bleiben die Bilder auf der Grafikkarte und gehen ohne Umweg an den Bildschirm. Das entlastet den Prozessor deutlich

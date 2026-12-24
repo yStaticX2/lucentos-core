@@ -1,4 +1,4 @@
-# Designs, Symbole und Steam-Klicks (23.12.2026): Branches `steam-klicks` und `designs`, noch nicht veröffentlicht
+# Beta v0.10.0: Designs, Symbole und Steam-Klicks (24.12.2026)
 
 - Steam-Klicks: XWayland gibt Klicks dem Fenster, das bei X oben liegt; die Shell meldete die Reihenfolge nie. Jetzt `wl.rs` `sync_x` →
   `xwm.rs` `restack` (ConfigureWindow, Nachbar + Above) nach `desktop.rs` `stacking` (Verstecktes zuunterst), neu nach jedem MapRequest.
@@ -18,6 +18,7 @@
 - Vorschau: `lucent-settings --preview bild.png designs|store-designs|store-symbole SCHRIFTEN` (mit `LUCENT_BOX` als Testskript).
 - Geprüft: Tests mit leerem HOME (neu: `design_tests`, `designs::tests`, `aussehen_fuer_fremde_apps`, restack in `anmelden_und_fenster_zuordnen`),
   design.sh mit Test-HOME (Laden aller Einträge im Katalog, Papirus 8 s und rund 250 MB, Vorschauen, Anwenden und Zurücksetzen), Vorschaubilder der drei Seiten, musl-Bau.
+- Testbau 51472653703 (Branch `designs`) grün.
 - Offen: am PC mit echten Apps (Flatpak-GTK-3 über das Portal, Qt-Apps, libadwaita), Steam mit echtem Spiel.
 
 ---
