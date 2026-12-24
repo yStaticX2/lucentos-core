@@ -93,7 +93,7 @@
 
 # Beta v0.8.7: Bilder-App, iCloud-Uploads, WLAN-Grund, leichter Schlaf (22.12.2026): veröffentlicht
 
-- App-Register: `shell/src/register.rs` `register_button`, nur Linksklick, bleibt nach dem Loslassen offen (Test `klicks`).
+- App-Register: `shell/src/register.rs` `register_button`, nur Linksklick, bleibt nach dem Loslassen offen (Test `klicks`). Vom Nutzer am PC bestätigt.
 - Dock: Downloads und Papierkorb nur ein Fenster (`shell/src/desktop.rs` `open_folder`), erkannt am Titel „Dateien – Ordner“ (`window_title`). Test `ordner_im_dock_nur_einmal`.
 - Neue App „Bilder“ `apps/src/pictures.rs` (`lucent-apps bilder [datei]`), „Dateien“ öffnet Bilder damit. `ui/src/photo.rs`: Drehung nach EXIF,
   verkleinerte Fassungen; SVG über `rsvg-convert`, WebP/GIF/HEIC über `ffmpeg` im Container, falls vorhanden. `ui/src/jpeg.rs` liest jetzt progressive JPEGs.
