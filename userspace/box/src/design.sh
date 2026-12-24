@@ -5,7 +5,8 @@
 #   laden ART ADRESSE ORDNER,… herunterladen und nach ~/.local/share legen
 #   weg ART ORDNER,…           vom Store geladene Ordner entfernen
 #   vorschau ORDNER            Beispielsymbole nach ~/.cache/lucent/designs/ORDNER/1..8.png
-#   anwenden SCHEMA GTK SYMBOLE   (- = Standard) für GTK 3/4, libadwaita, Qt/KDE und Flatpak
+#   anwenden SCHEMA GTK SYMBOLE   für GTK 3/4, libadwaita, Qt/KDE und Flatpak
+#                              (- = nie gewählt, nichts anfassen; Adwaita = zurück auf Standard)
 set -u
 ICONS_U="$HOME/.local/share/icons"
 THEMES_U="$HOME/.local/share/themes"
@@ -50,6 +51,13 @@ ini() {
 }
 
 liste() {
+    # Gerade eingestellt, auch von Hand (ohne die Einstellungen)
+    if command -v gsettings > /dev/null; then
+        for k in gtk icon; do
+            v=$(gsettings get org.gnome.desktop.interface $k-theme 2> /dev/null | tr -d "'")
+            printf 'aktiv\t%s\t%s\n' "$k" "$v"
+        done
+    fi
     seen=" "
     for d in "$ICONS_U" "$HOME/.icons" /usr/share/icons; do
         for t in "$d"/*/; do
@@ -106,7 +114,8 @@ laden() {
     echo "Entpackt …"
     mkdir "$tmp/x"
     case "$url" in
-        *.zip) unzip -q "$tmp/paket" -d "$tmp/x" ;;
+        # bsdtar gehört zu pacman und ist immer da, unzip nicht
+        *.zip) bsdtar -xf "$tmp/paket" -C "$tmp/x" ;;
         *) tar -xf "$tmp/paket" -C "$tmp/x" --no-same-owner ;;
     esac || fail "Paket lässt sich nicht entpacken"
     old=$IFS
@@ -203,44 +212,53 @@ vorschau() {
 
 anwenden() {
     gtk=$2 icons=$3
-    ok_name "$gtk" || gtk=""
-    ok_name "$icons" || icons=""
+    ok_name "$gtk" || gtk=-
+    ok_name "$icons" || icons=-
     if [ "$1" = light ]; then s=prefer-light n=0; else s=prefer-dark n=1; fi
-    # Thema nur im Container-System: für Flatpak-Apps eine Kopie in den eigenen Ordner
-    if [ -n "$gtk" ] && ! gtk_theme "$gtk" | grep -q "^$HOME/" && [ -d "/usr/share/themes/$gtk" ]; then
-        mkdir -p "$THEMES_U"
-        cp -r "/usr/share/themes/$gtk" "$THEMES_U/$gtk" 2> /dev/null
-    fi
-    links
     # Portal: Browser, Electron, GTK 4, Qt 6 und alle Flatpak-Apps fragen hier
-    if command -v gsettings > /dev/null; then
-        gsettings set org.gnome.desktop.interface color-scheme $s
-        gsettings set org.gnome.desktop.interface gtk-theme "${gtk:-Adwaita}"
-        gsettings set org.gnome.desktop.interface icon-theme "${icons:-Adwaita}"
-    fi 2> /dev/null
-    # GTK 3 und 4 lesen ihre settings.ini. Ohne Thema bleibt der Name leer: „Adwaita-dark“ gibt
-    # es ohne Zusatzpaket nicht, GTK 3 würde damit wieder hell.
-    for v in 3.0 4.0; do
-        f="$HOME/.config/gtk-$v/settings.ini"
-        ini "$f" Settings gtk-application-prefer-dark-theme $n
-        ini "$f" Settings gtk-theme-name "$gtk"
-        ini "$f" Settings gtk-icon-theme-name "$icons"
-    done
-    # libadwaita kennt keine Themen, lädt aber ~/.config/gtk-4.0/gtk.css: dorthin verweisen
-    c="$HOME/.config/gtk-4.0"
-    for f in gtk.css gtk-dark.css assets; do
-        [ -L "$c/$f" ] && case "$(readlink "$c/$f")" in */themes/*) rm -f "$c/$f" ;; esac
-    done
-    if [ -n "$gtk" ] && [ -f "$THEMES_U/$gtk/gtk-4.0/gtk.css" ]; then
+    gs() { command -v gsettings > /dev/null && gsettings set org.gnome.desktop.interface "$1" "$2" 2> /dev/null; }
+    gs color-scheme $s
+    ini "$HOME/.config/gtk-3.0/settings.ini" Settings gtk-application-prefer-dark-theme $n
+    # Hier noch nie etwas gewählt: von Hand Eingestelltes bleibt, wie es ist
+    [ "$gtk$icons" = -- ] && return 0
+    ini "$HOME/.config/gtk-4.0/settings.ini" Settings gtk-application-prefer-dark-theme $n
+
+    if [ "$gtk" != - ]; then
+        gs gtk-theme "$gtk"
+        # In den Dateien heißt Standard: kein Eintrag. „Adwaita-dark“ gibt es ohne Zusatzpaket
+        # nicht, GTK 3 würde damit wieder hell.
+        [ "$gtk" = Adwaita ] && gtk=""
+        # Thema nur im Container-System: für Flatpak-Apps eine Kopie in den eigenen Ordner
+        if [ -n "$gtk" ] && [ ! -d "$THEMES_U/$gtk" ] && [ ! -d "$HOME/.themes/$gtk" ] && [ -d "/usr/share/themes/$gtk" ]; then
+            mkdir -p "$THEMES_U"
+            cp -r "/usr/share/themes/$gtk" "$THEMES_U/$gtk"
+        fi
+        ini "$HOME/.config/gtk-3.0/settings.ini" Settings gtk-theme-name "$gtk"
+        ini "$HOME/.config/gtk-4.0/settings.ini" Settings gtk-theme-name "$gtk"
+        # libadwaita kennt keine Themen, lädt aber ~/.config/gtk-4.0/gtk.css: dorthin verweisen.
+        # Eigene Dateien des Benutzers bleiben.
+        c="$HOME/.config/gtk-4.0"
         for f in gtk.css gtk-dark.css assets; do
-            [ -e "$THEMES_U/$gtk/gtk-4.0/$f" ] && [ ! -e "$c/$f" ] && ln -s "$THEMES_U/$gtk/gtk-4.0/$f" "$c/$f"
+            [ -L "$c/$f" ] && case "$(readlink "$c/$f")" in "$THEMES_U"/*) rm -f "$c/$f" ;; esac
+            [ -n "$gtk" ] && [ -f "$THEMES_U/$gtk/gtk-4.0/gtk.css" ] && [ -e "$THEMES_U/$gtk/gtk-4.0/$f" ] &&
+                [ ! -e "$c/$f" ] && [ ! -L "$c/$f" ] && ln -s "$THEMES_U/$gtk/gtk-4.0/$f" "$c/$f"
         done
     fi
-    # KDE- und Qt-Apps
-    ini "$HOME/.config/kdeglobals" Icons Theme "$icons"
+    if [ "$icons" != - ]; then
+        gs icon-theme "$icons"
+        [ "$icons" = Adwaita ] && icons=""
+        ini "$HOME/.config/gtk-3.0/settings.ini" Settings gtk-icon-theme-name "$icons"
+        ini "$HOME/.config/gtk-4.0/settings.ini" Settings gtk-icon-theme-name "$icons"
+        ini "$HOME/.config/kdeglobals" Icons Theme "$icons"
+    fi
+    # Qt-Apps folgen GTK, solange etwas gewählt ist (Marke für lucent-box)
     mkdir -p "$HOME/.config/lucent"
-    if [ -n "$gtk$icons" ]; then : > "$HOME/.config/lucent/qt-gtk"; else rm -f "$HOME/.config/lucent/qt-gtk"; fi
-    # Flatpak: Themen und Einstellungen lesen dürfen (einmal reicht, schadet aber nicht)
+    case "$gtk/$icons" in
+        / | -/ | /-) rm -f "$HOME/.config/lucent/qt-gtk"; return 0 ;;
+    esac
+    : > "$HOME/.config/lucent/qt-gtk"
+    links
+    # Flatpak: Themen und Einstellungen lesen dürfen (einmal reicht)
     if command -v flatpak > /dev/null && [ ! -f "$HOME/.config/lucent/flatpak-designs" ]; then
         flatpak override --user --filesystem=~/.themes:ro --filesystem=~/.icons:ro --filesystem=xdg-data/themes:ro --filesystem=xdg-data/icons:ro \
             --filesystem=xdg-config/gtk-3.0:ro --filesystem=xdg-config/gtk-4.0:ro --filesystem=xdg-config/kdeglobals:ro 2> /dev/null &&

@@ -79,6 +79,16 @@ pub fn catalog() -> Vec<Entry> {
 pub struct Installed {
     pub icons: Vec<(String, String, String)>,
     pub gtk: Vec<(String, String)>,
+    /// Gerade eingestellt, auch von Hand: (GTK, Symbole)
+    active: (String, String),
+}
+
+/// Standard ausdrücklich gewählt. Ein leerer Schlüssel heißt: hier noch nie etwas gewählt, dann
+/// lässt lucent-box von Hand eingestellte Themen in Ruhe.
+const STANDARD: &str = "Adwaita";
+
+fn or_standard(s: &str) -> &str {
+    if s.is_empty() { STANDARD } else { s }
 }
 
 fn parse_list(t: &str) -> Installed {
@@ -88,6 +98,8 @@ fn parse_list(t: &str) -> Installed {
         match f.as_slice() {
             ["symbole", dir, name, wo] => v.icons.push((dir.to_string(), name.to_string(), wo.to_string())),
             ["gtk", dir, _, wo] => v.gtk.push((dir.to_string(), wo.to_string())),
+            ["aktiv", "gtk", n] => v.active.0 = n.to_string(),
+            ["aktiv", "icon", n] => v.active.1 = n.to_string(),
             _ => {}
         }
     }
@@ -293,10 +305,17 @@ impl App {
         self.settings.get("appearance.scheme") == "light"
     }
 
-    /// Gerade wirksames Thema (Symbole oder GTK) nach hell/dunkel
+    /// Gerade wirksames Thema (Symbole oder GTK) nach hell/dunkel; "" = Standard
     fn current(&self, key: &str) -> String {
         let l = self.settings.get(&format!("{key}.light")).to_string();
-        if self.light() && !l.is_empty() { l } else { self.settings.get(key).to_string() }
+        let mut v = if self.light() && !l.is_empty() { l } else { self.settings.get(key).to_string() };
+        if v.is_empty() {
+            // Hier nie gewählt: zeigen, was im System eingestellt ist
+            if let Some(h) = self.designs.list() {
+                v = if key == "appearance.gtk" { h.active.0.clone() } else { h.active.1.clone() };
+            }
+        }
+        if v == STANDARD { String::new() } else { v }
     }
 
     fn design_active(&self, e: &Entry) -> bool {
@@ -330,9 +349,9 @@ impl App {
                 let gtk_l = if dark.is_empty() || light.is_empty() { "" } else { light };
                 let mut kv = vec![
                     ("appearance.design", id_v),
-                    ("appearance.gtk", gtk),
+                    ("appearance.gtk", or_standard(gtk)),
                     ("appearance.gtk.light", gtk_l),
-                    ("appearance.icons", icons.as_str()),
+                    ("appearance.icons", or_standard(&icons)),
                     ("appearance.icons.light", if icons_l == icons { "" } else { icons_l.as_str() }),
                     ("appearance.scheme", scheme),
                 ];
@@ -341,8 +360,8 @@ impl App {
                 }
                 self.set_all(&kv);
             }
-            Action::IconsUse(dir) => self.set_all(&[("appearance.icons", &dir), ("appearance.icons.light", ""), ("appearance.design", "")]),
-            Action::GtkUse(dir) => self.set_all(&[("appearance.gtk", &dir), ("appearance.gtk.light", ""), ("appearance.design", "")]),
+            Action::IconsUse(dir) => self.set_all(&[("appearance.icons", or_standard(&dir)), ("appearance.icons.light", ""), ("appearance.design", "")]),
+            Action::GtkUse(dir) => self.set_all(&[("appearance.gtk", or_standard(&dir)), ("appearance.gtk.light", ""), ("appearance.design", "")]),
             Action::DesignStore(icons) => {
                 let me = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/bin/lucent-settings".into());
                 let _ = Command::new(me).args(["store", if icons { "symbole" } else { "designs" }]).stdin(Stdio::null()).spawn();
@@ -358,7 +377,7 @@ impl App {
         let mut kv: Vec<(&str, &str)> = Vec::new();
         for k in ["appearance.gtk", "appearance.gtk.light", "appearance.icons", "appearance.icons.light"] {
             if e.dirs.iter().any(|d| d == self.settings.get(k)) {
-                kv.push((k, ""));
+                kv.push((k, if k.ends_with(".light") { "" } else { STANDARD }));
             }
         }
         if self.settings.get("appearance.design") == id {
@@ -651,7 +670,12 @@ mod tests {
         assert_eq!(a.current("appearance.icons"), "Suru++-Asprómauros");
         // Zurück zum Grunddesign
         a.design_action(Action::DesignUse("standard".into()));
-        assert!(g(&a, "appearance.gtk").is_empty() && g(&a, "appearance.icons").is_empty());
-        assert!(a.design_active(&a.designs.entry("standard").unwrap()));
+        assert_eq!((g(&a, "appearance.gtk"), g(&a, "appearance.icons")), ("Adwaita".into(), "Adwaita".into()));
+        let std = a.designs.entry("standard").unwrap();
+        assert!(a.design_active(&std));
+        // Nie etwas gewählt, aber Papirus von Hand eingestellt: so auch anzeigen
+        a.set_all(&[("appearance.gtk", ""), ("appearance.icons", "")]);
+        a.designs.have = Some(Ok(parse_list("aktiv\tgtk\tAdwaita\naktiv\ticon\tPapirus-Dark\n")));
+        assert!(!a.design_active(&std) && a.current("appearance.icons") == "Papirus-Dark");
     }
 }

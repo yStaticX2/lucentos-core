@@ -2301,7 +2301,7 @@ fn main() {
         }
         "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
         "design" => std::process::exit(design_command(root, apps, &u, &rest)),
-        // theme dark|light [GTK-Thema] [Symbolthema] („-“ = Standard)
+        // theme dark|light [GTK-Thema] [Symbolthema] („-“ = nie gewählt, „Adwaita“ = Standard)
         "theme" => {
             if !ready(root) {
                 return;
@@ -2314,7 +2314,7 @@ fn main() {
             let code = design_script(&u, &["anwenden", scheme, gtk, icons]);
             // Startmenü und Dock: Symbole aus dem Thema, sobald es sich ändert
             let mark = Path::new(INSIDE_APPS).join(".symbole");
-            let want = if icons == "-" { String::new() } else { format!("{icons}\n{}", u.home) };
+            let want = if matches!(icons, "-" | "Adwaita") { String::new() } else { format!("{icons}\n{}", u.home) };
             if std::fs::read_to_string(&mark).unwrap_or_default() != want {
                 let _ = if want.is_empty() { std::fs::remove_file(&mark) } else { std::fs::write(&mark, &want) };
                 export_apps("/", INSIDE_APPS);
@@ -2541,5 +2541,31 @@ mod design_tests {
         assert!(f.ends_with("firefox.svg") && !f.contains("/16x16/"), "{f}");
         assert!(t.find("../../etc/passwd").is_none());
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Nie etwas gewählt („-“): Von Hand eingestellte Symbole überstehen den Start der Shell
+    #[test]
+    fn eigene_einstellung_bleibt() {
+        let home = std::env::temp_dir().join(format!("anwenden-{}", std::process::id()));
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Attrappen: Der Test darf die echte Sitzung nicht umstellen
+        for p in ["gsettings", "flatpak"] {
+            std::fs::write(bin.join(p), "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(bin.join(p), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let ini = home.join(".config/gtk-3.0/settings.ini");
+        std::fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        std::fs::write(&ini, "[Settings]\ngtk-icon-theme-name=Papirus-Dark\n").unwrap();
+        let go = |a: [&str; 3]| {
+            let ok = Command::new("sh").args(["-c", DESIGN, "design", "anwenden"]).args(a).env("HOME", &home).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).status().unwrap().success();
+            assert!(ok);
+            std::fs::read_to_string(&ini).unwrap()
+        };
+        assert!(go(["dark", "-", "-"]).contains("gtk-icon-theme-name=Papirus-Dark"));
+        assert!(!home.join(".config/kdeglobals").exists());
+        assert!(go(["dark", "-", "kora"]).contains("gtk-icon-theme-name=kora"));
+        assert!(!go(["dark", "Adwaita", "Adwaita"]).contains("theme-name"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

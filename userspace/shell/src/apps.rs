@@ -214,7 +214,7 @@ pub fn launch(exec: &str) {
     }
 }
 
-/// Aussehen fremder Apps: „dark|light GTK-Thema Symbolthema“ („-“ = Standard). Namen mit
+/// Aussehen fremder Apps: „dark|light GTK-Thema Symbolthema“ („-“ = nie gewählt). Namen mit
 /// Leerzeichen oder Pfad gehen nicht durch (launch trennt an Leerzeichen).
 pub fn look(s: &lucent_ui::settings::Settings) -> String {
     let name = |k: &str| {
