@@ -1,4 +1,4 @@
-# Beta v0.11.0: Symbolpakete, Dateien, Laufwerke, Steam-Ruckler (25.12.2026): Branch `icons-laufwerke`, noch nicht veröffentlicht
+# Beta v0.11.0: Symbolpakete, Dateien, Laufwerke, Steam-Ruckler (25.12.2026)
 
 - Steam-Ruckler: `close()` auf ein evdev-Gerät wartet im Kernel rund 20 ms, je Gerät und im Hauptfaden der Shell. Legt ein Programm einen virtuellen Controller an
   (Steam Input), stand das Bild nachgestellt 378 und 394 ms. Jetzt schließt `shell/src/input.rs` `close_later` im Hintergrund, Geräte ohne Nutzen für die Shell werden gemerkt (`ignored`).
@@ -16,6 +16,7 @@
 - Windows: Dateisystem „Windows“ legt EFI (300 MB), MSR (16 MB) und NTFS in einem Zug an, vorhandene EFI und MSR werden mitbenutzt, nur GPT. Aus einer Windows-ISO wird ein Stick
   mit FAT32 (nur UEFI); `install.wim` über 4 GB zerlegt wimlib. Dateien kommen über 7z, weil Windows-ISOs UDF sind.
 - `mkfs.ntfs` liegt bei Arch in `ntfsprogs`, nicht mehr in `ntfs-3g`.
+- Testbau 51860056020 (Branch `icons-laufwerke`) grün, danach über `main` veröffentlicht.
 - Geprüft: 248 Tests mit leerem HOME, Partitionieren und ISO-Zerlegen an Abbilddateien (`LUCENT_WIMLIB=…/wimlib-imagex` für den Teil mit wimlib), mkfs-Aufrufe an Dateien, Vorschaubilder hell und dunkel, musl-Bau.
 - Offen: Laufwerke an echter Hardware (Auswerfen, Neueinlesen, Formatieren als root), eine echte Windows-ISO samt Start davon, pacman-Hook und Flatpak-Erkennung im fertigen System,
   Steam am PC. Die Shell zeigt alle ~5 s eine Spitze von 14 bis 19 ms, Ursache unbekannt.
