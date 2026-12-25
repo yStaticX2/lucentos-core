@@ -15,7 +15,7 @@ pub struct Entry {
     pub mtime: i64,
 }
 
-/// Ordnerinhalt: Ordner zuerst, dann alphabetisch (ohne Groß/klein)
+/// Ordnerinhalt, unsortiert: Die Reihenfolge bestimmt die Ansicht (view.rs)
 pub fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
     let mut v = Vec::new();
     for e in std::fs::read_dir(dir)?.flatten() {
@@ -25,7 +25,6 @@ pub fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
         }
         v.extend(entry(e.path(), name));
     }
-    v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(v)
 }
 
@@ -153,7 +152,7 @@ pub fn icon_for(e: &Entry) -> Icon {
 }
 
 /// Für den eigenen Texteditor? Bekannte Endungen; ohne Endung entscheidet der Inhalt
-fn is_text(p: &Path) -> bool {
+pub fn is_text(p: &Path) -> bool {
     const EXT: [&str; 30] = ["txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "yaml", "yml", "json", "xml", "csv", "sh", "rs", "py", "js", "ts", "c", "h", "cpp", "css", "lua", "java", "go", "nfo", "srt", "tex", "diff", "service"];
     match p.extension() {
         Some(e) => EXT.contains(&e.to_string_lossy().to_lowercase().as_str()),
@@ -168,7 +167,7 @@ fn is_text(p: &Path) -> bool {
 /// Datei mit einem Programm aus dem Arch-Container öffnen (xdg-open, falls installiert)
 pub fn open_with_app(p: &Path) -> Result<String, String> {
     if is_text(p) {
-        return std::process::Command::new("/bin/lucent-apps").arg("text").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "dem Texteditor".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
+        return edit_text(p);
     }
     if lucent_ui::photo::readable(p) {
         return std::process::Command::new("/bin/lucent-apps").arg("bilder").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "Bilder".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
@@ -223,9 +222,51 @@ impl Job {
 
     pub fn extract(p: PathBuf) -> Job {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if pack::archive::kind(&name).is_none() {
+            return Job::spawn(format!("Entpacke „{name}“"), move || unpack_foreign(&p));
+        }
         Job::spawn(format!("Entpacke „{name}“"), move || match pack::archive::unpack(&p) {
             Ok(dest) => Ok(format!("Entpackt nach „{}“", dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
             Err(e) => Err(format!("Entpacken fehlgeschlagen: {e}")),
+        })
+    }
+
+    /// Alles zusammen in ein ZIP-Archiv neben dem ersten Objekt
+    pub fn compress(src: Vec<PathBuf>) -> Job {
+        Job::spawn(format!("Komprimiere {}", n_obj(src.len())), move || {
+            let dir = src.first().and_then(|p| p.parent()).ok_or("nichts ausgewählt")?;
+            let stem = match src.as_slice() {
+                [p] if p.is_dir() => p.file_name(),
+                [p] => p.file_stem(),
+                _ => None,
+            };
+            let to = free_file(dir, &stem.map_or("Archiv".into(), |s| s.to_string_lossy().into_owned()), ".zip");
+            let mut c = container("bsdtar");
+            c.args(["--format", "zip", "-cf"]).arg(&to);
+            for s in &src {
+                let (Some(d), Some(n)) = (s.parent(), s.file_name()) else { continue };
+                // „./“ davor: Namen wie „-x“ oder „@y“ wären sonst Befehle
+                c.arg("-C").arg(d).arg(Path::new(".").join(n));
+            }
+            match output(c) {
+                Ok(_) => Ok(format!("Archiv „{}“ angelegt", name_of(&to))),
+                Err(e) => {
+                    // Das halbe Archiv stammt von hier
+                    let _ = std::fs::remove_file(&to);
+                    Err(format!("Komprimieren fehlgeschlagen: {e}"))
+                }
+            }
+        })
+    }
+
+    /// Archiv oder Ordner als Symbolpaket für das ganze System übernehmen
+    pub fn icon_pack(p: PathBuf) -> Job {
+        Job::spawn("Übernehme Symbolpaket".into(), move || {
+            let mut c = std::process::Command::new(boxed());
+            c.args(["design", "importieren"]).arg(&p);
+            let t = output(c)?;
+            let n = t.lines().rev().find_map(|l| l.split_once('\t')).map(|x| x.1.to_string()).ok_or("Darin war kein Paket")?;
+            Ok(format!("„{n}“ ist da – auswählen unter Einstellungen → Designs"))
         })
     }
 
@@ -314,6 +355,82 @@ impl Job {
             Ok(format!("{} gelöscht", n_obj(src.len())))
         })
     }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn boxed() -> String {
+    std::env::var("LUCENT_BOX").unwrap_or_else(|_| "/bin/lucent-box".into())
+}
+
+/// Programm aus dem Arch-Container
+fn container(prog: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(boxed());
+    c.args(["run", prog]);
+    c
+}
+
+/// Ausgabe eines Programms oder die letzte Zeile seiner Fehlermeldung
+fn output(mut c: std::process::Command) -> Result<String, String> {
+    let o = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("Der Arch-Container antwortet nicht ({e})"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let e = String::from_utf8_lossy(&o.stderr);
+    Err(e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unbekannter Fehler").trim_start_matches("lucent-box: ").to_string())
+}
+
+/// „Name.zip“, sonst „Name 2.zip“ …: Die Endung bleibt hinten
+pub fn free_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let p = dir.join(format!("{stem}{ext}"));
+    if std::fs::symlink_metadata(&p).is_err() {
+        return p;
+    }
+    (2..).map(|i| dir.join(format!("{stem} {i}{ext}"))).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap()
+}
+
+/// Lässt sich das entpacken (selbst oder mit bsdtar aus dem Container)?
+pub fn archive(name: &str) -> bool {
+    pack::archive::kind(name).is_some() || pack::archive::unsupported(name)
+}
+
+/// 7z, rar, xz und bz2 kann bsdtar; es bleibt von selbst im Zielordner
+fn unpack_foreign(p: &Path) -> Result<String, String> {
+    let name = name_of(p);
+    let low = name.to_ascii_lowercase();
+    let end = [".tar.xz", ".tar.bz2", ".tar.lz", ".tar.lzma"].iter().find(|e| low.ends_with(**e)).map_or_else(|| name.rfind('.').unwrap_or(name.len()), |e| name.len() - e.len());
+    let dest = pack::archive::free_name(p.parent().unwrap_or(Path::new("/")), &name[..end]);
+    std::fs::create_dir(&dest).map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
+    let mut c = container("bsdtar");
+    c.arg("-xf").arg(p).arg("-C").arg(&dest);
+    match output(c) {
+        Ok(_) => Ok(format!("Entpackt nach „{}“", name_of(&dest))),
+        Err(e) => {
+            // Nur wenn er leer geblieben ist
+            let _ = std::fs::remove_dir(&dest);
+            Err(format!("Entpacken fehlgeschlagen: {e}"))
+        }
+    }
+}
+
+/// Liegt darin ein Symbolthema? Archive lassen sich erst beim Übernehmen prüfen
+pub fn maybe_icon_pack(e: &Entry) -> bool {
+    if e.dir { e.path.join("index.theme").is_file() } else { archive(&e.name) }
+}
+
+/// Terminal in einem Ordner öffnen
+pub fn terminal(dir: &Path) -> Result<(), String> {
+    let mut c = std::process::Command::new("/bin/lucent-term").current_dir(dir).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("Terminal: {e}"))?;
+    std::thread::spawn(move || c.wait());
+    Ok(())
+}
+
+pub fn edit_text(p: &Path) -> Result<String, String> {
+    let mut c = std::process::Command::new("/bin/lucent-apps").arg("text").arg(p).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("Öffnen fehlgeschlagen: {e}"))?;
+    std::thread::spawn(move || c.wait());
+    Ok("dem Texteditor".into())
 }
 
 fn n_obj(n: usize) -> String {

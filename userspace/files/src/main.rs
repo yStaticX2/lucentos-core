@@ -11,6 +11,7 @@ mod fsops;
 mod portal;
 mod search;
 mod tray;
+mod view;
 
 use lucent_pack as pack;
 
@@ -30,9 +31,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
+use view::{Sort, Thumbs, View};
 
-const W: i32 = 880;
-const H: i32 = 580;
+const W: i32 = 1020;
+const H: i32 = 620;
 const SIDE_W: f32 = 190.0;
 const BAR_H: f32 = 52.0;
 const ROW_H: f32 = 34.0;
@@ -43,6 +45,8 @@ const ADDR_H: f32 = 44.0;
 /// Zusätzliche Zeile im Auswahlfenster (Name, Dateityp, Knöpfe)
 const PICK_H: f32 = 48.0;
 const MENU_W: f32 = 270.0;
+/// Vorschauspalte rechts
+const PANE_W: f32 = 250.0;
 
 /// Zeichenfläche in logischen Pixeln (wie in den Einstellungen)
 struct Sc<'a> {
@@ -89,6 +93,11 @@ enum Hit {
     Restore,
     Row(usize),
     Empty,
+    /// Spaltenkopf: danach sortieren
+    Sort(Sort),
+    /// Liste oder Symbole, Menü „Ansicht“
+    Layout,
+    View,
     /// Teil des Pfads in der Adressleiste
     Crumb(usize),
     Address,
@@ -116,6 +125,8 @@ struct Place {
     icon: Icon,
     /// Eingestecktes Laufwerk: Gerät und ob es eingehängt ist
     dev: Option<(String, bool)>,
+    /// Selbst angehefteter Ordner
+    star: bool,
 }
 
 /// Was Menü und Tastenkürzel auslösen
@@ -141,6 +152,28 @@ enum Act {
     Hidden,
     Props,
     PlaceProps(usize),
+    Invert,
+    NewFile,
+    Terminal,
+    Editor,
+    Compress,
+    Link,
+    IconPack,
+    Star,
+    Unstar(usize),
+    /// Ansicht: Menü und seine Schalter
+    ViewMenu,
+    Grid(bool),
+    Zoom(usize),
+    SortBy(Sort),
+    Reverse,
+    FoldersFirst,
+    Thumbs,
+    Pane,
+    /// Große Vorschau (Leertaste)
+    Peek,
+    Endings,
+    OneClick,
     Line,
 }
 
@@ -317,6 +350,8 @@ struct Edit {
     target: Option<usize>,
     text: String,
     caret: Caret,
+    /// Neu wird eine leere Datei statt eines Ordners
+    file: bool,
 }
 
 impl Edit {
@@ -326,7 +361,7 @@ impl Edit {
             Some(p) if p > 0 && target.is_some() => p,
             _ => text.len(),
         };
-        Edit { target, caret: Caret { pos: end, anchor: 0 }, text }
+        Edit { target, caret: Caret { pos: end, anchor: 0 }, text, file: false }
     }
 }
 
@@ -344,6 +379,14 @@ struct DialogView {
     rows: Vec<(&'static str, String)>,
     ask: bool,
     replace: bool,
+}
+
+/// Text und Angaben der gezeigten Vorschau
+struct Peek {
+    path: PathBuf,
+    mtime: i64,
+    lines: Vec<String>,
+    note: String,
 }
 
 struct App {
@@ -366,7 +409,26 @@ struct App {
     entries: Vec<Entry>,
     selected: Vec<usize>,
     anchor: Option<usize>,
-    show_hidden: bool,
+    view: View,
+    /// Ansicht auf der Platte merken (nicht in Tests und Vorschaubildern)
+    keep: bool,
+    thumbs: Thumbs,
+    /// Große Bilder für die Vorschau: nur wenige, sie brauchen viel Speicher
+    big: Thumbs,
+    peek: Option<Peek>,
+    peeking: bool,
+    /// Zurückgegangene Ordner für „Vorwärts“
+    forward: Vec<PathBuf>,
+    /// Freier Platz in diesem Ordner
+    free: Option<u64>,
+    /// Getippte Anfangsbuchstaben springen zur Datei
+    typed: (String, Option<Instant>),
+    /// Ein Klick öffnet: diese Zeile beim Loslassen
+    tap: Option<usize>,
+    /// Breite der Liste und Verschiebung der Seitenleiste
+    list_w: f32,
+    side: f32,
+    side_max: f32,
     /// Gezeigte Scrollposition. Wer sie direkt setzt, springt; das Mausrad gleitet über `glide`
     scroll: f32,
     glide: lucent_ui::anim::Scroller,
@@ -430,15 +492,15 @@ impl App {
         for d in ["Dokumente", "Downloads", "Bilder"] {
             let _ = std::fs::create_dir_all(h.join(d));
         }
-        let mut places = vec![Place { name: "Persönlich".into(), path: h.clone(), icon: Icon::Home, dev: None }];
+        let mut places = vec![Place { name: "Persönlich".into(), path: h.clone(), icon: Icon::Home, dev: None, star: false }];
         for (d, icon) in [("Schreibtisch", Icon::Desktop), ("Dokumente", Icon::Doc), ("Downloads", Icon::Download), ("Bilder", Icon::Image), ("Musik", Icon::Music), ("Videos", Icon::Video)] {
             if h.join(d).is_dir() {
-                places.push(Place { name: d.into(), path: h.join(d), icon, dev: None });
+                places.push(Place { name: d.into(), path: h.join(d), icon, dev: None, star: false });
             }
         }
         // iCloud Drive (rclone im Arch-Container, `lucent-box icloud`); immer da, damit man es findet
-        places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud, dev: None });
-        places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash, dev: None });
+        places.push(Place { name: "iCloud Drive".into(), path: h.join("iCloud"), icon: Icon::Cloud, dev: None, star: false });
+        places.push(Place { name: "Papierkorb".into(), path: trash_dir(), icon: Icon::Trash, dev: None, star: false });
         let mut a = App {
             k: 1.0,
             springs: Springs::default(),
@@ -457,7 +519,19 @@ impl App {
             entries: Vec::new(),
             selected: Vec::new(),
             anchor: None,
-            show_hidden: false,
+            view: View::default(),
+            keep: false,
+            thumbs: Thumbs::new(300),
+            big: Thumbs::new(6),
+            peek: None,
+            peeking: false,
+            forward: Vec::new(),
+            free: None,
+            typed: (String::new(), None),
+            tap: None,
+            list_w: W as f32 - SIDE_W - 28.0,
+            side: 0.0,
+            side_max: 0.0,
             scroll: 0.0,
             glide: Default::default(),
             glide_at: 0.0,
@@ -507,7 +581,7 @@ impl App {
         let gone: Vec<PathBuf> = self.places.iter().filter(|p| matches!(p.dev, Some((_, true)))).map(|p| p.path.clone()).filter(|p| !v.iter().any(|m| m.mount.as_ref() == Some(p))).collect();
         self.places.retain(|p| p.dev.is_none());
         for m in &v {
-            self.places.push(Place { name: m.name.clone(), path: m.mount.clone().unwrap_or_default(), icon: Icon::Usb, dev: Some((m.dev.clone(), m.mount.is_some())) });
+            self.places.push(Place { name: m.name.clone(), path: m.mount.clone().unwrap_or_default(), icon: Icon::Usb, dev: Some((m.dev.clone(), m.mount.is_some())), star: false });
         }
         self.dirty = true;
         if gone.iter().any(|g| self.cwd.starts_with(g)) {
@@ -543,6 +617,167 @@ impl App {
         }
         self.history.retain(|h| !h.starts_with(&path));
         self.ask_medium(dev, false);
+    }
+
+    /// Ansicht übernehmen und merken
+    fn set_view(&mut self, v: View) {
+        if v == self.view {
+            return;
+        }
+        let old = std::mem::replace(&mut self.view, v);
+        if self.keep {
+            if let Err(e) = self.view.save() {
+                self.status = Some((format!("Die Ansicht lässt sich nicht merken: {e}"), false));
+            }
+        }
+        if old.stars != self.view.stars {
+            self.set_stars();
+        }
+        if (old.grid, old.zoom) != (self.view.grid, self.view.zoom) {
+            // Andere Anordnung: weich überblenden, das Markierte bleibt im Bild
+            self.springs.forget("z:");
+            self.way = 0.0;
+            let ms = self.ms(260);
+            self.springs.start("ordner", 0.0, 1.0, ticks(), ms, anim::FLUID);
+            self.scroll = 0.0;
+            if let Some(&i) = self.selected.first() {
+                self.keep_visible(i);
+            }
+        }
+        if old.hidden != self.view.hidden {
+            self.reload();
+        } else {
+            self.resort();
+        }
+        self.dirty = true;
+    }
+
+    /// Favoriten zwischen die festen Orte und die Geräte setzen
+    fn set_stars(&mut self) {
+        self.places.retain(|p| !p.star);
+        let at = self.places.iter().position(|p| p.dev.is_some()).unwrap_or(self.places.len());
+        for (i, p) in self.view.stars.iter().enumerate() {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "System".into());
+            self.places.insert(at + i, Place { name, path: p.clone(), icon: Icon::Star, dev: None, star: true });
+        }
+        self.dirty = true;
+    }
+
+    /// Neu ordnen; Markiertes bleibt markiert
+    fn resort(&mut self) {
+        let keep: std::collections::HashSet<PathBuf> = self.sel_paths().into_iter().collect();
+        let anchor = self.anchor.and_then(|i| self.entries.get(i)).map(|e| e.path.clone());
+        self.view.sort(&mut self.entries);
+        self.selected = (0..self.entries.len()).filter(|&i| keep.contains(&self.entries[i].path)).collect();
+        self.anchor = anchor.and_then(|p| self.entries.iter().position(|e| e.path == p));
+        self.last_click = None;
+        self.dirty = true;
+    }
+
+    /// Steht vor diesem Menüpunkt ein Haken? None = kein Schalter
+    fn checked(&self, a: Act) -> Option<bool> {
+        let v = &self.view;
+        Some(match a {
+            Act::Grid(g) => v.grid == g,
+            Act::Zoom(z) => v.zoom == z,
+            Act::SortBy(s) => v.sort == s,
+            Act::Reverse => v.reverse,
+            Act::FoldersFirst => v.folders_first,
+            Act::Hidden => v.hidden,
+            Act::Thumbs => v.thumbs,
+            Act::Pane => v.pane,
+            Act::Endings => v.endings,
+            Act::OneClick => v.one_click,
+            _ => return None,
+        })
+    }
+
+    fn view_menu(&mut self) {
+        let line = ("", "", Act::Line, false);
+        let grid = self.view.grid;
+        let (x, y) = self.pointer;
+        self.menu = Some(Menu {
+            x,
+            y,
+            items: vec![
+                ("Liste", "Strg+1", Act::Grid(false), true),
+                ("Symbole", "Strg+2", Act::Grid(true), true),
+                line,
+                ("Kleine Symbole", "Strg+-", Act::Zoom(0), grid),
+                ("Mittlere Symbole", "", Act::Zoom(1), grid),
+                ("Große Symbole", "Strg++", Act::Zoom(2), grid),
+                line,
+                ("Nach Name", "", Act::SortBy(Sort::Name), true),
+                ("Nach Größe", "", Act::SortBy(Sort::Size), true),
+                ("Nach Änderung", "", Act::SortBy(Sort::Date), true),
+                ("Nach Art", "", Act::SortBy(Sort::Kind), true),
+                ("Umgekehrt", "", Act::Reverse, true),
+                line,
+                ("Ordner zuerst", "", Act::FoldersFirst, true),
+                ("Vorschaubilder", "", Act::Thumbs, true),
+                ("Vorschauspalte", "Strg+P", Act::Pane, true),
+                ("Dateiendungen", "", Act::Endings, true),
+                ("Versteckte Dateien", "Strg+H", Act::Hidden, true),
+                ("Mit einem Klick öffnen", "", Act::OneClick, true),
+            ],
+        });
+        self.dirty = true;
+    }
+
+    /// Kacheln nebeneinander (Liste: 1)
+    fn cols(&self) -> usize {
+        if self.view.grid { ((self.list_w / self.view.tile().0) as usize).max(1) } else { 1 }
+    }
+
+    /// Lage in der Liste, gezählt ab ihrer linken oberen Ecke: x, y, Breite, Höhe
+    fn cell(&self, i: usize) -> (f32, f32, f32, f32) {
+        if !self.view.grid {
+            return (0.0, i as f32 * ROW_H, self.list_w, ROW_H);
+        }
+        let (n, (_, h)) = (self.cols(), self.view.tile());
+        // Restbreite gleichmäßig verteilen
+        let w = self.list_w / n as f32;
+        ((i % n) as f32 * w, (i / n) as f32 * h + 4.0, w, h)
+    }
+
+    fn content_h(&self, n: usize) -> f32 {
+        if n == 0 {
+            return 0.0;
+        }
+        let c = self.cell(n - 1);
+        c.1 + c.3 + 8.0
+    }
+
+    fn back(&mut self) {
+        if let Some(p) = self.history.pop() {
+            let from = self.cwd.clone();
+            self.go(p, false);
+            self.forward.push(from);
+        }
+    }
+
+    fn ahead(&mut self) {
+        if let Some(p) = self.forward.pop() {
+            let rest = std::mem::take(&mut self.forward);
+            self.go(p, true);
+            self.forward = rest;
+        }
+    }
+
+    /// Anfangsbuchstaben tippen: zur ersten passenden Datei springen
+    fn type_ahead(&mut self, c: char) {
+        let now = Instant::now();
+        if self.typed.1.is_none_or(|t| now.duration_since(t).as_millis() > 900) {
+            self.typed.0.clear();
+        }
+        self.typed.1 = Some(now);
+        self.typed.0.extend(c.to_lowercase());
+        let want = &self.typed.0;
+        if let Some(i) = self.entries.iter().position(|e| e.name.to_lowercase().starts_with(want.as_str())) {
+            self.selected = vec![i];
+            self.anchor = Some(i);
+            self.keep_visible(i);
+        }
     }
 
     /// Höhe unter der Liste
@@ -727,7 +962,7 @@ impl App {
         self.dirty = true;
         let sel = self.sel_paths();
         // Eine Arbeit nach der anderen
-        if self.job.is_some() && matches!(a, Act::Extract | Act::Paste | Act::Duplicate | Act::Rename | Act::Trash | Act::Delete | Act::Restore | Act::EmptyTrash | Act::NewFolder) {
+        if self.job.is_some() && matches!(a, Act::Extract | Act::Paste | Act::Duplicate | Act::Rename | Act::Trash | Act::Delete | Act::Restore | Act::EmptyTrash | Act::NewFolder | Act::NewFile | Act::Compress | Act::Link | Act::IconPack) {
             return;
         }
         match a {
@@ -744,7 +979,7 @@ impl App {
             Act::OpenPlace(i) => self.open_place(i),
             Act::Eject(i) => self.eject(i),
             Act::Extract => {
-                if let Some(p) = sel.into_iter().find(|p| pack::archive::kind(&p.to_string_lossy()).is_some()) {
+                if let Some(p) = sel.into_iter().find(|p| fsops::archive(&p.to_string_lossy())) {
                     self.start(Job::extract(p));
                 }
             }
@@ -773,16 +1008,86 @@ impl App {
                 self.selected.clear();
             }
             Act::EmptyTrash => self.ask_delete(self.entries.iter().map(|e| e.path.clone()).collect()),
-            Act::NewFolder if !self.in_trash() => {
+            Act::NewFolder | Act::NewFile if !self.in_trash() => {
                 self.close_find();
                 self.selected.clear();
-                self.edit = Some(Edit::new(None, pack::archive::free_name(&self.cwd, "Neuer Ordner").file_name().unwrap().to_string_lossy().into_owned()));
+                let file = a == Act::NewFile;
+                let free = if file { fsops::free_file(&self.cwd, "Neue Datei", ".txt") } else { pack::archive::free_name(&self.cwd, "Neuer Ordner") };
+                let mut e = Edit::new(None, free.file_name().unwrap().to_string_lossy().into_owned());
+                e.file = file;
+                if file {
+                    e.caret.pos = e.text.len() - ".txt".len();
+                }
+                self.edit = Some(e);
                 self.scroll = 0.0;
             }
             Act::SelectAll => self.selected = (0..self.entries.len()).collect(),
-            Act::Hidden => {
-                self.show_hidden = !self.show_hidden;
+            Act::Invert => self.selected = (0..self.entries.len()).filter(|i| !self.selected.contains(i)).collect(),
+            Act::Terminal => {
+                // Auf einem Ordner: dort, sonst im offenen
+                let dir = sel.first().filter(|p| sel.len() == 1 && p.is_dir()).cloned().unwrap_or_else(|| self.cwd.clone());
+                if let Err(e) = fsops::terminal(&dir) {
+                    self.status = Some((e, false));
+                }
+            }
+            Act::Editor => {
+                if let Some(p) = sel.first() {
+                    self.status = Some(fsops::edit_text(p).map_or_else(|e| (e, false), |a| (format!("Geöffnet mit {a}"), true)));
+                }
+            }
+            Act::Compress if !sel.is_empty() => self.start(Job::compress(sel)),
+            Act::IconPack => {
+                if let Some(p) = sel.into_iter().next() {
+                    self.start(Job::icon_pack(p));
+                }
+            }
+            Act::Link if !sel.is_empty() && !self.in_trash() => {
+                let mut res = Ok(());
+                for p in &sel {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let to = pack::archive::free_name(p.parent().unwrap_or(&self.cwd), &format!("Verknüpfung mit {name}"));
+                    res = res.and(std::os::unix::fs::symlink(p, to));
+                }
+                self.status = Some(match res {
+                    Ok(()) => (format!("Verknüpfung mit {} angelegt", count(sel.len())), true),
+                    Err(e) => (format!("Verknüpfung: {e}"), false),
+                });
                 self.reload();
+            }
+            Act::Star => {
+                let dirs = if sel.is_empty() { vec![self.cwd.clone()] } else { sel };
+                let mut v = self.view.clone();
+                for d in dirs.into_iter().filter(|d| d.is_dir()) {
+                    if !v.stars.contains(&d) && v.stars.len() < view::STARS {
+                        v.stars.push(d);
+                    }
+                }
+                self.set_view(v);
+            }
+            Act::Unstar(i) => {
+                if let Some(p) = self.places.get(i).filter(|p| p.star).map(|p| p.path.clone()) {
+                    let mut v = self.view.clone();
+                    v.stars.retain(|s| *s != p);
+                    self.set_view(v);
+                }
+            }
+            Act::ViewMenu => self.view_menu(),
+            Act::Peek => self.peeking = !self.peeking && self.shown().is_some(),
+            Act::Hidden | Act::Grid(_) | Act::Zoom(_) | Act::SortBy(_) | Act::Reverse | Act::FoldersFirst | Act::Thumbs | Act::Pane | Act::Endings | Act::OneClick => {
+                let mut v = self.view.clone();
+                match a {
+                    Act::Grid(g) => v.grid = g,
+                    Act::Zoom(z) => v.zoom = z.min(view::EDGES.len() - 1),
+                    Act::SortBy(s) => v.sort = s,
+                    Act::Reverse => v.reverse = !v.reverse,
+                    Act::FoldersFirst => v.folders_first = !v.folders_first,
+                    Act::Thumbs => v.thumbs = !v.thumbs,
+                    Act::Pane => v.pane = !v.pane,
+                    Act::Endings => v.endings = !v.endings,
+                    Act::OneClick => v.one_click = !v.one_click,
+                    _ => v.hidden = !v.hidden,
+                }
+                self.set_view(v);
             }
             Act::Props => self.properties(if sel.is_empty() { vec![self.cwd.clone()] } else { sel }),
             Act::PlaceProps(i) => {
@@ -805,6 +1110,9 @@ impl App {
                 if let Some((_, m)) = p.dev {
                     v.push(("Auswerfen", "", Act::Eject(i), m));
                 }
+                if p.star {
+                    v.push(("Aus Favoriten entfernen", "", Act::Unstar(i), true));
+                }
                 if p.path == trash_dir() {
                     v.push(("Eigenschaften", "", Act::PlaceProps(i), true));
                 } else {
@@ -820,12 +1128,26 @@ impl App {
                 ("Eigenschaften", "Alt+Enter", Act::Props, true),
             ],
             Hit::Row(_) => {
-                let mut v = vec![("Öffnen", "Enter", Act::Open, one)];
+                let mut v = vec![("Öffnen", "Enter", Act::Open, one), ("Vorschau", "Leertaste", Act::Peek, one)];
                 if self.searching() {
                     v.push(("Im Ordner zeigen", "", Act::Reveal, one));
                 }
-                if self.selected.iter().filter_map(|&i| self.entries.get(i)).any(|e| pack::archive::kind(&e.name).is_some()) {
+                let item = self.selected.first().filter(|_| one).and_then(|&i| self.entries.get(i));
+                if item.is_some_and(|e| e.dir) {
+                    v.push(("Im Terminal öffnen", "", Act::Terminal, true));
+                } else {
+                    v.push(("Im Texteditor öffnen", "", Act::Editor, one));
+                }
+                if self.selected.iter().filter_map(|&i| self.entries.get(i)).any(|e| !e.dir && fsops::archive(&e.name)) {
                     v.push(("Entpacken", "", Act::Extract, true));
+                } else {
+                    v.push(("Komprimieren", "", Act::Compress, true));
+                }
+                if item.is_some_and(fsops::maybe_icon_pack) {
+                    v.push(("Als Symbolpaket übernehmen", "", Act::IconPack, true));
+                }
+                if item.is_some_and(|e| e.dir && !self.view.stars.contains(&e.path)) {
+                    v.push(("Zu Favoriten", "", Act::Star, true));
                 }
                 v.extend([
                     line,
@@ -833,6 +1155,7 @@ impl App {
                     ("Kopieren", "Strg+C", Act::Copy, true),
                     ("Einfügen", "Strg+V", Act::Paste, self.clip.is_some()),
                     ("Duplizieren", "Strg+D", Act::Duplicate, true),
+                    ("Verknüpfung anlegen", "", Act::Link, true),
                     ("Pfad kopieren", "Strg+Umschalt+C", Act::CopyPath, true),
                     line,
                     ("Umbenennen", "F2", Act::Rename, one),
@@ -843,13 +1166,18 @@ impl App {
                 ]);
                 v
             }
-            Hit::Empty if self.in_trash() => vec![("Papierkorb leeren …", "", Act::EmptyTrash, !self.entries.is_empty()), ("Alles auswählen", "Strg+A", Act::SelectAll, true)],
+            Hit::Empty if self.in_trash() => vec![("Papierkorb leeren …", "", Act::EmptyTrash, !self.entries.is_empty()), ("Alles auswählen", "Strg+A", Act::SelectAll, true), ("Ansicht …", "", Act::ViewMenu, true)],
             Hit::Empty => vec![
                 ("Neuer Ordner", "Strg+Umschalt+N", Act::NewFolder, true),
+                ("Neue Textdatei", "", Act::NewFile, true),
                 ("Einfügen", "Strg+V", Act::Paste, self.clip.is_some()),
                 line,
                 ("Alles auswählen", "Strg+A", Act::SelectAll, true),
-                (if self.show_hidden { "Versteckte ausblenden" } else { "Versteckte anzeigen" }, "Strg+H", Act::Hidden, true),
+                ("Auswahl umkehren", "Strg+Umschalt+A", Act::Invert, !self.entries.is_empty()),
+                ("Ansicht …", "", Act::ViewMenu, true),
+                line,
+                ("Terminal hier öffnen", "Strg+T", Act::Terminal, true),
+                ("Zu Favoriten", "", Act::Star, !self.view.stars.contains(&self.cwd)),
                 line,
                 ("Eigenschaften", "Alt+Enter", Act::Props, true),
             ],
@@ -938,6 +1266,9 @@ impl App {
                 self.dirty = true;
             }
             self.drag = None;
+            if let Some(i) = self.tap.take().filter(|&i| self.hover == Some(Hit::Row(i))) {
+                self.open(i);
+            }
             return;
         }
         let copy = target.as_ref().is_some_and(|t| self.drop_copies(t));
@@ -964,7 +1295,7 @@ impl App {
             self.selected.clear();
             self.anchor = None;
             self.edit = None;
-            let hidden = self.show_hidden;
+            let hidden = self.view.hidden;
             let cwd = self.cwd.clone();
             if let Some(f) = &mut self.find {
                 f.run = Some(search::Search::start(&f.text, if f.everywhere { search::everywhere() } else { vec![cwd] }, hidden));
@@ -973,8 +1304,9 @@ impl App {
             return;
         }
         let keep: Vec<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
-        match fsops::list(&self.cwd, self.show_hidden) {
-            Ok(v) => {
+        match fsops::list(&self.cwd, self.view.hidden) {
+            Ok(mut v) => {
+                self.view.sort(&mut v);
                 self.entries = v;
                 self.filter_entries();
             }
@@ -984,6 +1316,8 @@ impl App {
             }
         }
         self.selected = self.entries.iter().enumerate().filter(|(_, e)| keep.contains(&e.name)).map(|(i, _)| i).collect();
+        // Bei iCloud würde die Frage nach dem Platz auf das Netz warten
+        self.free = if self.in_cloud() { None } else { lsys::disk_space(&self.cwd.to_string_lossy()).map(|s| s.0) };
         self.dirty = true;
     }
 
@@ -992,11 +1326,15 @@ impl App {
             let _ = std::fs::create_dir_all(&p);
             if remember && p != self.cwd {
                 self.history.push(self.cwd.clone());
+                self.forward.clear();
             }
             if p != self.cwd {
                 // Tiefer hinein kommt der Inhalt von rechts, zurück von links
                 self.way = if self.cwd.starts_with(&p) || !remember { -1.0 } else { 1.0 };
                 self.springs.forget("z:");
+                self.thumbs.forget();
+                self.big.forget();
+                self.peeking = false;
                 let ms = self.ms(320);
                 self.springs.start("ordner", 0.0, 1.0, ticks(), ms, anim::FLUID);
             }
@@ -1036,10 +1374,8 @@ impl App {
             self.selected = vec![i];
             self.take_name(i);
             self.accept();
-        } else if pack::archive::kind(&e.name).is_some() {
+        } else if fsops::archive(&e.name) {
             self.start(Job::extract(p));
-        } else if pack::archive::unsupported(&e.name) {
-            self.status = Some((format!("„{}“: dieses Archivformat kann VitreOS noch nicht entpacken", e.name), false));
         } else {
             match fsops::open_with_app(&p) {
                 Ok(app) => self.status = Some((format!("Geöffnet mit {app}"), true)),
@@ -1130,6 +1466,7 @@ impl App {
             return;
         }
         let res = match ed.target {
+            None if ed.file => std::fs::File::create_new(self.cwd.join(&name)).map(|_| format!("„{name}“ angelegt")),
             None => std::fs::create_dir(self.cwd.join(&name)).map(|_| format!("Ordner „{name}“ angelegt")),
             Some(i) => match self.entries.get(i) {
                 Some(e) if e.name != name => {
@@ -1213,8 +1550,11 @@ impl App {
 
         // Seitenleiste
         cv.fill_rect(Rect::new(SIDE_W as i32, 0, 1, h), pal.line);
-        self.text(&mut cv, 18.0, 28.0, "Orte", 12.0, pal.text_dim, true);
-        let mut y = 38.0;
+        cv.set_clip(Rect::new(0, 0, SIDE_W as i32, h));
+        self.side = self.side.clamp(0.0, self.side_max);
+        let up = self.side;
+        self.text(&mut cv, 18.0, 28.0 - up, "Orte", 12.0, pal.text_dim, true);
+        let mut y = 38.0 - up;
         let target = self.drop_target(self.hover);
         // Offener Ort: der genaueste gewinnt, die Markierung gleitet dorthin
         let here = (0..self.places.len())
@@ -1224,15 +1564,15 @@ impl App {
             })
             .max_by_key(|&i| self.places[i].path.as_os_str().len());
         if let Some(i) = here {
-            let gap = if self.places[i].dev.is_some() { 32.0 } else { 0.0 };
-            let my = self.ease("ort", 38.0 + gap + 34.0 * i as f32, 380, anim::SOFT);
+            let heads = (1..=i).filter(|&j| self.heading(j).is_some()).count();
+            let my = self.ease("ort", 38.0 + 32.0 * heads as f32 + 34.0 * i as f32, 380, anim::SOFT) - up;
             cv.fill_rrect(Rect::new(8, my.round() as i32, SIDE_W as i32 - 16, 32), 8.0, pal.hover);
         }
         for i in 0..self.places.len() {
             let (name, icon, dev) = (self.places[i].name.clone(), self.places[i].icon, self.places[i].dev.clone());
-            if dev.is_some() && (i == 0 || self.places[i - 1].dev.is_none()) {
+            if let Some(head) = self.heading(i) {
                 y += 22.0;
-                self.text(&mut cv, 18.0, y, "Geräte", 12.0, pal.text_dim, true);
+                self.text(&mut cv, 18.0, y, head, 12.0, pal.text_dim, true);
                 y += 10.0;
             }
             let r = Rect::new(8, y as i32, SIDE_W as i32 - 16, 32);
@@ -1272,6 +1612,8 @@ impl App {
             }
             y += 34.0;
         }
+        self.side_max = (y + up + 8.0 - h as f32).max(0.0);
+        cv.cv.reset_clip();
 
         // Werkzeugleiste
         let x0 = SIDE_W + 10.0;
@@ -1292,17 +1634,34 @@ impl App {
 
         // Spaltenköpfe
         let lx = SIDE_W + 14.0;
-        let lw = w as f32 - lx - 14.0;
-        let (size_x, date_x) = (lx + lw - 250.0, lx + lw - 150.0);
+        let pane = self.pane_w(w as f32);
+        let lw = w as f32 - lx - 14.0 - pane;
+        // Schmal: Der Name ist wichtiger als das Datum
+        let narrow = lw < 460.0;
+        let (size_x, date_x) = if narrow { (lx + lw - 84.0, f32::MAX) } else { (lx + lw - 250.0, lx + lw - 150.0) };
         let hy = BAR_H + HEAD_H - 10.0;
-        self.text(&mut cv, lx + 34.0, hy, "Name", 12.0, pal.text_dim, true);
-        self.text(&mut cv, size_x, hy, "Größe", 12.0, pal.text_dim, true);
-        self.text(&mut cv, date_x, hy, "Geändert", 12.0, pal.text_dim, true);
+        for (label, x, sort) in [("Name", lx + 34.0, Sort::Name), ("Größe", size_x, Sort::Size), ("Geändert", date_x, Sort::Date)] {
+            if x == f32::MAX {
+                continue;
+            }
+            let on = self.view.sort == sort;
+            let tw = self.measure(label, 12.0) * 1.06;
+            let r = Rect::new(x as i32 - 6, hy as i32 - 15, tw as i32 + 28, 22);
+            if self.hover == Some(Hit::Sort(sort)) {
+                cv.fill_rrect(r, 6.0, pal.hover.mul_alpha(0.7));
+            }
+            self.text(&mut cv, x, hy, label, 12.0, if on { pal.text } else { pal.text_dim }, true);
+            if on {
+                self.icon(&mut cv, if self.view.reverse { Icon::ChevronDown } else { Icon::ChevronUp }, x + tw + 4.0, hy - 9.5, 11.0, pal.text_dim);
+            }
+            self.hits.push((r, Hit::Sort(sort)));
+        }
+        self.list_w = lw;
 
         // Liste
         let top = BAR_H + HEAD_H;
         let bottom = h as f32 - self.foot();
-        let list = Rect::new(SIDE_W as i32 + 1, top as i32, w - SIDE_W as i32 - 1, (bottom - top) as i32);
+        let list = Rect::new(SIDE_W as i32 + 1, top as i32, w - SIDE_W as i32 - 1 - pane as i32, (bottom - top) as i32);
         cv.set_clip(list);
         self.hits.push((list, Hit::Empty));
         let come = self.springs.get("ordner", ticks()).unwrap_or(1.0).clamp(0.0, 1.0);
@@ -1313,7 +1672,9 @@ impl App {
             let dx = (1.0 - come) * 34.0 * self.way;
             (lx + dx, size_x + dx, date_x + dx)
         };
-        let max_scroll = (self.entries.len() as f32 * ROW_H + 8.0 - (bottom - top)).max(0.0);
+        // „Neuer Ordner“ steht als erstes und schiebt den Rest weiter
+        let lead = matches!(self.edit, Some(Edit { target: None, .. })) as usize;
+        let max_scroll = (self.content_h(self.entries.len() + lead) - (bottom - top)).max(0.0);
         self.max_scroll = max_scroll;
         let now = lucent_ui::time::ticks();
         if self.scroll != self.glide_at {
@@ -1328,25 +1689,28 @@ impl App {
             self.glide.set(self.scroll);
         }
         self.glide_at = self.scroll;
-        let mut ry = top - self.scroll;
-        // „Neuer Ordner“ als erste Zeile mit Eingabefeld
-        if matches!(self.edit, Some(Edit { target: None, .. })) {
-            self.draw_row(&mut cv, None, lx, ry, lw, size_x, date_x);
-            ry += ROW_H;
-        }
         // Kommt eine Datei dazu oder fällt eine weg, rücken die anderen weich nach
         let glide = !self.searching();
-        let start = ry + self.scroll;
-        for i in 0..self.entries.len() {
-            if ry + ROW_H >= top && ry <= bottom {
-                let mut y = ry;
-                if glide {
-                    let key = format!("z:{}", self.entries[i].name);
-                    y = start - self.scroll + self.ease(&key, i as f32 * ROW_H, 320, anim::SOFT);
-                }
-                self.draw_row(&mut cv, Some(i), lx, y, lw, size_x, date_x);
+        let grid = self.view.grid;
+        for n in 0..self.entries.len() + lead {
+            let (cx, cy, cw, ch) = self.cell(n);
+            if cy + ch < self.scroll || cy > self.scroll + bottom - top {
+                continue;
             }
-            ry += ROW_H;
+            let i = n.checked_sub(lead);
+            let (mut x, mut y) = (cx, cy);
+            if let Some(i) = i.filter(|_| glide) {
+                let name = self.entries[i].name.clone();
+                y = self.ease(&format!("z:{name}"), cy, 320, anim::SOFT);
+                if grid {
+                    x = self.ease(&format!("z:x:{name}"), cx, 320, anim::SOFT);
+                }
+            }
+            if grid {
+                self.draw_tile(&mut cv, i, lx + x, top + y - self.scroll, cw, list);
+            } else {
+                self.draw_row(&mut cv, i, lx, top + y - self.scroll, lw, size_x, date_x);
+            }
         }
         if self.entries.is_empty() && self.edit.is_none() {
             let m = if self.searching() {
@@ -1367,6 +1731,12 @@ impl App {
         let lx = home_x;
         cv.cv.reset_clip();
 
+        if pane > 0.0 {
+            let r = Rect::new(w - pane as i32, BAR_H as i32 + 1, pane as i32, (bottom - BAR_H) as i32 - 1);
+            cv.fill_rect(Rect::new(r.x, r.y, 1, r.h), pal.line);
+            self.draw_preview(&mut cv, Rect::new(r.x + 14, r.y + 14, r.w - 28, r.h - 26));
+        }
+
         // Fußzeile: Status oder Anzahl
         cv.fill_rect(Rect::new(SIDE_W as i32 + 1, bottom as i32, w - SIDE_W as i32 - 1, 1), pal.line);
         let foot = match (&self.status, &self.job) {
@@ -1385,7 +1755,10 @@ impl App {
                 let s = self.selected.len();
                 let size: u64 = self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.dir).map(|e| e.size).sum();
                 match s {
-                    0 => format!("{n} Objekt{}", if n == 1 { "" } else { "e" }),
+                    0 => {
+                        let free = self.free.map(|f| format!(" · {} frei", fsops::human(f))).unwrap_or_default();
+                        format!("{n} Objekt{}{free}", if n == 1 { "" } else { "e" })
+                    }
                     _ if size > 0 => format!("{s} von {n} ausgewählt · {}", fsops::human(size)),
                     _ => format!("{s} von {n} ausgewählt"),
                 }
@@ -1403,6 +1776,10 @@ impl App {
         }
         if !self.outside && self.drag.as_ref().is_some_and(|d| d.active) {
             self.draw_drag(&mut cv, w as f32, h as f32, target);
+        }
+        let t = self.ease("blick", self.peeking as u8 as f32, if self.peeking { 340 } else { 180 }, anim::FLUID).clamp(0.0, 1.0);
+        if t > 0.004 {
+            self.draw_peek(&mut cv, w, h, t);
         }
         // Menü und Rückfrage wachsen herein und blenden auch wieder aus
         if let Some(m) = &self.menu {
@@ -1622,6 +1999,7 @@ impl App {
         let pal = self.pal.clone();
         let live = self.menu.is_some();
         let items = m.items.clone();
+        let marks = items.iter().any(|i| self.checked(i.2).is_some());
         let height: f32 = 12.0 + items.iter().map(|i| if i.2 == Act::Line { 9.0 } else { 28.0 }).sum::<f32>();
         let x = m.x.min(w as f32 - MENU_W - 8.0).max(4.0);
         let mut y = m.y.min(h as f32 - height - 8.0).max(4.0) - 10.0 * (1.0 - t);
@@ -1647,7 +2025,10 @@ impl App {
             }
             let danger = matches!(act, Act::Delete | Act::EmptyTrash);
             let c = if on { Color::WHITE } else if !enabled { pal.text_dim.mul_alpha(0.5) } else if danger { Color::rgb(0xFF, 0x6B, 0x60) } else { pal.text };
-            self.text(cv, x + 16.0, y + 18.5, label, 13.0, c, false);
+            if self.checked(act) == Some(true) {
+                self.icon(cv, Icon::Check, x + 14.0, y + 7.5, 13.0, if on || !enabled { c } else { pal.accent });
+            }
+            self.text(cv, x + if marks { 35.0 } else { 16.0 }, y + 18.5, label, 13.0, c, false);
             let kw = self.measure(key, 12.0);
             self.text(cv, x + MENU_W - 16.0 - kw, y + 18.5, key, 12.0, if on { Color::WHITE.with_alpha(0.8) } else { pal.text_dim.mul_alpha(if enabled { 1.0 } else { 0.5 }) }, false);
             if enabled && live {
@@ -1735,7 +2116,22 @@ impl App {
         }
     }
 
+    /// Überschrift über diesem Ort der Seitenleiste, falls dort ein Abschnitt anfängt
+    fn heading(&self, i: usize) -> Option<&'static str> {
+        let kind = |p: &Place| if p.dev.is_some() { 2 } else { p.star as u8 };
+        let k = kind(&self.places[i]);
+        (i > 0 && kind(&self.places[i - 1]) != k).then_some(if k == 2 { "Geräte" } else { "Favoriten" })
+    }
+
     fn right_tools(&self) -> Vec<(Icon, &'static str, Hit)> {
+        let mut v = self.file_tools();
+        // Zeigt, wohin der Klick führt
+        v.push((if self.view.grid { Icon::Menus } else { Icon::Apps }, "", Hit::Layout));
+        v.push((Icon::Eye, "", Hit::View));
+        v
+    }
+
+    fn file_tools(&self) -> Vec<(Icon, &'static str, Hit)> {
         let mut v = Vec::new();
         let sel = !self.selected.is_empty();
         if self.in_trash() {
@@ -1747,7 +2143,7 @@ impl App {
             }
             return v;
         }
-        if sel && self.selected.iter().filter_map(|&i| self.entries.get(i)).any(|e| pack::archive::kind(&e.name).is_some()) {
+        if sel && self.selected.iter().filter_map(|&i| self.entries.get(i)).any(|e| !e.dir && fsops::archive(&e.name)) {
             v.push((Icon::Archive, "Entpacken", Hit::Extract));
         }
         if self.selected.len() == 1 {
@@ -1828,27 +2224,13 @@ impl App {
         let fg = if selected { Color::WHITE } else { pal.text };
         let dim = if selected { Color::WHITE.with_alpha(0.8) } else { pal.text_dim };
         let (name, icon, size, date) = match i.and_then(|i| self.entries.get(i)) {
-            Some(e) => (e.name.clone(), fsops::icon_for(e), if e.dir { "–".into() } else { fsops::human(e.size) }, fsops::date(e.mtime)),
-            None => (String::new(), Icon::Folder, String::new(), String::new()),
+            Some(e) => (self.view.shown(e), fsops::icon_for(e), if e.dir { "–".into() } else { fsops::human(e.size) }, fsops::date(e.mtime)),
+            None => (String::new(), self.new_icon(), String::new(), String::new()),
         };
-        let ic = match icon {
-            Icon::Folder => {
-                if selected {
-                    Color::WHITE
-                } else {
-                    Color::rgb(0x3A, 0x8D, 0xFF)
-                }
-            }
-            Icon::Archive => {
-                if selected {
-                    Color::WHITE
-                } else {
-                    Color::rgb(0xFF, 0x9F, 0x0A)
-                }
-            }
-            _ => dim,
-        };
-        self.icon(cv, icon, x, y + 8.0, 18.0, if cut { ic.mul_alpha(0.45) } else { ic });
+        let ic = tint(icon, selected, dim);
+        if !self.draw_thumb(cv, i, x - 2.0, y + 6.0, 22.0, if cut { 0.45 } else { 1.0 }) {
+            self.icon(cv, icon, x, y + 8.0, 18.0, if cut { ic.mul_alpha(0.45) } else { ic });
+        }
         let editing = match &self.edit {
             Some(Edit { target, .. }) => *target == i,
             None => false,
@@ -1887,12 +2269,227 @@ impl App {
                 }
             }
             self.text(cv, size_x, y + 22.0, &size, 12.5, dim, false);
-            self.text(cv, date_x, y + 22.0, &date, 12.5, dim, false);
+            if date_x < f32::MAX {
+                self.text(cv, date_x, y + 22.0, &date, 12.5, dim, false);
+            }
         }
         if let Some(i) = i {
             self.hits.push((r, Hit::Row(i)));
             let name = self.entries.get(i).map(|e| self.measure(&e.name, 13.0)).unwrap_or(0.0);
             self.grips.push((i, (x + 34.0 + name + 8.0).min(size_x - 14.0)));
+        }
+    }
+
+    /// Breite der Vorschauspalte; in kleinen Fenstern und beim Auswählen eines Ordners fehlt sie
+    fn pane_w(&self, w: f32) -> f32 {
+        let folder = self.pick.as_ref().is_some_and(|p| p.kind == PickKind::Folder);
+        if self.view.pane && !folder && w - SIDE_W > PANE_W + 290.0 { PANE_W } else { 0.0 }
+    }
+
+    /// Das Objekt, dessen Vorschau zu sehen ist
+    fn shown(&self) -> Option<usize> {
+        self.selected.last().copied().filter(|&i| i < self.entries.len())
+    }
+
+    /// Text und Angaben nachladen, wenn etwas anderes markiert ist
+    fn load_peek(&mut self, i: usize) {
+        let cloud = self.in_cloud();
+        let e = &self.entries[i];
+        if self.peek.as_ref().is_some_and(|p| p.path == e.path && p.mtime == e.mtime) {
+            return;
+        }
+        let mut lines = Vec::new();
+        let mut note = String::new();
+        if e.dir && !cloud {
+            let names: Vec<String> = std::fs::read_dir(&e.path).into_iter().flatten().flatten().take(1000).map(|x| x.file_name().to_string_lossy().into_owned()).filter(|n| self.view.hidden || !n.starts_with('.')).collect();
+            note = match names.len() {
+                0 => "Leer".into(),
+                1000.. => "Über 1000 Objekte".into(),
+                n => count(n),
+            };
+        } else if std::fs::metadata(&e.path).is_ok_and(|m| m.is_file()) && !cloud && !view::pictured(e) && fsops::is_text(&e.path) {
+            use std::io::Read;
+            let mut d = Vec::new();
+            let _ = std::fs::File::open(&e.path).and_then(|f| f.take(24 << 10).read_to_end(&mut d));
+            // Steuerzeichen und überlange Zeilen gehören nicht aufs Bild
+            lines = String::from_utf8_lossy(&d).lines().take(120).map(|l| l.replace('\t', "    ").chars().filter(|c| !c.is_control()).take(300).collect()).collect();
+        }
+        self.peek = Some(Peek { path: e.path.clone(), mtime: e.mtime, lines, note });
+    }
+
+    /// Vorschau des Markierten: Bild, Text oder großes Symbol, darunter die Angaben
+    fn draw_preview(&mut self, cv: &mut Sc, r: Rect) {
+        let pal = self.pal.clone();
+        let (x, w) = (r.x as f32, r.w as f32);
+        let mid = x + w / 2.0;
+        let Some(i) = self.shown() else {
+            let t = "Nichts ausgewählt";
+            self.text(cv, mid - self.measure(t, 13.0) / 2.0, r.y as f32 + r.h as f32 / 2.0, t, 13.0, pal.text_dim, false);
+            return;
+        };
+        self.load_peek(i);
+        let Some(peek) = &self.peek else { return };
+        let (lines, note) = (peek.lines.clone(), peek.note.clone());
+        let e = &self.entries[i];
+        let (name, icon, kind, size, dir) = (e.name.clone(), fsops::icon_for(e), fsops::kind(e), fsops::human(e.size), e.dir);
+        let date = fsops::date(e.mtime);
+        let stage = Rect::new(r.x, r.y, r.w, (r.h - 78).max(40));
+        let k = cv.k;
+        let edge = (stage.w.max(stage.h) as f32 * k).ceil() as i32;
+        let can = !self.in_cloud() && view::pictured(&self.entries[i]);
+        let mut dim = String::new();
+        let mut waiting = false;
+        if let Some((img, d)) = can.then(|| self.big.get(&self.entries[i], edge)).flatten() {
+            let f = (stage.w as f32 * k / img.w as f32).min(stage.h as f32 * k / img.h as f32).min(k.max(1.0));
+            let (iw, ih) = ((img.w as f32 * f).round().max(1.0), (img.h as f32 * f).round().max(1.0));
+            let (cx, cy) = (mid * k, (stage.y as f32 + stage.h as f32 / 2.0) * k);
+            let dst = Rect::new((cx - iw / 2.0).round() as i32, (cy - ih / 2.0).round() as i32, iw as i32, ih as i32);
+            cv.cv.draw_image_scaled(img, dst, 1.0);
+            cv.cv.stroke_rrect(dst, 0.0, 1.0, &Paint::Solid(pal.text.with_alpha(0.14)), false);
+            if icon == Icon::Image {
+                dim = format!(" · {} × {}", d.0, d.1);
+            }
+        } else if !lines.is_empty() {
+            cv.fill_rrect(stage, 8.0, pal.hover.mul_alpha(0.6));
+            let inner = stage.inset(10);
+            let mut y = inner.y as f32 + 10.0;
+            for l in &lines {
+                if y > inner.bottom() as f32 {
+                    break;
+                }
+                let t = self.fit(l, 11.5, inner.w as f32);
+                self.text(cv, inner.x as f32, y, &t, 11.5, pal.text, false);
+                y += 16.0;
+            }
+        } else {
+            waiting = can && self.big.busy();
+            if !waiting {
+                let s = (stage.w.min(stage.h) as f32 * 0.55).min(140.0).round();
+                self.icon(cv, icon, mid - s / 2.0, stage.y as f32 + (stage.h as f32 - s) / 2.0, s, tint(icon, false, pal.text_dim));
+            }
+        }
+        if waiting {
+            let t = "Lädt …";
+            self.text(cv, mid - self.measure(t, 13.0) / 2.0, stage.y as f32 + stage.h as f32 / 2.0, t, 13.0, pal.text_dim, false);
+        }
+        let y = stage.bottom() as f32;
+        let info = if dir { if note.is_empty() { kind } else { format!("{kind} · {note}") } } else { format!("{kind} · {size}{dim}") };
+        for (t, px, dy, c, bold) in [(name, 13.5, 26.0, pal.text, true), (info, 12.0, 47.0, pal.text_dim, false), (date, 12.0, 65.0, pal.text_dim, false)] {
+            // Fett läuft etwas breiter
+            let t = self.fit(&t, px, if bold { w * 0.94 } else { w });
+            let tw = self.measure(&t, px) * if bold { 1.05 } else { 1.0 };
+            self.text(cv, mid - tw / 2.0, y + dy, &t, px, c, bold);
+        }
+    }
+
+    /// Große Vorschau über dem Fenster
+    fn draw_peek(&mut self, cv: &mut Sc, w: i32, h: i32, t: f32) {
+        cv.fill_rect(Rect::new(0, 0, w, h), Color::rgb(0, 0, 0).with_alpha(0.45 * t));
+        let r = Rect::new(36, 26 + (26.0 * (1.0 - t)) as i32, w - 72, h - 52);
+        let area = cv.r(r.inset(-8)).intersect(&Rect::new(0, 0, cv.cv.w, cv.cv.h));
+        let before = (t < 1.0).then(|| cv.cv.snapshot(area));
+        self.panel(cv, r);
+        self.draw_preview(cv, Rect::new(r.x + 18, r.y + 18, r.w - 36, r.h - 28));
+        if self.peeking {
+            self.hits.push((Rect::new(0, 0, w, h), Hit::Outside));
+            self.hits.push((r, Hit::Body));
+        }
+        if let Some(b) = before {
+            cv.cv.reveal(&b, area, t);
+        }
+    }
+
+    fn new_icon(&self) -> Icon {
+        if self.edit.as_ref().is_some_and(|e| e.file) { Icon::Doc } else { Icon::Folder }
+    }
+
+    /// Vorschaubild in ein Quadrat zeichnen, wenn es eins gibt
+    fn draw_thumb(&mut self, cv: &mut Sc, i: Option<usize>, x: f32, y: f32, edge: f32, alpha: f32) -> bool {
+        // Bei iCloud müsste jedes Bild erst geladen werden
+        if !self.view.thumbs || self.in_cloud() {
+            return false;
+        }
+        let Some(e) = i.and_then(|i| self.entries.get(i)) else { return false };
+        let k = cv.k;
+        let Some((img, _)) = self.thumbs.get(e, (edge * k).ceil() as i32) else { return false };
+        let f = (edge * k / img.w.max(img.h) as f32).min(k.max(1.0));
+        let (w, h) = ((img.w as f32 * f).round().max(1.0), (img.h as f32 * f).round().max(1.0));
+        let (cx, cy) = ((x + edge / 2.0) * k, (y + edge / 2.0) * k);
+        let dst = Rect::new((cx - w / 2.0).round() as i32, (cy - h / 2.0).round() as i32, w as i32, h as i32);
+        cv.cv.draw_image_scaled(img, dst, alpha);
+        // Haarlinie: helle Bilder heben sich so auch von hellem Grund ab
+        cv.cv.stroke_rrect(dst, 0.0, 1.0, &Paint::Solid(self.pal.text.with_alpha(0.14 * alpha)), false);
+        true
+    }
+
+    /// Name auf höchstens zwei Zeilen, am liebsten zwischen Wörtern getrennt
+    fn two_lines(&self, t: &str, px: f32, w: f32) -> (String, String) {
+        if self.measure(t, px) <= w {
+            return (t.into(), String::new());
+        }
+        let ends = |(i, c): (usize, char)| i + c.len_utf8();
+        let cut = t.char_indices().map(ends).take_while(|&p| self.measure(&t[..p], px) <= w).last().unwrap_or(t.chars().next().map_or(0, char::len_utf8));
+        let word = t[..cut].char_indices().filter(|x| matches!(x.1, ' ' | '-' | '_' | '.')).map(ends).last().filter(|&p| p * 2 > cut).unwrap_or(cut);
+        (t[..word].trim_end().into(), self.fit(&t[word..], px, w))
+    }
+
+    /// Eintrag in der Symbolansicht: Bild oder Symbol, darunter der Name
+    fn draw_tile(&mut self, cv: &mut Sc, i: Option<usize>, x: f32, y: f32, w: f32, list: Rect) {
+        let pal = self.pal.clone();
+        let (edge, (tw, th)) = (self.view.edge(), self.view.tile());
+        let x = x + (w - tw) / 2.0;
+        let r = Rect::new(x as i32 + 3, y as i32 + 2, tw as i32 - 6, th as i32 - 4);
+        let selected = i.is_some_and(|i| self.selected.contains(&i));
+        let cut = matches!((&self.clip, i), (Some(Clip::Cut(v)), Some(i)) if self.entries.get(i).is_some_and(|e| v.contains(&e.path)));
+        if i.is_some() && self.hover == i.map(Hit::Row) && self.drop_target(self.hover).is_some() {
+            cv.fill_rrect(r, 10.0, pal.hover);
+            cv.stroke_rrect(r, 10.0, pal.accent);
+        } else if let Some(i) = i {
+            let hot = !selected && self.hover == Some(Hit::Row(i));
+            let g = self.ease(&format!("h:{i}"), hot as u8 as f32, 160, anim::FLUID);
+            if g > 0.01 {
+                cv.fill_rrect(r, 10.0, pal.hover.mul_alpha(0.7 * g));
+            }
+            let s = self.ease(&format!("z:m:{i}"), selected as u8 as f32, 170, anim::FLUID);
+            if s > 0.01 {
+                cv.fill_rrect(r, 10.0, pal.accent.with_alpha(0.85 * s));
+            }
+        }
+        let dim = if selected { Color::WHITE.with_alpha(0.8) } else { pal.text_dim };
+        let entry = i.and_then(|i| self.entries.get(i));
+        let icon = entry.map_or(self.new_icon(), fsops::icon_for);
+        let name = entry.map(|e| self.view.shown(e)).unwrap_or_default();
+        let mark = entry.and_then(|e| self.cloud.mark(e.path.strip_prefix(home().join("iCloud")).ok()?));
+        let mid = x + tw / 2.0;
+        let alpha = if cut { 0.45 } else { 1.0 };
+        if !self.draw_thumb(cv, i, mid - edge / 2.0, y + 9.0, edge, alpha) {
+            // Strichsymbole wirken groß schnell plump: etwas Luft lassen
+            let s = (edge * if icon == Icon::Folder { 0.86 } else { 0.7 }).round();
+            self.icon(cv, icon, mid - s / 2.0, y + 9.0 + (edge - s) / 2.0, s, tint(icon, selected, dim).mul_alpha(alpha));
+        }
+        let ny = y + edge + 13.0;
+        if self.edit.as_ref().is_some_and(|e| e.target == i) {
+            let (text, c) = self.edit.as_ref().map(|e| (e.text.clone(), e.caret)).unwrap_or_default();
+            let fr = Rect::new(r.x + 2, ny as i32 + 2, r.w - 4, 28);
+            cv.fill_rrect(fr, 6.0, pal.window_solid);
+            cv.stroke_rrect(fr, 6.0, pal.accent);
+            let inner = Rect::new(fr.x + 6, fr.y, fr.w - 12, fr.h).intersect(&list);
+            if !inner.is_empty() {
+                self.field(cv, inner, &text, c);
+                cv.set_clip(list);
+            }
+        } else {
+            let (a, b) = self.two_lines(&name, 12.5, tw - 16.0);
+            let fg = (if selected { Color::WHITE } else { pal.text }).mul_alpha(if cut { 0.5 } else { 1.0 });
+            for (n, t) in [a, b].iter().enumerate() {
+                let lw = self.measure(t, 12.5);
+                self.text(cv, mid - lw / 2.0, ny + 13.0 + n as f32 * 16.0, t, 12.5, fg, false);
+            }
+        }
+        self.draw_mark(cv, &name, mark, x + tw - 10.0, y - 2.0, selected);
+        if let Some(i) = i {
+            self.hits.push((r, Hit::Row(i)));
+            self.grips.push((i, x + tw));
         }
     }
 
@@ -1923,16 +2520,25 @@ impl App {
             return;
         }
         b.active = true;
-        let (a, z) = (b.from.1.min(y), b.from.1.max(y));
+        let from = b.from;
+        let (a, z) = (from.1.min(y), from.1.max(y));
+        // Kacheln stehen auch nebeneinander, Zeilen gehen über die ganze Breite
+        let (l, r) = if self.view.grid { (from.0.min(self.pointer.0), from.0.max(self.pointer.0)) } else { (0.0, f32::MAX) };
         let mut sel = b.base.clone();
+        let have: std::collections::HashSet<usize> = sel.iter().copied().collect();
+        let left = SIDE_W + 14.0;
+        let mut first = None;
         for i in 0..self.entries.len() {
-            let top = i as f32 * ROW_H;
-            if top < z && top + ROW_H > a && !sel.contains(&i) {
-                sel.push(i);
+            let (cx, top, cw, ch) = self.cell(i);
+            if top < z && top + ch > a && left + cx < r && left + cx + cw > l {
+                first.get_or_insert(i);
+                if !have.contains(&i) {
+                    sel.push(i);
+                }
             }
         }
         // Umschalt+Klick setzt danach dort an, wo der Rahmen begann
-        self.anchor = Some(((b.from.1 / ROW_H).max(0.0) as usize).min(self.entries.len().saturating_sub(1)));
+        self.anchor = if self.view.grid { first } else { Some(((from.1 / ROW_H).max(0.0) as usize).min(self.entries.len().saturating_sub(1))) };
         self.last_click = None;
         self.selected = sel;
         self.dirty = true;
@@ -1996,6 +2602,7 @@ impl App {
         self.band = None;
         self.outside = false;
         self.collapse = None;
+        self.tap = None;
         if self.dialog.is_some() {
             match h {
                 Hit::DialogOk => self.confirm(),
@@ -2005,13 +2612,27 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.peeking {
+            self.peeking = h != Hit::Outside;
+            self.dirty = true;
+            return;
+        }
         if let Some(p) = &mut self.pick {
             p.focus = h == Hit::Name;
         }
         if let Some(m) = self.menu.take() {
             self.dirty = true;
             match h {
-                Hit::Menu(i) => self.act(m.items[i].2),
+                Hit::Menu(i) => {
+                    let a = m.items[i].2;
+                    self.act(a);
+                    // Schalter: offen lassen, oft stellt man mehrere um
+                    if self.checked(a).is_some() {
+                        let grid = self.view.grid;
+                        let items = m.items.into_iter().map(|(l, k, a, on)| (l, k, a, if matches!(a, Act::Zoom(_)) { grid } else { on })).collect();
+                        self.menu = Some(Menu { items, ..m });
+                    }
+                }
                 Hit::Body => self.menu = Some(m),
                 _ => {}
             }
@@ -2068,11 +2689,10 @@ impl App {
                 self.reload();
             }
             Hit::Menu(_) | Hit::Body | Hit::Outside | Hit::DialogOk | Hit::DialogClose => {}
-            Hit::Back => {
-                if let Some(p) = self.history.pop() {
-                    self.go(p, false);
-                }
-            }
+            Hit::Back => self.back(),
+            Hit::Layout => self.act(Act::Grid(!self.view.grid)),
+            Hit::View => self.view_menu(),
+            Hit::Sort(s) => self.act(if self.view.sort == s { Act::Reverse } else { Act::SortBy(s) }),
             Hit::Up => {
                 if let Some(p) = self.cwd.parent().map(Path::to_path_buf) {
                     self.go(p, true);
@@ -2094,7 +2714,8 @@ impl App {
                 if beside && !right && self.edit.is_none() {
                     self.band_start();
                 }
-                self.last_click = (plain && !double).then_some((i, now));
+                self.last_click = (plain && !double && !self.view.one_click).then_some((i, now));
+                self.tap = (plain && !beside && self.view.one_click && self.pick.is_none() && self.edit.is_none()).then_some(i);
                 if double && plain {
                     self.selected = vec![i];
                     self.open(i);
@@ -2184,11 +2805,11 @@ impl App {
     /// Zeile in den sichtbaren Bereich holen
     fn keep_visible(&mut self, i: usize) {
         let vis = self.view_h - self.foot() - BAR_H - HEAD_H;
-        let y = i as f32 * ROW_H;
+        let (_, y, _, h) = self.cell(i);
         if y < self.scroll {
             self.scroll = y;
-        } else if y + ROW_H > self.scroll + vis {
-            self.scroll = y + ROW_H - vis;
+        } else if y + h > self.scroll + vis {
+            self.scroll = y + h - vis;
         }
     }
 
@@ -2221,6 +2842,15 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if self.peeking {
+            match key {
+                Key::Char(' ') | Key::Escape => return self.peeking = false,
+                // Mit den Pfeilen weiterblättern, Enter öffnet
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End => {}
+                Key::Enter => self.peeking = false,
+                _ => return,
+            }
         }
         if self.menu.take().is_some() && key == Key::Escape {
             return;
@@ -2343,13 +2973,20 @@ impl App {
         match key {
             Key::Char(c) if self.mods.ctrl => match (c.to_ascii_lowercase(), shift) {
                 ('h', _) => self.act(Act::Hidden),
-                ('a', _) => self.act(Act::SelectAll),
+                ('a', true) => self.act(Act::Invert),
+                ('a', false) => self.act(Act::SelectAll),
                 ('c', true) => self.act(Act::CopyPath),
                 ('c', false) => self.act(Act::Copy),
                 ('x', _) => self.act(Act::Cut),
                 ('v', _) => self.act(Act::Paste),
                 ('d', _) => self.act(Act::Duplicate),
                 ('i', _) => self.act(Act::Props),
+                ('t', _) => self.act(Act::Terminal),
+                ('p', _) => self.act(Act::Pane),
+                ('1', _) => self.act(Act::Grid(false)),
+                ('2', _) => self.act(Act::Grid(true)),
+                ('+', _) => self.act(Act::Zoom(self.view.zoom + 1)),
+                ('-', _) => self.act(Act::Zoom(self.view.zoom.saturating_sub(1))),
                 ('n', true) => self.act(Act::NewFolder),
                 _ => {}
             },
@@ -2358,8 +2995,8 @@ impl App {
             Key::Delete => self.act(if shift || self.in_trash() { Act::Delete } else { Act::Trash }),
             Key::Enter => self.act(if self.mods.alt { Act::Props } else { Act::Open }),
             Key::Backspace | Key::Left if self.mods.alt || key == Key::Backspace => {
-                if let Some(p) = self.history.pop() {
-                    self.go(p, false);
+                if !self.history.is_empty() {
+                    self.back();
                 } else if let Some(p) = self.cwd.parent().map(Path::to_path_buf) {
                     self.go(p, true);
                 }
@@ -2369,16 +3006,31 @@ impl App {
                     self.go(p, true);
                 }
             }
-            Key::Down | Key::Up if n > 0 => {
+            Key::Right if self.mods.alt => self.ahead(),
+            Key::Down | Key::Up | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown if n > 0 => {
+                let row = self.cols();
+                let page = (((self.view_h - self.foot() - BAR_H - HEAD_H) / self.cell(0).3) as usize).max(1) * row;
                 let i = match (cur, key) {
+                    (_, Key::Home) => 0,
+                    (_, Key::End) => n - 1,
                     (None, _) => 0,
-                    (Some(c), Key::Down) => (c + 1).min(n - 1),
-                    (Some(c), _) => c.saturating_sub(1),
+                    (Some(_), Key::Left | Key::Right) if row == 1 && !self.peeking => return,
+                    (Some(c), Key::Left) => c.saturating_sub(1),
+                    (Some(c), Key::Right) => (c + 1).min(n - 1),
+                    (Some(c), Key::Down) => if c + row < n { c + row } else if c / row < (n - 1) / row { n - 1 } else { c },
+                    (Some(c), Key::Up) => if c >= row { c - row } else { c },
+                    (Some(c), Key::PageDown) => (c + page).min(n - 1),
+                    (Some(c), _) => c.saturating_sub(page),
                 };
-                self.selected = vec![i];
-                self.anchor = Some(i);
+                let from = self.anchor.filter(|&a| shift && a < n).unwrap_or(i);
+                // Das zuletzt Erreichte steht hinten: Von dort geht es weiter
+                self.selected = if from <= i { (from..=i).collect() } else { (i..=from).rev().collect() };
+                self.anchor = Some(from);
                 self.keep_visible(i);
             }
+            // Mitten im Tippen eines Namens gehört das Leerzeichen dazu
+            Key::Char(' ') if self.typed.1.is_none_or(|t| t.elapsed().as_millis() > 900) => self.act(Act::Peek),
+            Key::Char(c) if !self.mods.alt && !self.mods.logo && !c.is_control() => self.type_ahead(c),
             Key::Escape => {
                 if self.find.is_some() {
                     self.close_find();
@@ -2391,6 +3043,16 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+/// Farbe eines Dateisymbols
+fn tint(icon: Icon, selected: bool, dim: Color) -> Color {
+    match icon {
+        Icon::Folder | Icon::Archive if selected => Color::WHITE,
+        Icon::Folder => Color::rgb(0x3A, 0x8D, 0xFF),
+        Icon::Archive => Color::rgb(0xFF, 0x9F, 0x0A),
+        _ => dim,
     }
 }
 
@@ -2447,6 +3109,17 @@ fn demo(app: &mut App, what: &str) {
             app.hover = Some(Hit::Menu(4));
             app.set_media(vec![stick(true)]);
         }
+        "symbole" => app.act(Act::Grid(true)),
+        "spalte" => app.act(Act::Pane),
+        "text" => app.selected = vec![app.entries.iter().position(|e| e.name.ends_with(".txt")).unwrap_or(0)],
+        "bild" => app.selected = vec![app.entries.iter().position(|e| e.name.ends_with(".png")).unwrap_or(0)],
+        "blick" => app.act(Act::Peek),
+        "gross" => app.act(Act::Zoom(2)),
+        "favorit" => app.act(Act::Star),
+        "ansicht" => {
+            app.pointer = (600.0, 40.0);
+            app.view_menu();
+        }
         "props" => app.act(Act::Props),
         "delete" => app.act(Act::Delete),
         "addr" => app.edit_addr(),
@@ -2486,7 +3159,17 @@ fn main() {
         if app.entries.len() > 2 {
             app.selected = vec![1];
         }
-        demo(&mut app, &std::env::var("LUCENT_FILES_DEMO").unwrap_or_default());
+        for w in std::env::var("LUCENT_FILES_DEMO").unwrap_or_default().split(',') {
+            demo(&mut app, w);
+        }
+        // Vorschaubilder abwarten
+        app.draw(&mut Image::new(W, H).px, W, H);
+        while app.thumbs.busy() || app.big.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.thumbs.poll();
+            app.big.poll();
+        }
+        app.springs = Springs::default();
         let mut img = Image::new(W, H);
         lucent_ui::glass::preview_backdrop(&mut img, &app.pal);
         let mut layer = Image::new(W, H);
@@ -2551,6 +3234,10 @@ fn mount_all(devs: &[String]) -> Option<PathBuf> {
 fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Result<Vec<PathBuf>, String> {
     let start = start.filter(|p| p.is_dir()).unwrap_or_else(home);
     let mut app = App::new(std::env::var("LUCENT_FONTS").as_deref().unwrap_or("/usr/share/fonts/lucent"), start);
+    app.view = View::load();
+    app.keep = true;
+    app.set_stars();
+    app.reload();
     let mut title = pick.as_ref().map(|p| p.title.clone()).unwrap_or_else(|| app.window_title());
     if pick.is_some() {
         app.pick = pick;
@@ -2587,17 +3274,18 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
         if let Some(u) = &uploads {
             extra.push(lsys::PollFd::new(u.fd()));
         }
-        let busy = app.job.is_some() || app.dialog.as_ref().is_some_and(|d| d.sum.is_some()) || app.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running));
+        let busy = app.job.is_some() || app.dialog.as_ref().is_some_and(|d| d.sum.is_some()) || app.find.as_ref().is_some_and(|f| f.run.as_ref().is_some_and(|r| r.running)) || (app.thumbs.busy() || app.big.busy());
         // Am Rand der Liste blättert es weiter, auch wenn die Maus stillsteht
         let rolling = app.edge_scroll();
         if rolling {
             app.band_motion();
         }
-        let timeout = if rolling { 16 } else if busy { 100 } else { -1 };
+        let timeout = if rolling { 16 } else if app.thumbs.busy() || app.big.busy() { 30 } else if busy { 100 } else { -1 };
         let events = win.wait(timeout, &mut extra)?;
         app.poll_job();
         app.poll_search();
         app.poll_dialog();
+        app.dirty |= app.thumbs.poll() | app.big.poll();
         if let Some(c) = uploads.as_mut().filter(|_| extra.get(2).is_some_and(|p| p.readable())).and_then(|u| u.news()) {
             app.cloud = c;
             app.dirty = true;
@@ -2644,9 +3332,17 @@ fn run(start: Option<PathBuf>, item: Option<PathBuf>, pick: Option<Pick>) -> Res
                 }
                 // Seitliche Maustaste: zurück
                 Event::Button(0x113, true) if app.menu.is_none() && app.dialog.is_none() => {
-                    if let Some(p) = app.history.pop() {
-                        app.go(p, false);
-                    }
+                    app.back();
+                }
+                Event::Button(0x114, true) if app.menu.is_none() && app.dialog.is_none() => app.ahead(),
+                // Strg+Mausrad: Symbole größer oder kleiner
+                Event::Scroll(_, dy) if app.mods.ctrl && app.view.grid => {
+                    let z = app.view.zoom;
+                    app.act(Act::Zoom(if dy < 0.0 { z + 1 } else { z.saturating_sub(1) }));
+                }
+                Event::Scroll(_, dy) if app.pointer.0 < SIDE_W => {
+                    app.side = (app.side + dy * 40.0).clamp(0.0, app.side_max);
+                    app.dirty = true;
                 }
                 Event::Scroll(_, dy) => {
                     let on = app.settings.bool("anim.enabled");
@@ -2762,7 +3458,7 @@ mod tests {
             v
         };
         let y = |a: &App, n: &str| at(a, row(a, n)).1;
-        let right = W as f32 - 40.0;
+        let right = SIDE_W + a.list_w - 20.0;
         let band = |a: &mut App, from: (f32, f32), to: (f32, f32)| {
             a.motion(from.0, from.1);
             a.click(false);
@@ -2888,6 +3584,162 @@ mod tests {
             a.poll_dialog();
         }
         assert!(a.dialog.as_ref().unwrap().rows.contains(&("Inhalt", "2 Dateien, 1 Ordner".into())));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Symbolansicht: Pfeiltasten, Rahmen, Umbenennen und Sortieren arbeiten mit Kacheln
+    #[test]
+    fn symbolansicht() {
+        let d = folder("kacheln");
+        for i in 0..40 {
+            std::fs::write(d.join(format!("m{i}.txt")), vec![b'x'; i + 1]).unwrap();
+        }
+        let mut a = app(&d);
+        click(&mut a, Hit::Layout, false);
+        let n = a.cols();
+        assert!(a.view.grid && n > 3 && !a.keep);
+        a.key(103 + 5, true); // runter: wählt zuerst die erste Kachel
+        assert_eq!(a.selected, [0]);
+        a.key(106, true);
+        a.key(108, true);
+        assert_eq!(a.selected, [1 + n]);
+        a.mods.shift = true;
+        a.key(105, true);
+        a.key(105, true);
+        a.mods.shift = false;
+        assert_eq!(a.selected, [1 + n, n, n - 1]);
+        // Ende: letzte Kachel wird sichtbar
+        a.key(107, true);
+        draw(&mut a);
+        assert_eq!(a.selected, [a.entries.len() - 1]);
+        at(&a, Hit::Row(a.entries.len() - 1));
+        // Rahmen über zwei Kacheln nebeneinander, nicht über die ganze Reihe
+        a.scroll = 0.0;
+        a.selected.clear();
+        draw(&mut a);
+        let c = |a: &App, i| { let r = a.hits.iter().find(|h| h.1 == Hit::Row(i)).unwrap().0; (r.x as f32, r.y as f32, r.w as f32, r.h as f32) };
+        let (p, q) = (c(&a, 1), c(&a, 2));
+        a.motion(p.0 - 3.0, p.1 - 1.0);
+        a.click(false);
+        a.motion(q.0 + 20.0, q.1 + 20.0);
+        a.release();
+        assert_eq!(a.selected, [1, 2]);
+        // Sortieren: Auswahl bleibt an der Datei, noch ein Klick dreht um
+        let i = a.entries.iter().position(|e| e.name == "m39.txt").unwrap();
+        a.selected = vec![i];
+        click(&mut a, Hit::Sort(Sort::Size), false);
+        click(&mut a, Hit::Sort(Sort::Size), false);
+        assert_eq!((a.selected.clone(), a.entries[1].name.as_str(), a.view.reverse), (vec![1], "m39.txt", true));
+        // Ansicht-Menü bleibt bei Schaltern offen
+        click(&mut a, Hit::View, false);
+        pick(&mut a, Act::Zoom(2));
+        pick(&mut a, Act::Endings);
+        assert!(a.menu.is_some() && a.view.zoom == 2 && a.view.shown(&a.entries[1]) == "m39");
+        a.key(1, true);
+        draw(&mut a);
+        a.act(Act::NewFile);
+        draw(&mut a);
+        a.commit_edit();
+        assert!(d.join("Neue Datei.txt").is_file());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Leertaste zeigt groß, Pfeile blättern, die Spalte macht der Liste Platz
+    #[test]
+    fn vorschau() {
+        let d = folder("blick");
+        std::fs::write(d.join("z.png"), lucent_ui::png::encode(&Image::new(40, 20))).unwrap();
+        let mut a = app(&d);
+        a.settings.set("anim.enabled", "false");
+        let slim = a.list_w;
+        a.key(57, true);
+        assert!(!a.peeking, "nichts markiert");
+        let h = row(&a, "a.txt");
+        click(&mut a, h, false);
+        a.key(57, true);
+        draw(&mut a);
+        assert!(a.peeking && a.peek.as_ref().unwrap().lines == ["eins"]);
+        a.key(108, true);
+        a.key(108, true);
+        draw(&mut a);
+        assert!(a.peeking && a.peek.as_ref().unwrap().path == d.join("z.png"));
+        while a.big.busy() {
+            a.big.poll();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        a.key(1, true);
+        assert!(!a.peeking && a.selected.len() == 1);
+        a.act(Act::Pane);
+        draw(&mut a);
+        assert_eq!(a.list_w, slim + PANE_W);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn favoriten_vorwaerts_und_ein_klick() {
+        let d = folder("favorit");
+        let mut a = app(&d);
+        a.set_media(fsops::media("sdb1\tStick\tvfat\t32000000000\t\t\t\n"));
+        let n = a.places.len();
+        let h = row(&a, "Ziel");
+        click(&mut a, h, true);
+        pick(&mut a, Act::Star);
+        // Vor den Geräten, mit eigener Überschrift
+        assert_eq!((a.places.len(), a.places[n - 1].path.clone(), a.heading(n - 1), a.heading(n)), (n + 1, d.join("Ziel"), Some("Favoriten"), Some("Geräte")));
+        click(&mut a, Hit::Place(n - 1), false);
+        assert_eq!(a.cwd, d.join("Ziel"));
+        a.back();
+        assert_eq!(a.cwd, d);
+        a.ahead();
+        assert_eq!((a.cwd.clone(), a.forward.len()), (d.join("Ziel"), 0));
+        a.act(Act::Unstar(n - 1));
+        assert_eq!(a.places.len(), n);
+        a.back();
+        a.act(Act::OneClick);
+        draw(&mut a);
+        let h = row(&a, "Ziel");
+        click(&mut a, h, false);
+        assert_eq!(a.cwd, d.join("Ziel"));
+        a.back();
+        // Buchstaben springen, Verknüpfung zeigt auf die Datei
+        a.type_ahead('B');
+        assert_eq!(a.selected, [a.entries.iter().position(|e| e.name == "b.txt").unwrap()]);
+        a.act(Act::Link);
+        assert_eq!(std::fs::read_to_string(d.join("Verknüpfung mit b.txt")).unwrap(), "zwei");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Mit einem Testskript statt lucent-box; nur, wo es bsdtar gibt
+    #[test]
+    fn komprimieren_und_entpacken() {
+        if !Path::new("/usr/bin/bsdtar").exists() {
+            return;
+        }
+        let d = folder("zip");
+        let tool = d.with_extension("box");
+        std::fs::write(&tool, "#!/bin/sh\nshift\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("LUCENT_BOX", &tool);
+        std::fs::write(d.join("-x @y.txt"), "drei").unwrap();
+        std::fs::write(d.join("Ziel/Größe.txt"), "vier").unwrap();
+        let mut a = app(&d);
+        a.act(Act::SelectAll);
+        a.act(Act::Compress);
+        finish(&mut a);
+        assert!(d.join("Archiv.zip").is_file(), "{:?}", a.status);
+        a.selected = vec![a.entries.iter().position(|e| e.name == "Archiv.zip").unwrap()];
+        a.act(Act::Extract);
+        finish(&mut a);
+        assert_eq!(std::fs::read_to_string(d.join("Archiv/-x @y.txt")).unwrap(), "drei");
+        assert_eq!(std::fs::read_to_string(d.join("Archiv/Ziel/Größe.txt")).unwrap(), "vier");
+        // Kein Archiv: verständliche Meldung, kein leerer Ordner bleibt liegen
+        std::fs::write(d.join("falsch.7z"), "nichts").unwrap();
+        a.reload();
+        a.selected = vec![a.entries.iter().position(|e| e.name == "falsch.7z").unwrap()];
+        a.act(Act::Extract);
+        finish(&mut a);
+        assert!(!d.join("falsch").exists() && matches!(a.status, Some((_, false))));
+        let _ = std::fs::remove_file(tool);
         let _ = std::fs::remove_dir_all(d);
     }
 

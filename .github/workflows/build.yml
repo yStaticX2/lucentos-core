@@ -119,7 +119,7 @@ jobs:
             HOME=$RUNNER_TEMP SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/$p.png $p work/fonts || true
           done
           cargo build --release -p lucent-apps --manifest-path userspace/Cargo.toml
-          for a in text notizen kalender monitor monitor-prozesse mail mail-konto; do
+          for a in text notizen kalender monitor monitor-prozesse mail mail-konto laufwerke laufwerke-neu; do
             HOME=$RUNNER_TEMP userspace/target/release/lucent-apps --preview out/preview/app-$a.png $a work/fonts
           done
 

@@ -3,6 +3,15 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 25.12.2026
+- Neue App „Laufwerke“: USB-Sticks, SSDs und Partitionen einrichten, formatieren, umbenennen, löschen und in der Größe ändern. Das Laufwerk mit VitreOS ist geschützt
+- Laufwerke für Windows: legt auf Wunsch alle Partitionen an, die der Windows-Installer braucht, und macht aus einer Windows- oder Linux-ISO einen Installationsstick
+- Neues Symbolpaket „VitreOS Mono“: alle Symbole in Weiß und ohne Kacheln, auch bei Apps, die du später installierst. Einstellungen → Designs
+- Eigene Symbolpakete und Designs: in Einstellungen → Designs hinzufügen oder in „Dateien“ per Rechtsklick übernehmen. Sie gelten jetzt überall, auch in Leiste, Dock und „Dateien“
+- Dateien: Vorschau für Bilder und Dateien rechts (Strg+P) und groß mit der Leertaste
+- Dateien: Symbolansicht in drei Größen, Sortieren, Favoriten, Komprimieren, Verknüpfungen, Terminal im Ordner und mehr im Menü „Ansicht“ und per Rechtsklick
+- Behoben: Das Bild konnte kurz stehen bleiben, wenn ein Programm wie Steam einen virtuellen Controller anlegt
+
 ## 24.12.2026
 - Neu: Einstellungen → Designs. Ein globales Design stellt Fensterstil, Symbole und Akzentfarbe in einem Klick um. Symbole lassen sich auch einzeln wählen. Das gilt für alle Apps, ob aus Arch, dem AUR oder Flatpak
 - Store: Neue Bereiche „Symbole“ (Papirus, Suru++ Asprómauros, Zafiro, Kora) und „Designs“ (Nordic, Dracula, Catppuccin, Orchis und mehr). Laden, verwenden, wieder entfernen

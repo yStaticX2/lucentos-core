@@ -347,6 +347,9 @@ fn run() -> Result<(), String> {
     // Netzwerkzustand von lucent-net (/run/lucent/net)
     let _ = lsys::inotify_add_watch(notify, "/run/lucent", lsys::IN_CLOSE_WRITE | lsys::IN_MOVED_TO);
 
+    // Neu installierte oder entfernte Apps (lucent-box schreibt zuletzt „.fertig“)
+    let _ = lsys::inotify_add_watch(notify, apps::BOX_DIR, lsys::IN_CLOSE_WRITE);
+
     // Uhr: einmal pro Minute wecken
     let clock = lsys::timerfd_create().unwrap_or(-1);
     let secs = desk.refresh_status();
@@ -418,7 +421,7 @@ fn run() -> Result<(), String> {
     loop {
         let now = now_ms();
         // Für die Fehlersuche: so lange bekam der Zeiger nichts mit
-        if woke > 0 && now.saturating_sub(woke) > 400 {
+        if woke > 0 && now.saturating_sub(woke) > 100 {
             eprintln!("lucent-shell: hing {} ms", now - woke);
         }
         let animating = desk.animating(now);
@@ -554,6 +557,9 @@ fn run() -> Result<(), String> {
             let names = lsys::inotify_drain(notify);
             if names.iter().any(|n| n == "net") {
                 desk.refresh_status();
+            }
+            if names.iter().any(|n| n == ".fertig") {
+                desk.apps_changed();
             }
             if names.iter().any(|n| n == "wifi") {
                 desk.wifi_changed();

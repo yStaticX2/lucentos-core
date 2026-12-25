@@ -10,6 +10,8 @@
 //! und sudo fragt nach demselben Passwort wie der Sperrbildschirm (der Hash wird bei
 //! jedem Start in den Container übernommen).
 
+mod disks;
+
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -24,6 +26,8 @@ const SHADOW: [&str; 2] = ["/data/system/shadow", "/run/lucent/shadow"];
 const DONE: &str = ".lucent-box";
 /// Dort sieht der Container das Startmenü-Verzeichnis des Grundsystems
 const INSIDE_APPS: &str = "/.lucent-box-apps";
+/// Zeichen für die Shell, dass die Einträge vollständig sind (`shell/src/main.rs`)
+const DONE_APPS: &str = ".fertig";
 /// Gruppen des Desktop-Benutzers im Grundsystem (tty, video, input, audio) – für /dev
 const DEV_GROUPS: [u32; 4] = [5, 44, 97, 92];
 
@@ -206,6 +210,24 @@ fn put_file(path: &str, data: &[u8], mode: u32) {
     }
 }
 
+/// Auch wer im Terminal direkt `pacman` oder `yay` ruft, bekommt neue Apps sofort ins Startmenü
+/// und ihre Symbole ins gewählte Symbolpaket
+const PACMAN_HOOK: &str = "# Von lucent-box
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/share/applications/*.desktop
+Target = usr/share/icons/hicolor/*/apps/*
+Target = usr/share/pixmaps/*
+
+[Action]
+Description = Startmenü und Symbole von VitreOS auffrischen...
+When = PostTransaction
+Exec = /usr/local/bin/lucent-box apps
+";
+
 const FIREFOX_ASK: &str = r#"{"policies":{"PromptForDownloadLocation":true}}"#;
 
 /// Dateifenster und „Ordner öffnen“ der Apps zum Dateimanager von LucentOS leiten
@@ -216,6 +238,7 @@ fn desktop_files() {
     // Bildschirmübertragung: xdg-desktop-portal-wlr reicht das Bild weiter, gefragt wird in der Shell
     put_file("/etc/xdg/xdg-desktop-portal-wlr/LucentOS", b"[screencast]\nmax_fps=60\nchooser_type=none\n", 0o644);
     put_file("/usr/local/bin/xdg-open", XDG_OPEN.as_bytes(), 0o755);
+    put_file("/etc/pacman.d/hooks/zz-vitreos-apps.hook", PACMAN_HOOK.as_bytes(), 0o644);
     put_file("/etc/vitreos.bashrc", BASHRC.as_bytes(), 0o644);
     for n in HOST_PROGRAMS.iter().chain(&HOST_COMMANDS) {
         put_file(&format!("/usr/local/bin/{n}"), format!("#!/bin/sh\n# Von lucent-box: Befehl von VitreOS\nexec /usr/local/bin/lucent-box aussen {n} \"$@\"\n").as_bytes(), 0o755);
@@ -626,6 +649,8 @@ const DESIGN: &str = include_str!("design.sh");
 /// Store-Katalog der Symbolthemen und Designs (auch von lucent-settings gelesen)
 const DESIGNS: &str = include_str!("designs.txt");
 
+use lucent_ui::pack;
+
 struct Design {
     art: String,
     id: String,
@@ -674,7 +699,8 @@ fn design_script(u: &User, args: &[&str]) -> i32 {
     run(&mut c).code().unwrap_or(1)
 }
 
-/// `lucent-box design liste | vorschau ORDNER | installieren ID | entfernen ID`
+/// `lucent-box design liste | vorschau ORDNER | installieren ID | entfernen ID`, für eigene
+/// Pakete des Benutzers `importieren PFAD` und `weglegen ART ORDNER`
 fn design_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     let arg = rest.get(1).map(String::as_str).unwrap_or("");
@@ -686,15 +712,19 @@ fn design_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     match sub {
         "liste" => {}
         "vorschau" if plain_name(arg) => {}
+        "importieren" if arg.starts_with('/') => {}
+        "weglegen" if matches!(arg, "symbole" | "gtk") && rest.get(2).is_some_and(|d| plain_name(d)) => {}
         "installieren" | "entfernen" => {
             find(arg);
         }
-        _ => die("design: liste | vorschau ORDNER | installieren ID | entfernen ID"),
+        _ => die("design: liste | vorschau ORDNER | installieren ID | entfernen ID | importieren PFAD | weglegen ART ORDNER"),
     }
     enter(root, apps);
     match sub {
         "liste" => design_script(u, &["liste"]),
         "vorschau" => design_script(u, &["vorschau", arg]),
+        "importieren" => design_script(u, &["importieren", arg]),
+        "weglegen" => design_script(u, &["weglegen", arg, &rest[2]]),
         "entfernen" => {
             let d = find(arg);
             design_script(u, &["weg", d.kind(), &d.dirs])
@@ -725,9 +755,18 @@ fn design_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
 /// Steht in `.symbole` im App-Ordner (Name, Heimordner), gesetzt von `lucent-box theme`.
 struct IconTheme {
     name: String,
-    dirs: Vec<std::path::PathBuf>,
+    /// Ordner des Themas und der geerbten, je mit Unterordnern (die besten zuerst)
+    dirs: Vec<(std::path::PathBuf, Vec<ThemeDir>)>,
     home: String,
     owner: u32,
+}
+
+struct ThemeDir {
+    path: String,
+    size: i32,
+    scalable: bool,
+    apps: bool,
+    symbolic: bool,
 }
 
 impl IconTheme {
@@ -739,6 +778,10 @@ impl IconTheme {
         if !plain_name(name) || !home.starts_with("/home/") || home.contains("..") {
             return None;
         }
+        // Das eigene einfarbige Paket rechnet die Shell selbst: Sie braucht die echten Symbole
+        if name == pack::MONO || name == pack::MONO_DARK {
+            return None;
+        }
         let owner = std::fs::metadata(home).ok()?.uid();
         let mut me = IconTheme { name: name.into(), dirs: Vec::new(), home: home.into(), owner };
         let mut queue = vec![name.to_string()];
@@ -747,74 +790,194 @@ impl IconTheme {
                 continue;
             }
             let Some(d) = [format!("{home}/.local/share/icons/{n}"), format!("{home}/.icons/{n}"), format!("/usr/share/icons/{n}")].into_iter().map(std::path::PathBuf::from).find(|d| d.join("index.theme").is_file()) else { continue };
+            // Erbt ein Thema im Kreis: nur einmal
+            if me.dirs.iter().any(|x| x.0 == d) {
+                continue;
+            }
             let text = std::fs::read_to_string(d.join("index.theme")).unwrap_or_default();
             if let Some(i) = text.lines().find_map(|l| l.strip_prefix("Inherits=")) {
                 queue.extend(i.split(',').rev().map(|x| x.trim().to_string()).filter(|x| plain_name(x)));
             }
-            me.dirs.push(d);
+            me.dirs.push((d, Self::sections(&text)));
         }
         (!me.dirs.is_empty()).then_some(me)
     }
 
-    /// Unterordner mit App-Symbolen, die besten zuerst (Vektor, dann groß)
-    fn app_dirs(dir: &Path) -> Vec<String> {
-        let text = std::fs::read_to_string(dir.join("index.theme")).unwrap_or_default();
-        let mut v: Vec<(i32, String)> = Vec::new();
-        let mut cur: Option<(String, i32, bool, bool)> = None;
-        let push = |c: Option<(String, i32, bool, bool)>, v: &mut Vec<(i32, String)>| {
-            if let Some((n, size, scal, apps)) = c {
-                if apps && !n.contains("symbolic") {
-                    v.push((if scal { 1000 } else { size }, n));
-                }
-            }
-        };
+    /// Unterordner laut index.theme, die besten zuerst (Vektor, dann groß)
+    fn sections(text: &str) -> Vec<ThemeDir> {
+        let mut v: Vec<ThemeDir> = Vec::new();
+        let mut on = false;
         for l in text.lines() {
             let l = l.trim();
             if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
-                push(cur.take(), &mut v);
-                if n != "Icon Theme" {
-                    cur = Some((n.to_string(), 0, false, n.contains("apps")));
+                on = n != "Icon Theme" && !n.contains("..") && !n.starts_with('/');
+                if on {
+                    v.push(ThemeDir { path: n.to_string(), size: 0, scalable: false, apps: n.contains("apps"), symbolic: n.contains("symbolic") });
                 }
-            } else if let (Some(c), Some((k, val))) = (cur.as_mut(), l.split_once('=')) {
+            } else if let (true, Some(c), Some((k, val))) = (on, v.last_mut(), l.split_once('=')) {
                 match k.trim() {
-                    "Size" => c.1 = val.trim().parse().unwrap_or(0),
-                    "Type" => c.2 = val.trim() == "Scalable",
-                    "Context" => c.3 |= val.trim() == "Applications",
+                    "Size" => c.size = val.trim().parse().unwrap_or(0),
+                    "Type" => c.scalable = val.trim() == "Scalable",
+                    "Context" => c.apps |= val.trim() == "Applications",
                     _ => {}
                 }
             }
         }
-        push(cur, &mut v);
         // 48 bis 256 Pixel sind gut, kleinere nur zur Not
-        v.sort_by_key(|(s, _)| if *s >= 48 { -*s.min(&256) - 1000 } else { -*s });
-        v.into_iter().map(|x| x.1).collect()
+        v.sort_by_key(|d| match if d.scalable { 1000 } else { d.size } {
+            s if s >= 48 => -s.min(256) - 1000,
+            s => -s,
+        });
+        v
     }
 
-    /// Datei eines Symbols; im Heimordner nur, was wirklich dem Benutzer gehört und im Thema liegt
-    fn find(&self, name: &str) -> Option<String> {
+    /// Erster Treffer: zuerst alle Namen im Thema selbst, dann in den geerbten. Im Heimordner
+    /// nur, was wirklich dem Benutzer gehört und in einem Themenordner liegt.
+    fn find(&self, names: &[&str], want: impl Fn(&ThemeDir) -> bool) -> Option<String> {
         use std::os::unix::fs::MetadataExt;
-        if name.is_empty() || name.contains('/') {
-            return None;
-        }
-        for d in &self.dirs {
-            for sub in Self::app_dirs(d) {
-                for ext in ["svg", "png"] {
-                    let p = d.join(&sub).join(format!("{name}.{ext}"));
-                    let Ok(real) = std::fs::canonicalize(&p) else { continue };
-                    let r = real.to_string_lossy().into_owned();
-                    let mine = [format!("{}/.local/share/icons/", self.home), format!("{}/.icons/", self.home)].iter().any(|b| r.starts_with(b.as_str()));
-                    let ok = if r.starts_with("/usr/share/icons/") { true } else { mine && std::fs::metadata(&real).is_ok_and(|m| m.uid() == self.owner && m.is_file()) };
-                    if ok && r.ends_with(&format!(".{ext}")) {
-                        return Some(r);
+        for (d, subs) in &self.dirs {
+            for name in names.iter().filter(|n| !n.is_empty() && !n.contains('/')) {
+                for sub in subs.iter().filter(|s| want(s)) {
+                    for ext in ["svg", "png"] {
+                        let p = d.join(&sub.path).join(format!("{name}.{ext}"));
+                        let Ok(real) = std::fs::canonicalize(&p) else { continue };
+                        let r = real.to_string_lossy().into_owned();
+                        let mine = [format!("{}/.local/share/icons/", self.home), format!("{}/.icons/", self.home)].iter().any(|b| r.starts_with(b.as_str()));
+                        let ok = r.starts_with("/usr/share/icons/") || mine && std::fs::metadata(&real).is_ok_and(|m| m.uid() == self.owner && m.is_file());
+                        if ok && r.ends_with(&format!(".{ext}")) {
+                            return Some(r);
+                        }
                     }
                 }
             }
         }
         None
     }
+
+    fn app(&self, names: &[&str]) -> Option<String> {
+        self.find(names, |d| d.apps && !d.symbolic)
+    }
 }
 
+/// Namen, unter denen ein Symbolthema die App führen könnte: das Symbol selbst, der Eintrag,
+/// die Fensterklasse und der sprechende Teil von „com.spotify.Client“-Namen
+fn icon_names(icon: &str, id: &str, class: &str, exec: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut add = |s: &str| {
+        let s = s.trim();
+        if s.len() > 1 && !s.contains(['/', ' ']) && !v.iter().any(|x| x == s) {
+            v.push(s.to_string());
+        }
+    };
+    let vague = |s: &str| matches!(s, "icon" | "logo" | "app" | "client" | "desktop" | "main" | "launcher" | "application");
+    // Symbol als Pfad: „/opt/app/icon.png“ sagt nichts, „…/obsidian.png“ schon
+    let base = Path::new(icon).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = base.strip_suffix(".png").or_else(|| base.strip_suffix(".svg")).unwrap_or(&base);
+    for n in [base, id, class] {
+        if !vague(&n.to_lowercase()) {
+            add(n);
+            add(&n.to_lowercase());
+        }
+    }
+    for n in [base, id].into_iter().filter(|n| n.matches('.').count() >= 2) {
+        let parts: Vec<&str> = n.split('.').collect();
+        let (last, prev) = (parts[parts.len() - 1].to_lowercase(), parts[parts.len() - 2].to_lowercase());
+        if vague(&last) {
+            add(&prev);
+            add(&format!("{prev}-{last}"));
+        } else {
+            add(&last);
+            add(&last.replace('_', "-"));
+        }
+        add(&prev.replace('_', "-"));
+    }
+    let prog = exec.split_whitespace().next().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+    if !matches!(prog, "sh" | "bash" | "env" | "python" | "python3" | "java" | "flatpak" | "electron") {
+        add(prog);
+    }
+    v
+}
 
+/// Bilder des gewählten Themas für die eigenen Programme (Leiste, Dateien, Einstellungen …)
+/// nach `ICONS/paket` legen; gelesen von `ui/src/pack.rs`. Der Stempel kommt ganz zum Schluss.
+fn export_pack(t: Option<&IconTheme>) {
+    use std::os::unix::fs::MetadataExt;
+    let dir = format!("{ICONS}/paket");
+    let stamp = format!("{dir}/{}", pack::STAMP);
+    let Some(t) = t else {
+        let _ = std::fs::remove_file(&stamp);
+        return;
+    };
+    // Unverändertes Thema nicht noch einmal rechnen
+    let age = t.dirs.iter().map(|d| std::fs::metadata(d.0.join("index.theme")).map(|m| m.mtime()).unwrap_or(0)).max().unwrap_or(0);
+    let mark = format!("{}\n{age} {}\n", t.name, pack::REV);
+    if std::fs::read_to_string(&stamp).is_ok_and(|s| s == mark) {
+        return;
+    }
+    let _ = std::fs::remove_file(&stamp);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut jobs: Vec<(&str, Option<String>)> = Vec::new();
+    jobs.extend(pack::GLYPHS.iter().map(|(_, k, n)| (*k, t.find(n, |d| !d.apps))));
+    jobs.extend(pack::COLOR.iter().map(|(_, k, _, n)| (*k, t.find(n, |d| !d.symbolic && !d.apps))));
+    jobs.extend(pack::APPS.iter().map(|(_, k, n)| (*k, t.app(n))));
+    // Einige Dutzend kleine Bilder: auf vier Kerne verteilt
+    std::thread::scope(|s| {
+        for part in jobs.chunks(jobs.len().div_ceil(4).max(1)) {
+            let dir = &dir;
+            s.spawn(move || {
+                for (key, f) in part {
+                    let out = format!("{dir}/{key}.png");
+                    let data = f.as_ref().and_then(|f| match f.ends_with(".svg") {
+                        true => svg_png(f),
+                        false => simple_png(Path::new(f)).then(|| std::fs::read(f).ok()).flatten(),
+                    });
+                    // Fehlt es diesem Thema, darf das Bild des vorigen nicht stehen bleiben
+                    let _ = match data {
+                        Some(d) => std::fs::write(out, d),
+                        None => std::fs::remove_file(out),
+                    };
+                }
+            });
+        }
+    });
+    let _ = std::fs::write(&stamp, mark);
+}
+
+/// Das eigene Paket „VitreOS Mono“ als Symbolthema für GTK, Qt und Flatpak. Neu gebaut, wenn
+/// Programme dazukommen oder gehen: Für jedes gibt es darin ein einfarbiges Symbol.
+fn export_mono(base: &str, apps: &[(String, String)]) {
+    use lucent_ui::Color;
+    let mut list: Vec<&(String, String)> = apps.iter().filter(|a| plain_name(&a.0)).collect();
+    list.sort();
+    list.dedup_by(|a, b| a.0 == b.0);
+    // Größe und Alter gehören dazu: Ein Update kann nur das Symbol austauschen
+    let real = |p: &str| p.strip_prefix(ROOT).unwrap_or(p).to_string();
+    let state = |p: &str| std::fs::metadata(real(p)).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()))).unwrap_or_default();
+    let mark = format!("{} {}\n{}", pack::REV, pack::MONO, list.iter().map(|a| format!("{}={} {:?}\n", a.0, a.1, state(&a.1))).collect::<String>());
+    let stamp = format!("{base}/{}/.stand", pack::MONO);
+    if std::fs::read_to_string(&stamp).is_ok_and(|s| s == mark) {
+        return;
+    }
+    let images: Vec<(String, lucent_ui::Image)> = list
+        .iter()
+        .filter_map(|(n, p)| {
+            let img = lucent_ui::png::decode(&std::fs::read(real(p)).ok()?)?;
+            Some((n.clone(), lucent_ui::icons::shrink(img, 128)))
+        })
+        .collect();
+    for (name, title, ink) in [(pack::MONO, "VitreOS Mono", Color::WHITE), (pack::MONO_DARK, "VitreOS Mono (dunkel)", Color::rgb(0x1C, 0x1C, 0x1E))] {
+        for (f, data) in pack::theme_files(name, title, ink, &images) {
+            let p = format!("{base}/{f}");
+            if let Some(d) = Path::new(&p).parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, data);
+        }
+    }
+    let _ = std::fs::write(stamp, mark);
+}
 
 /// Sitzungsdienste der Apps: D-Bus-Sitzungsbus und Sound (PipeWire), einmal je Sitzung.
 /// Sie laufen im Container und leben, solange die Sitzung läuft.
@@ -1029,6 +1192,7 @@ fn export_apps(root: &str, out: &str) {
     // Nur im Container (root "/") kommt man an die Themen
     let theme = if root == "/" { IconTheme::load(out) } else { None };
     let mut n = 0;
+    let mut plain: Vec<(String, String)> = Vec::new();
     // Pakete aus Arch, dazu Flathub-Apps (Flatpak legt ihre Einträge unter exports/ ab)
     let mut files: Vec<(std::path::PathBuf, bool)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&src) {
@@ -1046,7 +1210,12 @@ fn export_apps(root: &str, out: &str) {
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         let Some(app) = desktop_entry(&text) else { continue };
         let id = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let icon = theme.as_ref().and_then(|t| themed_icon(t, &app.2)).or_else(|| icon_file(root, &app.2)).or_else(|| flat.then(|| flatpak_store_icon(root, &id)).flatten()).unwrap_or(app.2.clone());
+        let own = icon_file(root, &app.2).or_else(|| flat.then(|| flatpak_store_icon(root, &id)).flatten());
+        if let Some(p) = &own {
+            let stem = Path::new(&app.2).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            plain.push((if app.2.starts_with('/') { stem } else { app.2.clone() }, p.clone()));
+        }
+        let icon = theme.as_ref().and_then(|t| themed_icon(t, &icon_names(&app.2, &id, &app.4, &app.1))).or(own).unwrap_or(app.2.clone());
         let exec = if flat {
             format!("/bin/lucent-box flathub starten {id}")
         } else if id == "steam" {
@@ -1070,6 +1239,12 @@ fn export_apps(root: &str, out: &str) {
             n += 1;
         }
     }
+    if root == "/" {
+        export_mono("/usr/share/icons", &plain);
+        export_pack(theme.as_ref());
+    }
+    // Ganz zum Schluss: Darauf wartet die Shell und lädt Startmenü und Leiste neu
+    let _ = std::fs::write(Path::new(out).join(DONE_APPS), "");
     eprintln!("    {n} Apps im Startmenü");
 }
 
@@ -1417,26 +1592,35 @@ fn icon_file(root: &str, name: &str) -> Option<String> {
 }
 
 /// Symbol aus dem gewählten Thema als PNG-Pfad für die Shell
-fn themed_icon(t: &IconTheme, name: &str) -> Option<String> {
-    let name = name.strip_suffix(".png").or_else(|| name.strip_suffix(".svg")).unwrap_or(name);
-    let f = t.find(name)?;
+fn themed_icon(t: &IconTheme, names: &[String]) -> Option<String> {
+    let f = t.app(&names.iter().map(String::as_str).collect::<Vec<_>>())?;
     if f.ends_with(".png") {
         if !simple_png(Path::new(&f)) {
             return None;
         }
         return Some(if f.starts_with("/home/") { f } else { format!("{ROOT}{f}") });
     }
-    let stem: String = format!("{}-{name}", t.name).chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let stem = Path::new(&f).file_stem()?.to_string_lossy().into_owned();
+    let stem: String = format!("{}-{stem}", t.name).chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
     let file = format!("{ICONS}/thema-{stem}.png");
     let newer = |a: &str, b: &str| Some(std::fs::metadata(a).ok()?.modified().ok()? >= std::fs::metadata(b).ok()?.modified().ok()?);
     if newer(&file, &f) != Some(true) {
-        let mut c = Command::new("/usr/bin/rsvg-convert");
-        c.args(["-w", "128", "-h", "128", "-a"]).env_clear().uid(65534).gid(65534).current_dir("/").stdin(std::fs::File::open(&f).ok()?);
-        let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
+        let data = svg_png(&f)?;
         std::fs::create_dir_all(ICONS).ok()?;
-        std::fs::write(&file, o.stdout).ok()?;
+        std::fs::write(&file, data).ok()?;
     }
     Some(format!("{ROOT}{file}"))
+}
+
+/// SVG aus einem fremden Thema zu PNG: ohne Rechte rechnen und über die Eingabe (den
+/// Benutzerordner dürfte es nicht lesen)
+fn svg_png(f: &str) -> Option<Vec<u8>> {
+    let mut c = Command::new("/usr/bin/rsvg-convert");
+    c.args(["-w", "128", "-h", "128", "-a"]).env_clear().current_dir("/").stdin(std::fs::File::open(f).ok()?).stderr(std::process::Stdio::null());
+    if lsys::geteuid() == 0 {
+        c.uid(65534).gid(65534);
+    }
+    c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG")).map(|o| o.stdout)
 }
 
 /// Gerechnete Symbole (im Container; die Shell liest sie unter /data/arch/…)
@@ -2182,7 +2366,8 @@ fn help() {
          \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\
          \x20 lucent-box icloud           iCloud Drive einrichten (Anmeldung im Terminal)\n\
          \x20 lucent-box bericht          Bericht für die Fehlersuche (Bericht.txt im eigenen Ordner)\n\
-         \x20 lucent-box bt status        Bluetooth (an, aus, suchen, koppeln/verbinden/trennen/entfernen MAC)\n\n\
+         \x20 lucent-box bt status        Bluetooth (an, aus, suchen, koppeln/verbinden/trennen/entfernen MAC)\n\
+         \x20 lucent-box laufwerk liste    Laufwerke und Partitionen (ändern: App „Laufwerke“)\n\n\
          Für die Einstellungen (Passwort als erste Zeile auf stdin):\n\
          \x20 lucent-box suche BEGRIFF…   Pakete suchen (Name, Version, installiert, Text)\n\
          \x20 lucent-box installieren PAKET…\n\
@@ -2301,6 +2486,18 @@ fn main() {
         }
         "flathub" => std::process::exit(flathub_command(root, apps, &u, &rest)),
         "design" => std::process::exit(design_command(root, apps, &u, &rest)),
+        "laufwerk" => {
+            if !ready(root) {
+                die("Laufwerke einrichten braucht den Arch-Container (Einstellungen → Apps → Einrichten)");
+            }
+            if rest.first().map(String::as_str) != Some("liste") {
+                authorize();
+            }
+            enter(root, apps);
+            if let Err(e) = disks::command(&rest, (u.uid, u.gid)) {
+                die(&e);
+            }
+        }
         // theme dark|light [GTK-Thema] [Symbolthema] („-“ = nie gewählt, „Adwaita“ = Standard)
         "theme" => {
             if !ready(root) {
@@ -2318,6 +2515,8 @@ fn main() {
             if std::fs::read_to_string(&mark).unwrap_or_default() != want {
                 let _ = if want.is_empty() { std::fs::remove_file(&mark) } else { std::fs::write(&mark, &want) };
                 export_apps("/", INSIDE_APPS);
+                // Jetzt liegen die Bilder bereit: Leiste, Dateien und Einstellungen neu zeichnen
+                design_script(&u, &["melden"]);
             }
             std::process::exit(code);
         }
@@ -2498,7 +2697,9 @@ mod design_tests {
             }
             for k in ["dunkel", "hell", "symbole", "symbole-hell"] {
                 let v = d.get(k);
-                assert!(v.is_empty() || have.contains(&v), "{}: {k}={v}", d.id);
+                // VitreOS Mono entsteht auf dem Gerät selbst und muss nicht geladen werden
+                let own = v == lucent_ui::pack::MONO || v == lucent_ui::pack::MONO_DARK;
+                assert!(v.is_empty() || own || have.contains(&v), "{}: {k}={v}", d.id);
             }
         }
     }
@@ -2515,15 +2716,21 @@ mod design_tests {
 
     #[test]
     fn app_ordner_eines_themas() {
-        let d = std::env::temp_dir().join(format!("thema-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(
-            d.join("index.theme"),
-            "[Icon Theme]\nName=X\nDirectories=16x16/apps,48x48/apps,scalable/apps,symbolic/apps,64x64/places\n\n[16x16/apps]\nSize=16\nContext=Applications\n\n[48x48/apps]\nSize=48\nContext=Applications\n\n[scalable/apps]\nSize=64\nType=Scalable\nContext=Applications\n\n[symbolic/apps]\nSize=16\nType=Scalable\nContext=Applications\n\n[64x64/places]\nSize=64\nContext=Places\n",
-        )
-        .unwrap();
-        assert_eq!(IconTheme::app_dirs(&d), ["scalable/apps", "48x48/apps", "16x16/apps"]);
-        let _ = std::fs::remove_dir_all(&d);
+        let v = IconTheme::sections("[Icon Theme]\nName=X\nDirectories=16x16/apps,48x48/apps,scalable/apps,symbolic/apps,64x64/places\n\n[16x16/apps]\nSize=16\nContext=Applications\n\n[48x48/apps]\nSize=48\nContext=Applications\n\n[scalable/apps]\nSize=64\nType=Scalable\nContext=Applications\n\n[symbolic/apps]\nSize=16\nType=Scalable\nContext=Applications\n\n[64x64/places]\nSize=64\nContext=Places\n\n[../../etc]\nSize=64\n");
+        let apps: Vec<&str> = v.iter().filter(|d| d.apps && !d.symbolic).map(|d| d.path.as_str()).collect();
+        assert_eq!(apps, ["scalable/apps", "48x48/apps", "16x16/apps"]);
+        assert!(v.iter().any(|d| d.path == "64x64/places") && !v.iter().any(|d| d.path.contains("..")));
+    }
+
+    #[test]
+    fn namen_fuer_symbolthemen() {
+        let n = |i: &str, id: &str, c: &str, e: &str| icon_names(i, id, c, e);
+        assert!(n("com.spotify.Client", "com.spotify.Client", "spotify", "x").iter().any(|x| x == "spotify-client"));
+        assert!(n("app.zen_browser.zen", "app.zen_browser.zen", "", "").iter().any(|x| x == "zen-browser"));
+        assert!(n("/opt/Obsidian/icon.png", "obsidian", "", "/usr/bin/obsidian").iter().any(|x| x == "obsidian"));
+        // Nichtssagendes darf kein fremdes Symbol treffen
+        let v = n("/opt/x/icon.png", "ai-cockpit", "", "python3 /opt/x/start.py");
+        assert_eq!(v, ["ai-cockpit"]);
     }
 
     /// Nur, wo Papirus im System liegt (Arch-Container)
@@ -2537,10 +2744,62 @@ mod design_tests {
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join(".symbole"), format!("Papirus-Dark\n{home}")).unwrap();
         let t = IconTheme::load(out.to_str().unwrap()).unwrap();
-        let f = t.find("firefox").unwrap();
+        let f = t.app(&["firefox"]).unwrap();
         assert!(f.ends_with("firefox.svg") && !f.contains("/16x16/"), "{f}");
-        assert!(t.find("../../etc/passwd").is_none());
+        assert!(t.app(&["../../etc/passwd"]).is_none());
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Kontaktabzug aller Symbole: LUCENT_ABZUG=datei.png, echte Bilder aus Papirus und den Apps hier
+    #[test]
+    fn eigenes_paket_bauen() {
+        let base = std::env::temp_dir().join(format!("mono-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let mut apps = Vec::new();
+        for (id, icon) in [("steam", "steam"), ("discord", "discord"), ("obsidian", "obsidian")] {
+            if let Some(p) = find_icon("/", icon) {
+                apps.push((id.to_string(), p));
+            }
+        }
+        export_mono(base.to_str().unwrap(), &apps);
+        let dir = base.join(pack::MONO);
+        assert!(dir.join("scalable/places/folder.svg").is_file() && base.join(pack::MONO_DARK).join("index.theme").is_file());
+        for (id, _) in &apps {
+            assert!(dir.join(format!("128x128/apps/{id}.png")).is_file(), "{id}");
+        }
+        // Jedes SVG muss sich zeichnen lassen
+        if Path::new("/usr/bin/rsvg-convert").exists() {
+            for f in ["places/folder", "devices/drive-harddisk", "status/audio-volume-muted", "actions/edit-find"] {
+                assert!(svg_png(dir.join(format!("scalable/{f}.svg")).to_str().unwrap()).is_some_and(|d| lucent_ui::png::decode(&d).is_some()), "{f}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Neue App und ausgetauschtes Symbol: Das Paket zieht beide Male nach
+    #[test]
+    fn eigenes_paket_zieht_nach() {
+        let base = std::env::temp_dir().join(format!("mono-neu-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let b = base.to_str().unwrap();
+        let icon = |n: &str, size: u32| {
+            let at = |x: u32, y: u32| if x > size / 4 && y > size / 3 { 0xFFFF_2020u32 } else { 0 };
+            let px: Vec<u32> = (0..size * size).map(|i| at(i % size, i / size)).collect();
+            let p = base.join(n);
+            std::fs::write(&p, lucent_ui::png::encode(&lucent_ui::Image { w: size as i32, h: size as i32, px })).unwrap();
+            (n.trim_end_matches(".png").to_string(), p.to_string_lossy().into_owned())
+        };
+        let out = |n: &str| std::fs::read(base.join(pack::MONO).join(format!("128x128/apps/{n}.png"))).ok();
+        let a = icon("alt.png", 64);
+        export_mono(b, &[a.clone()]);
+        let first = out("alt").unwrap();
+        assert!(out("neu").is_none());
+        export_mono(b, &[a.clone(), icon("neu.png", 48)]);
+        assert!(out("neu").is_some());
+        icon("alt.png", 100);
+        export_mono(b, &[a]);
+        assert_ne!(out("alt").unwrap(), first);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Nie etwas gewählt („-“): Von Hand eingestellte Symbole überstehen den Start der Shell

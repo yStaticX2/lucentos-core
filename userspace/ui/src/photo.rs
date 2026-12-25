@@ -129,6 +129,14 @@ pub fn levels(i: Image) -> Vec<Image> {
     v
 }
 
+/// So oft halbieren, dass die lange Kante gerade noch mindestens `edge` misst
+pub fn halves(mut i: Image, edge: i32) -> Image {
+    while i.w.max(i.h) / 2 >= edge.max(1) {
+        i = half(&i);
+    }
+    i
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

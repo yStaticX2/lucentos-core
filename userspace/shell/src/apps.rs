@@ -82,6 +82,16 @@ pub const APP_DIR: &str = "/usr/share/lucent/apps";
 /// Von lucent-box erzeugte Einträge für Apps aus dem Arch-Container
 pub const BOX_DIR: &str = "/data/box/apps";
 
+/// Hat Flatpak seit dem letzten Einlesen etwas geändert? Wer `flatpak install` selbst im Terminal
+/// ruft, geht an lucent-box vorbei. Antwort: Zeitpunkt der Änderung
+pub fn flatpak_news(marks: &[String], exported: &str) -> Option<std::time::SystemTime> {
+    let at = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let new = marks.iter().filter_map(|p| at(p)).max()?;
+    // Kurz warten: Meist liest lucent-box gerade selbst neu ein
+    let calm = new.elapsed().is_ok_and(|t| t.as_secs() >= 5);
+    (calm && new > at(exported)?).then_some(new)
+}
+
 pub fn load() -> Vec<App> {
     let mut apps = Vec::new();
     for dir in [APP_DIR, BOX_DIR] {
@@ -240,6 +250,25 @@ pub fn tell_look(look: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neue_flatpaks_bemerken() {
+        let dir = std::env::temp_dir().join(format!("lucent-flatpak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let now = std::time::SystemTime::now();
+        let put = |n: &str, ago: u64| std::fs::File::create(p(n)).unwrap().set_modified(now - std::time::Duration::from_secs(ago)).unwrap();
+        let ask = || flatpak_news(&[p("eigen"), p("system")], &p("fertig")).is_some();
+        put("eigen", 100);
+        assert!(!ask(), "noch nie eingelesen: Das macht der Start der Shell");
+        put("fertig", 50);
+        assert!(!ask());
+        put("system", 20);
+        assert!(ask());
+        put("system", 0);
+        assert!(!ask(), "gerade eben: lucent-box ist vielleicht noch dabei");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn aussehen_fuer_fremde_apps() {

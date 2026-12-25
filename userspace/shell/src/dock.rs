@@ -267,12 +267,17 @@ impl Desktop {
                 }
                 BarKind::Register => self.draw_register_button(cv, x, y, sz),
                 BarKind::Downloads | BarKind::Trash => {
-                    // Ordner am Ende: ruhige dunkle Glaskachel mit Liniensymbol
-                    let t = Rect::new(x, y, sz, sz);
-                    cv.fill_rrect(t, sz as f32 * 0.233, &Paint::Solid(Color::rgba(22, 26, 40, 0.62)), true);
-                    cv.stroke_rrect(t, sz as f32 * 0.233, 1.0, &Paint::Solid(Color::WHITE.with_alpha(0.14)), true);
-                    let isz = sz * 6 / 11;
-                    let (icon, col) = if it.kind == BarKind::Trash { (Icon::Trash, Color::WHITE.with_alpha(0.92)) } else { (Icon::Download, Color::rgb(0x5A, 0xC8, 0xFA)) };
+                    // Ordner am Ende: ruhige dunkle Glaskachel mit Liniensymbol. Einfarbige Pakete
+                    // haben nirgends Kacheln, dort steht das Symbol frei und so groß wie die anderen
+                    let ink = lucent_ui::pack::ink();
+                    if ink.is_none() {
+                        let t = Rect::new(x, y, sz, sz);
+                        cv.fill_rrect(t, sz as f32 * 0.233, &Paint::Solid(Color::rgba(22, 26, 40, 0.62)), true);
+                        cv.stroke_rrect(t, sz as f32 * 0.233, 1.0, &Paint::Solid(Color::WHITE.with_alpha(0.14)), true);
+                    }
+                    let isz = if ink.is_some() { sz * 7 / 9 } else { sz * 6 / 11 };
+                    let icon = if it.kind == BarKind::Trash { Icon::Trash } else { Icon::Download };
+                    let col = ink.unwrap_or(if it.kind == BarKind::Trash { Color::WHITE.with_alpha(0.92) } else { Color::rgb(0x5A, 0xC8, 0xFA) });
                     self.icons.draw(cv, icon, x + (sz - isz) / 2, y + (sz - isz) / 2, isz, col);
                     if it.kind == BarKind::Trash && self.trash_full {
                         cv.fill_circle((x + sz - sz / 5) as f32, (y + sz / 5) as f32, 3.5 * s, self.pal.accent);
@@ -283,8 +288,30 @@ impl Desktop {
         }
     }
 
-    /// Minütlich: Papierkorb gefüllt? Akkustand?
+    /// Apps kamen dazu oder gingen: Leiste und Startmenü neu lesen
+    pub fn apps_changed(&mut self) {
+        // Ein offenes Menü merkt sich Plätze in der Liste; beim nächsten Öffnen liest es selbst neu
+        if matches!(self.overlay, Overlay::None) {
+            self.apps = apps::load();
+            self.bar_changed();
+        }
+    }
+
+    /// Im Terminal mit `flatpak` installiert? Dann Einträge und Symbole erzeugen lassen
+    pub(super) fn check_flatpak(&mut self) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let marks = [format!("{home}/.local/share/flatpak/.changed"), "/data/arch/var/lib/flatpak/.changed".into()];
+        let news = apps::flatpak_news(&marks, &format!("{}/.fertig", apps::BOX_DIR));
+        // Jede Änderung nur einmal, auch wenn das Einlesen scheitert
+        if news.is_some() && news != self.flatpak_seen {
+            self.flatpak_seen = news;
+            apps::launch("/bin/lucent-box apps");
+        }
+    }
+
+    /// Minütlich: Papierkorb gefüllt? Akkustand? Neue Flatpak-Apps?
     pub(super) fn refresh_dock(&mut self) {
+        self.check_flatpak();
         self.prepare_strip();
         let home = std::env::var("HOME").unwrap_or_default();
         let full = std::fs::read_dir(format!("{home}/.local/share/Trash/files")).is_ok_and(|mut d| d.next().is_some());
@@ -401,6 +428,8 @@ impl Desktop {
             self.draw_ghost(cv, r.translate(0, rise), t, &g, self.px(18.0), base_ink);
         }
         let items = self.menu_items();
+        // Die Schrift richtet sich nach dem Hintergrundbild, einfarbige Symbole ebenso
+        let _ink = lucent_ui::pack::use_ink(base_ink);
         for (i, it) in items.iter().enumerate() {
             let (dx, grow) = self.slide_bar.get(&self.bar_key(it.kind, items.len() - i), now);
             let r = it.rect.translate(dx, rise);

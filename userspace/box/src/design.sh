@@ -4,6 +4,10 @@
 #   hat ART ORDNER,…           0, wenn alle da sind (ART: symbole | gtk)
 #   laden ART ADRESSE ORDNER,… herunterladen und nach ~/.local/share legen
 #   weg ART ORDNER,…           vom Store geladene Ordner entfernen
+#   importieren PFAD           eigenes Paket (Archiv oder Ordner) übernehmen: Symbolthema, GTK-Thema
+#                              oder einfach ein Ordner voller Bilder (steam.png, folder.svg …)
+#   weglegen ART ORDNER        eigenes Paket in den Papierkorb
+#   melden                     eigene Programme zeichnen neu (Symbole sind fertig)
 #   vorschau ORDNER            Beispielsymbole nach ~/.cache/lucent/designs/ORDNER/1..8.png
 #   anwenden SCHEMA GTK SYMBOLE   für GTK 3/4, libadwaita, Qt/KDE und Flatpak
 #                              (- = nie gewählt, nichts anfassen; Adwaita = zurück auf Standard)
@@ -73,6 +77,7 @@ liste() {
             wo=system
             [ "$d" = /usr/share/icons ] || wo=eigen
             [ -f "$t/.vom-store" ] && wo=store
+            [ -f "$t/.importiert" ] && wo=import
             printf 'symbole\t%s\t%s\t%s\n' "$n" "${name:-$n}" "$wo"
         done
     done
@@ -87,6 +92,7 @@ liste() {
             wo=system
             [ "$d" = /usr/share/themes ] || wo=eigen
             [ -f "$t/.vom-store" ] && wo=store
+            [ -f "$t/.importiert" ] && wo=import
             printf 'gtk\t%s\t%s\t%s\n' "$n" "$n" "$wo"
         done
     done
@@ -102,13 +108,19 @@ hat() {
     return 0
 }
 
+# Eigener Ordner in $tmp, verschwindet am Ende von selbst
+arbeitsordner() {
+    mkdir -p "$CACHE"
+    tmp=$(mktemp -d "$CACHE/.laden.XXXXXX") || fail "kein Platz für den Download"
+    trap 'rm -rf "$tmp"' EXIT
+}
+
 laden() {
     kind=$1 url=$2 dirs=$3
     dest=$(base_of "$kind")
     case "$url" in https://*) ;; *) fail "nur https-Adressen" ;; esac
     mkdir -p "$dest" "$CACHE"
-    tmp=$(mktemp -d "$CACHE/.laden.XXXXXX") || fail "kein Platz für den Download"
-    trap 'rm -rf "$tmp"' EXIT
+    arbeitsordner
     echo "Lädt ${url##*/} …"
     curl -fsSL --retry 2 --connect-timeout 20 -o "$tmp/paket" "$url" || fail "Download fehlgeschlagen: $url"
     echo "Entpackt …"
@@ -149,6 +161,123 @@ weg() {
         rm -rf "${dest:?}/$d" "$CACHE/$d"
     done
     links
+}
+
+# Ordnername aus einem Dateinamen: Leerzeichen und Schrägstriche werden zu Bindestrichen
+plain() { printf '%s' "$1" | tr -s ' \t/\\' '-' | sed 's/^[-.]*//; s/-*$//' | cut -c 1-80; }
+
+# Ordner in den Papierkorb legen; „Dateien“ kann ihn dort wiederherstellen
+papierkorb() {
+    t="$HOME/.local/share/Trash"
+    mkdir -p "$t/files" "$t/info"
+    b="${1##*/}-$(date +%Y%m%d-%H%M%S)-$$"
+    printf '[Trash Info]\nPath=%s\nDeletionDate=%s\n' "$1" "$(date +%Y-%m-%dT%H:%M:%S)" > "$t/info/$b.trashinfo"
+    mv "$1" "$t/files/$b"
+}
+
+# Fertigen Themenordner übernehmen: $1 = Art, $2 = Quelle, $3 = Name
+nimm() {
+    dest=$(base_of "$1")
+    n=$(plain "$3")
+    ok_name "$n" || fail "Der Name „$3“ geht nicht"
+    mkdir -p "$dest"
+    # Erst vollständig kopieren, dann tauschen: Bricht es ab, bleibt das alte Paket heil
+    cp -r --no-preserve=ownership "$2" "$tmp/bereit" || fail "Kopieren fehlgeschlagen – genug Platz frei?"
+    if [ -e "$dest/$n" ] || [ -L "$dest/$n" ]; then papierkorb "$dest/$n"; fi
+    mv "$tmp/bereit" "$dest/$n"
+    : > "$dest/$n/.importiert"
+    touch "$dest/$n/index.theme"
+    [ "$1" = symbole ] && command -v gtk-update-icon-cache > /dev/null && gtk-update-icon-cache -q -f -t "$dest/$n" 2> /dev/null
+    printf '%s\t%s\n' "$1" "$n"
+}
+
+# Lose Bilder zu einem Symbolthema machen. Der Dateiname entscheidet: steam.png, folder.svg …
+lose() {
+    out="$tmp/lose"
+    for p in apps places mimetypes devices status actions; do mkdir -p "$out/scalable/$p"; done
+    find "$1" -type f \( -name '*.svg' -o -name '*.png' \) ! -path '*/.*' > "$tmp/liste"
+    k=0
+    while IFS= read -r f; do
+        b=${f##*/}
+        # Klein geschrieben, damit „Steam.png“ und „steam.png“ beide gefunden werden
+        low=$(printf '%s' "$b" | tr '[:upper:] ' '[:lower:]-')
+        case "$low" in
+            folder* | user-* | inode-directory.* | network-server.*) d=places ;;
+            text-* | image-* | audio-x* | audio-mpeg* | video-x* | video-mp4* | application-* | package-* | x-office-* | unknown.*) d=mimetypes ;;
+            drive-* | media-optical* | media-removable* | computer.* | printer*) d=devices ;;
+            audio-volume* | network-wireless* | battery* | bluetooth*) d=status ;;
+            edit-* | go-* | list-* | window-* | document-* | view-* | media-*) d=actions ;;
+            *) d=apps ;;
+        esac
+        cp "$f" "$out/scalable/$d/$b"
+        [ -e "$out/scalable/$d/$low" ] || cp "$f" "$out/scalable/$d/$low"
+        k=$((k + 1))
+    done < "$tmp/liste"
+    [ "$k" -gt 0 ] || fail "Darin sind weder ein Symbolthema noch ein GTK-Thema noch Bilder (PNG oder SVG)"
+    {
+        printf '[Icon Theme]\nName=%s\nComment=Eigenes Paket\nInherits=Adwaita,hicolor\nDirectories=' "$2"
+        printf 'scalable/apps,scalable/places,scalable/mimetypes,scalable/devices,scalable/status,scalable/actions\n'
+        for p in apps:Applications places:Places mimetypes:MimeTypes devices:Devices status:Status actions:Actions; do
+            printf '\n[scalable/%s]\nSize=64\nMinSize=8\nMaxSize=512\nType=Scalable\nContext=%s\n' "${p%%:*}" "${p#*:}"
+        done
+    } > "$out/index.theme"
+}
+
+importieren() {
+    src=${1%/}
+    [ -e "$src" ] || fail "$src gibt es nicht"
+    arbeitsordner
+    name=${src##*/}
+    if [ -f "$src" ]; then
+        mkdir "$tmp/x"
+        # bsdtar erkennt zip, tar.gz, tar.xz, tar.zst, 7z … und bleibt im Zielordner
+        bsdtar -xf "$src" -C "$tmp/x" 2> /dev/null || fail "Das Archiv lässt sich nicht entpacken"
+        src="$tmp/x"
+        name=$(printf '%s' "$name" | sed -E 's/(\.tar)?\.(zip|gz|xz|zst|bz2|tgz|txz|7z|tar)$//')
+    fi
+    # Ein Paket enthält oft mehrere Fassungen (hell, dunkel): alle übernehmen
+    find "$src" -maxdepth 4 -name index.theme > "$tmp/themen"
+    find "$src" -maxdepth 5 -type d -name gtk-3.0 > "$tmp/gtk"
+    got=0
+    while IFS= read -r f; do
+        d=${f%/index.theme}
+        n=${d##*/}
+        [ "$d" = "$src" ] && n=$name
+        if ! gtk_ok "$d" && grep -q '^Directories=' "$f"; then
+            nimm symbole "$d" "$n"
+            got=$((got + 1))
+        fi
+    done < "$tmp/themen"
+    while IFS= read -r f; do
+        d=${f%/gtk-3.0}
+        n=${d##*/}
+        [ "$d" = "$src" ] && n=$name
+        if gtk_ok "$d"; then
+            nimm gtk "$d" "$n"
+            got=$((got + 1))
+        fi
+    done < "$tmp/gtk"
+    if [ "$got" = 0 ]; then
+        lose "$src" "$name"
+        nimm symbole "$tmp/lose" "$name"
+    fi
+    links
+}
+
+# Eigenes Paket weg: nur, was hier hinzugefügt wurde, nie Systemthemen
+weglegen() {
+    ok_name "$2" || fail "ungültiger Name"
+    dest=$(base_of "$1")
+    [ -f "$dest/$2/.importiert" ] || fail "$2 wurde nicht hier hinzugefügt"
+    papierkorb "$dest/$2"
+    links
+}
+
+# Die Datei nur anfassen, nichts ändern: Eigene Programme lesen sie dann neu
+melden() {
+    c="${XDG_CONFIG_HOME:-$HOME/.config}/lucent/settings.conf"
+    [ -f "$c" ] && : >> "$c"
+    return 0
 }
 
 # Flatpak-Apps sehen ~/.local/share nicht als Datenordner, wohl aber ~/.icons und ~/.themes:
@@ -275,8 +404,11 @@ case "$cmd" in
     laden) laden "$1" "$2" "$3" ;;
     weg) weg "$1" "$2" ;;
     vorschau) vorschau "$1" ;;
+    importieren) importieren "$1" ;;
+    weglegen) weglegen "$1" "$2" ;;
+    melden) melden ;;
     anwenden) anwenden "${1:-dark}" "${2:--}" "${3:--}" ;;
     # Alter Aufruf (lucent-box theme dark|light)
     dark | light) anwenden "$cmd" "${1:--}" "${2:--}" ;;
-    *) fail "design: liste | hat | laden | weg | vorschau | anwenden" ;;
+    *) fail "design: liste | hat | laden | weg | importieren | weglegen | melden | vorschau | anwenden" ;;
 esac

@@ -2,6 +2,7 @@
 
 use crate::canvas::{Canvas, Color, Image, Paint, Rect};
 use crate::font::Font;
+use crate::pack;
 use crate::path::Path;
 use std::collections::HashMap;
 
@@ -71,6 +72,10 @@ pub enum Icon {
     Space,
     SpaceFlex,
     Separator,
+    /// Festplatte, Auge (Vorschau, Verstecktes), Stern (Favoriten)
+    Drive,
+    Eye,
+    Star,
 }
 
 enum Layer {
@@ -90,6 +95,9 @@ fn layers(icon: Icon) -> Vec<Layer> {
         Icon::Space => vec![Stroke("M4 6v12M20 6v12M9 12h6", 2.0)],
         Icon::SpaceFlex => vec![Stroke("M3 6v12M21 6v12M6.5 12h11M9.5 9l-3 3 3 3M14.5 9l3 3-3 3", 2.0)],
         Icon::Separator => vec![Stroke("M12 4v16", 2.0)],
+        Icon::Drive => vec![Stroke("M6 4.5h12l3 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18v-5zM3 13h18", 1.7), Circle(17.2, 16.3, 1.1)],
+        Icon::Eye => vec![Stroke("M2.5 12C5 7.5 8.3 5.5 12 5.5S19 7.5 21.5 12C19 16.5 15.7 18.5 12 18.5S5 16.5 2.5 12z", 1.8), Circle(12.0, 12.0, 2.8)],
+        Icon::Star => vec![Fill("M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.9l-5.4 3 1.1-6.1L3.2 9.6l6.1-.8z", None)],
         Icon::Logo => vec![Fill("M12 2l8 10-8 10-8-10z", None), Fill("M12 2l8 10H4z", Some(Color::WHITE.with_alpha(0.45)))],
         Icon::Wifi => vec![
             Stroke("M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0", 2.0),
@@ -166,11 +174,15 @@ fn layers(icon: Icon) -> Vec<Layer> {
 struct Rendered {
     size: i32,
     layers: Vec<(Vec<u8>, Option<Color>)>,
+    /// Buntes Bild aus dem gewählten Symbolpaket
+    image: Option<Image>,
 }
 
 #[derive(Default)]
 pub struct IconCache {
     map: HashMap<(Icon, i32), Rendered>,
+    /// Stand des Symbolpakets, zu dem die Bilder gehören
+    generation: u32,
 }
 
 impl IconCache {
@@ -179,7 +191,18 @@ impl IconCache {
     }
 
     fn get(&mut self, icon: Icon, size: i32) -> &Rendered {
+        let now = pack::generation();
+        if std::mem::replace(&mut self.generation, now) != now {
+            self.map.clear();
+        }
         self.map.entry((icon, size)).or_insert_with(|| {
+            // Erst das gewählte Symbolpaket; was dort fehlt, zeichnen wir selbst
+            if let Some(i) = pack::color(icon, size) {
+                return Rendered { size, layers: Vec::new(), image: Some(i) };
+            }
+            if let Some(m) = pack::glyph(icon, size) {
+                return Rendered { size, layers: vec![(m, None)], image: None };
+            }
             let s = size as usize;
             let scale = size as f32 / 24.0;
             let layers = layers(icon)
@@ -190,17 +213,47 @@ impl IconCache {
                     Layer::Circle(x, y, r) => (Path::circle(x, y, r).fill_mask(s, s, scale, 0.0, 0.0), None),
                 })
                 .collect();
-            Rendered { size, layers }
+            Rendered { size, layers, image: None }
         })
     }
 
     /// Symbol mit Größe `size` (Pixel) an (x, y) in Farbe `color` zeichnen.
     pub fn draw(&mut self, cv: &mut Canvas, icon: Icon, x: i32, y: i32, size: i32, color: Color) {
+        // Einfarbiges Paket: auch bunte Ordner und Dateien in seiner Farbe
+        let color = match pack::ink() {
+            Some(ink) if vivid(color) => ink.with_alpha(color.a),
+            _ => color,
+        };
         let r = self.get(icon, size);
+        if let Some(i) = &r.image {
+            return cv.draw_image(i, x, y, color.a);
+        }
         for (mask, c) in &r.layers {
             cv.draw_mask(mask, r.size, r.size, x, y, c.unwrap_or(color));
         }
     }
+}
+
+/// Kräftige Farbe (nicht weiß, grau oder schwarz)?
+fn vivid(c: Color) -> bool {
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) > 0.15
+}
+
+/// Symbol als SVG-Datei (für Symbolthemen fremder Apps)
+pub fn svg(icon: Icon, ink: Color) -> String {
+    let hex = |c: Color| {
+        let v = c.with_alpha(1.0).premul();
+        format!("#{:06x}", v & 0xFF_FFFF)
+    };
+    let mut o = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"48\" height=\"48\">");
+    for l in layers(icon) {
+        o.push_str(&match l {
+            Layer::Fill(d, c) => format!("<path d=\"{d}\" fill=\"{}\" fill-opacity=\"{}\"/>", hex(ink), c.map_or(1.0, |_| 0.45)),
+            Layer::Stroke(d, w) => format!("<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{w}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", hex(ink)),
+            Layer::Circle(x, y, r) => format!("<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\" fill=\"{}\"/>", hex(ink)),
+        });
+    }
+    o + "</svg>\n"
 }
 
 /// App-Symbole: farbige „Squircle“-Kachel mit weißem Motiv, wie im Vorbild.
@@ -218,10 +271,28 @@ pub enum AppIcon {
     Calendar,
     Mail,
     Pictures,
+    Disks,
     Generic,
 }
 
 impl AppIcon {
+    pub const ALL: [AppIcon; 14] = [
+        AppIcon::Terminal,
+        AppIcon::Settings,
+        AppIcon::Files,
+        AppIcon::Monitor,
+        AppIcon::Store,
+        AppIcon::Browser,
+        AppIcon::Games,
+        AppIcon::Notes,
+        AppIcon::Text,
+        AppIcon::Calendar,
+        AppIcon::Mail,
+        AppIcon::Pictures,
+        AppIcon::Disks,
+        AppIcon::Generic,
+    ];
+
     pub fn for_app(id: &str) -> AppIcon {
         match id {
             "terminal" | "lucent-term" => AppIcon::Terminal,
@@ -235,6 +306,7 @@ impl AppIcon {
             "kalender" => AppIcon::Calendar,
             "mail" => AppIcon::Mail,
             "bilder" => AppIcon::Pictures,
+            "laufwerke" => AppIcon::Disks,
             "browser" | "firefox" | "chromium" | "google-chrome" | "brave-browser" | "librewolf" | "org.mozilla.firefox" => AppIcon::Browser,
             "org.gnome.Nautilus" | "system-file-manager" | "thunar" | "org.kde.dolphin" => AppIcon::Files,
             "utilities-terminal" | "foot" | "Alacritty" | "kitty" | "org.gnome.Console" => AppIcon::Terminal,
@@ -256,11 +328,38 @@ impl AppIcon {
             AppIcon::Calendar => Paint::VGradient(vec![(0.0, Color::rgb(0xFF, 0x6B, 0x5E)), (1.0, Color::rgb(0xD9, 0x2C, 0x3A))]),
             AppIcon::Mail => Paint::VGradient(vec![(0.0, Color::rgb(0x4F, 0xC3, 0xFF)), (1.0, Color::rgb(0x0A, 0x74, 0xF0))]),
             AppIcon::Pictures => Paint::VGradient(vec![(0.0, Color::rgb(0xFF, 0x8A, 0xC2)), (1.0, Color::rgb(0xB0, 0x4B, 0xF0))]),
+            AppIcon::Disks => Paint::VGradient(vec![(0.0, Color::rgb(0x5A, 0xD1, 0xC4)), (1.0, Color::rgb(0x1B, 0x7F, 0x95))]),
             AppIcon::Generic => Paint::VGradient(vec![(0.0, Color::rgb(0x63, 0x63, 0x6A)), (1.0, Color::rgb(0x3A, 0x3A, 0x3F))]),
         }
     }
 
+    /// Symbol im gewählten Paket zeichnen
     pub fn draw(self, cv: &mut Canvas, x: i32, y: i32, size: i32) {
+        draw_app(cv, None, self.id(), "", None, x, y, size);
+    }
+
+    /// Name, unter dem `for_app` das Symbol findet
+    fn id(self) -> &'static str {
+        match self {
+            AppIcon::Terminal => "terminal",
+            AppIcon::Settings => "settings",
+            AppIcon::Files => "files",
+            AppIcon::Monitor => "monitor",
+            AppIcon::Store => "store",
+            AppIcon::Browser => "browser",
+            AppIcon::Games => "steam",
+            AppIcon::Notes => "notizen",
+            AppIcon::Text => "text",
+            AppIcon::Calendar => "kalender",
+            AppIcon::Mail => "mail",
+            AppIcon::Pictures => "bilder",
+            AppIcon::Disks => "laufwerke",
+            AppIcon::Generic => "",
+        }
+    }
+
+    /// Das eigene Symbol selbst, unabhängig vom Paket
+    pub fn paint(self, cv: &mut Canvas, x: i32, y: i32, size: i32) {
         let r = crate::canvas::Rect::new(x, y, size, size);
         cv.fill_rrect(r, size as f32 * 0.28 / 1.2, &self.background(), true);
         let s = size as usize;
@@ -350,6 +449,13 @@ impl AppIcon {
                 let m = Path::circle(15.2, 9.6, 1.2).fill_mask(s, s, sc, 0.0, 0.0);
                 cv.draw_mask(&m, size, size, x, y, Color::rgb(0xFF, 0x9F, 0x0A));
             }
+            AppIcon::Disks => {
+                // Platte von vorn mit Leuchte, darüber zwei Partitionen
+                fill(cv, "M7 13h10a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 17 18H7a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 7 13z", white);
+                fill(cv, "M7.5 6H11v5.5H6.2zM12.5 6h4l1.3 5.5h-5.3z", white.with_alpha(0.72));
+                let m = Path::circle(15.9, 15.5, 0.95).fill_mask(s, s, sc, 0.0, 0.0);
+                cv.draw_mask(&m, size, size, x, y, Color::rgb(0x1B, 0x7F, 0x95));
+            }
             AppIcon::Generic => {
                 let m = Path::rrect(7.0, 7.0, 10.0, 10.0, 2.5).stroke_mask(s, s, sc, 0.0, 0.0, 1.8);
                 cv.draw_mask(&m, size, size, x, y, white);
@@ -379,16 +485,43 @@ pub fn shrink(mut img: Image, max: i32) -> Image {
 /// gibt – eine farbige Kachel mit dem Anfangsbuchstaben. Ganz ohne Symbol ist nie etwas.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_app(cv: &mut Canvas, bold: Option<&Font>, icon: &str, name: &str, image: Option<&Image>, x: i32, y: i32, sz: i32) {
-    if let Some(img) = image {
-        // Seitenverhältnis behalten (manche Symbole sind nicht quadratisch)
-        let k = sz as f32 / img.w.max(img.h).max(1) as f32;
-        let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
-        return cv.draw_image_scaled(img, Rect::new(x + (sz - w) / 2, y + (sz - h) / 2, w, h), 1.0);
-    }
     let known = AppIcon::for_app(icon);
+    // Eigene App: Symbol aus dem gewählten Paket
+    let themed = if image.is_none() { pack::app(known) } else { None };
+    let image = image.or(themed.as_deref());
+    let key = || pack::key(&[icon.as_bytes(), name.as_bytes()], image, if image.is_some() { 0 } else { sz });
+    // Einfarbiges Paket: alles umrechnen, auch Apps, für die es kein eigenes Symbol gibt
+    if pack::restyles() {
+        let made = pack::restyle(key(), || match image {
+            Some(i) => i.clone(),
+            None => {
+                // Doppelt so fein: Das Motiv wird danach noch vergrößert
+                let mut i = Image::new(sz * 2, sz * 2);
+                paint_app(&mut i.canvas(), bold, known, name, 0, 0, sz * 2);
+                i
+            }
+        });
+        if let Some(i) = made {
+            return draw_fit(cv, &i, x, y, sz);
+        }
+    }
+    match image {
+        Some(img) => draw_fit(cv, img, x, y, sz),
+        None => paint_app(cv, bold, known, name, x, y, sz),
+    }
+}
+
+/// Seitenverhältnis behalten (manche Symbole sind nicht quadratisch)
+fn draw_fit(cv: &mut Canvas, img: &Image, x: i32, y: i32, sz: i32) {
+    let k = sz as f32 / img.w.max(img.h).max(1) as f32;
+    let (w, h) = ((img.w as f32 * k).round() as i32, (img.h as f32 * k).round() as i32);
+    cv.draw_image_scaled(img, Rect::new(x + (sz - w) / 2, y + (sz - h) / 2, w, h), 1.0);
+}
+
+fn paint_app(cv: &mut Canvas, bold: Option<&Font>, known: AppIcon, name: &str, x: i32, y: i32, sz: i32) {
     let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string());
     let (Some(letter), Some(f)) = (letter.filter(|_| known == AppIcon::Generic), bold) else {
-        return known.draw(cv, x, y, sz);
+        return known.paint(cv, x, y, sz);
     };
     const TILES: [(u32, u32); 8] = [(0x5E9BFF, 0x2F6BEA), (0xB07CFF, 0x7A45E0), (0xFF7AA8, 0xE0407A), (0xFF8A65, 0xE2522F), (0xFFC04D, 0xE88F0C), (0x5DD68A, 0x2BA55B), (0x4CCBD8, 0x1C97A8), (0x8D93A6, 0x5B6176)];
     let pick = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize % TILES.len();

@@ -75,6 +75,7 @@ pub mod nr {
     pub const SETSID: usize = 112;
     pub const SETGROUPS: usize = 116;
     pub const SYNC: usize = 162;
+    pub const STATFS: usize = 137;
     pub const MOUNT: usize = 165;
     pub const UMOUNT2: usize = 166;
     pub const REBOOT: usize = 169;
@@ -116,6 +117,7 @@ pub mod nr {
     pub const PPOLL: usize = 73;
     pub const SIGNALFD4: usize = 74;
     pub const SYNC: usize = 81;
+    pub const STATFS: usize = 43;
     pub const TIMERFD_CREATE: usize = 85;
     pub const TIMERFD_SETTIME: usize = 86;
     pub const UNSHARE: usize = 97;
@@ -520,6 +522,15 @@ pub fn umount(target: &str, flags: usize) -> Result<usize> {
     let t = CPath::new(target);
     unsafe { syscall(nr::UMOUNT2, t.ptr(), flags, 0) }
 }
+/// Freier und gesamter Platz des Dateisystems, in dem `path` liegt (Bytes)
+pub fn disk_space(path: &str) -> Option<(u64, u64)> {
+    // struct statfs: Art, Blockgröße, Blöcke, frei, frei für Benutzer, …
+    let mut b = [0u64; 32];
+    let p = CPath::new(path);
+    unsafe { syscall(nr::STATFS, p.ptr(), b.as_mut_ptr() as usize, 0).ok()? };
+    Some((b[4].checked_mul(b[1])?, b[2].checked_mul(b[1])?)).filter(|s| s.1 > 0)
+}
+
 pub fn sync() {
     unsafe {
         let _ = syscall(nr::SYNC, 0, 0, 0);

@@ -78,6 +78,9 @@ struct Device {
 
 pub struct Input {
     devices: Vec<Device>,
+    /// Geprüft und uninteressant (HDMI-Ton, Controller …): Pfad und Kennung der Gerätedatei.
+    /// Nicht noch einmal öffnen, solange es dieselbe ist (siehe `close_later`).
+    ignored: Vec<(String, (u64, u64, i64, i64))>,
     pub notify_fd: i32,
     pub natural_scroll: bool,
     pub speed: f32,
@@ -104,7 +107,7 @@ impl Input {
         if notify_fd >= 0 {
             let _ = lsys::inotify_add_watch(notify_fd, "/dev/input", lsys::IN_CREATE | lsys::IN_DELETE | lsys::IN_ATTRIB);
         }
-        let mut i = Input { devices: Vec::new(), notify_fd, natural_scroll: false, speed: 1.0 };
+        let mut i = Input { devices: Vec::new(), ignored: Vec::new(), notify_fd, natural_scroll: false, speed: 1.0 };
         i.rescan();
         i
     }
@@ -127,17 +130,28 @@ impl Input {
         self.devices.retain(|d| {
             let keep = present.contains(&d.path);
             if !keep {
-                lsys::close(d.fd);
+                close_later(d.fd);
             }
             keep
         });
+        self.ignored.retain(|(p, _)| present.contains(p));
         for p in present {
             if self.devices.iter().any(|d| d.path == p) {
                 continue;
             }
-            if let Some(d) = open_device(&p) {
-                eprintln!("lucent-shell: {} bereit ({:?}), {} s nach dem Einschalten", p.trim_start_matches("/dev/input/"), d.kind, uptime());
-                self.devices.push(d);
+            let Some(id) = file_id(&p) else { continue };
+            if self.ignored.iter().any(|(q, i)| *q == p && *i == id) {
+                continue;
+            }
+            self.ignored.retain(|(q, _)| *q != p);
+            match open_device(&p) {
+                Opened::Ours(d) => {
+                    eprintln!("lucent-shell: {} bereit ({:?}), {} s nach dem Einschalten", p.trim_start_matches("/dev/input/"), d.kind, uptime());
+                    self.devices.push(*d);
+                }
+                Opened::Other => self.ignored.push((p, id)),
+                // Rechte fehlen noch: beim nächsten IN_ATTRIB wieder versuchen
+                Opened::NotYet => {}
             }
         }
     }
@@ -161,7 +175,7 @@ impl Input {
                 Err(_) => {
                     // Gerät entfernt
                     let d = self.devices.remove(idx);
-                    lsys::close(d.fd);
+                    close_later(d.fd);
                     return;
                 }
             };
@@ -185,10 +199,32 @@ fn uptime() -> String {
     std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split(' ').next().map(String::from)).unwrap_or_default()
 }
 
-fn open_device(path: &str) -> Option<Device> {
-    let fd = lsys::open(path, lsys::O_RDWR | lsys::O_NONBLOCK | lsys::O_CLOEXEC, 0)
-        .or_else(|_| lsys::open(path, lsys::O_RDONLY | lsys::O_NONBLOCK | lsys::O_CLOEXEC, 0))
-        .ok()?;
+/// Eingabegerät schließen, ohne zu warten: Der Kernel lässt `close` hier 10 bis 30 ms hängen
+/// (synchronize_rcu). Legt Steam einen virtuellen Controller an, kam das früher für jedes
+/// uninteressante Gerät zusammen: Maus und Bild standen rund 400 ms still.
+fn close_later(fd: i32) {
+    if std::thread::Builder::new().name("geraet-zu".into()).spawn(move || lsys::close(fd)).is_err() {
+        lsys::close(fd);
+    }
+}
+
+/// Kennung einer Gerätedatei. Ein neues Gerät unter altem Namen hat eine andere.
+fn file_id(path: &str) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.ino(), m.rdev(), m.mtime(), m.mtime_nsec()))
+}
+
+enum Opened {
+    Ours(Box<Device>),
+    Other,
+    NotYet,
+}
+
+fn open_device(path: &str) -> Opened {
+    let Ok(fd) = lsys::open(path, lsys::O_RDWR | lsys::O_NONBLOCK | lsys::O_CLOEXEC, 0).or_else(|_| lsys::open(path, lsys::O_RDONLY | lsys::O_NONBLOCK | lsys::O_CLOEXEC, 0)) else {
+        return Opened::NotYet;
+    };
     let mut evbits = [0u8; 4];
     let mut keybits = [0u8; 96];
     let mut relbits = [0u8; 4];
@@ -222,8 +258,8 @@ fn open_device(path: &str) -> Option<Device> {
     // Spielecontroller gehören den Spielen – nie exklusiv übernehmen
     let gamepad = has_abs && !has_rel && !has_keys && bit(&keybits, 0x130);
     if kind == Kind::Other || gamepad {
-        lsys::close(fd);
-        return None;
+        close_later(fd);
+        return Opened::Other;
     }
     let absinfo = |code: u16| -> (i32, i32, i32) {
         let mut a = [0i32; 6];
@@ -237,7 +273,7 @@ fn open_device(path: &str) -> Option<Device> {
     unsafe {
         let _ = ioctl(fd, EVIOCGRAB, 1);
     }
-    Some(Device {
+    Opened::Ours(Box::new(Device {
         fd,
         path: path.to_string(),
         kind,
@@ -257,7 +293,7 @@ fn open_device(path: &str) -> Option<Device> {
         touch_start_ms: 0,
         touch_moved: 0.0,
         max_fingers: 0,
-    })
+    }))
 }
 
 impl Device {
@@ -413,4 +449,31 @@ fn accelerate(dx: f32, dy: f32, speed: f32) -> (f32, f32) {
     let v = (dx * dx + dy * dy).sqrt();
     let f = speed * (1.0 + (v / 8.0).min(1.5) * 0.6);
     (dx * f, dy * f)
+}
+
+#[cfg(test)]
+mod hotplug_tests {
+    use super::*;
+
+    /// Kommt ein Gerät dazu, darf das Nachsehen die Oberfläche nicht aufhalten
+    #[test]
+    fn nachsehen_blockiert_nicht() {
+        let mut i = Input { devices: Vec::new(), ignored: Vec::new(), notify_fd: -1, natural_scroll: false, speed: 1.0 };
+        // Nur uninteressante Geräte prüfen: Tastatur und Maus dieses PCs nicht an sich reißen
+        let others: Vec<String> = std::fs::read_dir("/sys/class/input")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| std::fs::read_to_string(e.path().join("device/name")).is_ok_and(|n| n.contains("HDMI")))
+            .map(|e| format!("/dev/input/{}", e.file_name().to_string_lossy()))
+            .collect();
+        let t = std::time::Instant::now();
+        for p in &others {
+            if let (Some(id), Opened::Other) = (file_id(p), open_device(p)) {
+                i.ignored.push((p.clone(), id));
+            }
+        }
+        assert!(t.elapsed().as_millis() < 40, "{:?} für {} Geräte", t.elapsed(), others.len());
+        assert!(i.ignored.iter().all(|(p, id)| file_id(p) == Some(*id)));
+    }
 }

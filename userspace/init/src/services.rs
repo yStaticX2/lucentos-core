@@ -207,7 +207,15 @@ impl Service {
             });
         }
         match cmd.spawn() {
-            Ok(child) => self.pid = Some(child.id() as i32),
+            Ok(child) => {
+                self.pid = Some(child.id() as i32);
+                // Die Oberfläche geht vor: Rechnet Steam Shader oder baut etwas auf allen Kernen,
+                // sollen Maus und Bild nicht stocken. Das gilt nur für ihre eigene Sitzung; Apps
+                // starten in neuen Sitzungen (setsid) und damit wieder ohne Vorrang.
+                if self.spec.name == "shell" {
+                    let _ = std::fs::write(format!("/proc/{}/autogroup", child.id()), "-10");
+                }
+            }
             Err(e) => {
                 log(&format!("Dienst {}: Start fehlgeschlagen: {e}", self.spec.name));
                 self.gave_up = true;

@@ -1,9 +1,10 @@
 //! Eigene Apps von VitreOS in einem Programm:
-//! `lucent-apps notizen | text [datei] | kalender | monitor | mail | bilder [datei]`
+//! `lucent-apps notizen | text [datei] | kalender | monitor | mail | bilder [datei] | laufwerke`
 //!
 //! `lucent-apps --preview bild.png <app> [schriftordner]` zeichnet das Fenster als PNG.
 
 mod calendar;
+mod disks;
 mod editor;
 mod mime;
 mod post;
@@ -29,7 +30,8 @@ fn main() {
         Some("monitor") => kit::run(monitor::Monitor::new(), "monitor", 900, 640),
         Some("mail") => kit::run(mail::Mail::new(mail::file()), "mail", 1080, 680),
         Some("bilder") => kit::run(pictures::Pictures::new(arg(1).map(PathBuf::from)), "bilder", 960, 680),
-        _ => Err("Aufruf: lucent-apps notizen | text [datei] | kalender | monitor | mail | bilder [datei]".into()),
+        Some("laufwerke") => kit::run(disks::Disks::new(), "laufwerke", 980, 660),
+        _ => Err("Aufruf: lucent-apps notizen | text [datei] | kalender | monitor | mail | bilder [datei] | laufwerke".into()),
     };
     if let Err(e) = r {
         eprintln!("lucent-apps: {e}");
@@ -71,6 +73,7 @@ fn preview(out: &str, app: &str, fonts: &str) {
             let p = std::env::var_os("LUCENT_BILD").map(PathBuf::from);
             kit::preview(&mut pictures::Pictures::new(p).ready(), out, fonts, 960, 680)
         }
+        a if a.starts_with("laufwerke") => kit::preview(&mut disks::Disks::demo(a), out, fonts, 980, 660),
         _ => kit::preview(&mut monitor::Monitor::demo(app == "monitor-prozesse"), out, fonts, 900, 640),
     }
     let _ = std::fs::remove_dir_all(&d);

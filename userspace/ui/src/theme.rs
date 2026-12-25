@@ -77,6 +77,7 @@ const WHITE: Color = Color::WHITE;
 
 impl Palette {
     pub fn from_settings(s: &Settings) -> Palette {
+        crate::pack::select(s);
         let dark = s.get("appearance.scheme") != "light";
         let mode = GlassMode::parse(s.get("glass.mode"));
         let i = (s.num("glass.intensity", 60.0) / 100.0).clamp(0.0, 1.0);

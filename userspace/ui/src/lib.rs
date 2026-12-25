@@ -20,6 +20,7 @@ pub mod font;
 pub mod glass;
 pub mod icons;
 pub mod keymap;
+pub mod pack;
 pub mod path;
 pub mod inflate;
 pub mod jpeg;

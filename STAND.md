@@ -1,3 +1,27 @@
+# Beta v0.11.0: Symbolpakete, Dateien, Laufwerke, Steam-Ruckler (25.12.2026): Branch `icons-laufwerke`, noch nicht veröffentlicht
+
+- Steam-Ruckler: `close()` auf ein evdev-Gerät wartet im Kernel rund 20 ms, je Gerät und im Hauptfaden der Shell. Legt ein Programm einen virtuellen Controller an
+  (Steam Input), stand das Bild nachgestellt 378 und 394 ms. Jetzt schließt `shell/src/input.rs` `close_later` im Hintergrund, Geräte ohne Nutzen für die Shell werden gemerkt (`ignored`).
+  Hängt der Hauptfaden über 100 ms, steht „hing X ms“ im Protokoll. In kopflosen Läufen legte Steam selbst keinen Controller an: am PC prüfen.
+- Symbolpakete: `ui/src/pack.rs`. `Palette::from_settings` ruft `select`, gezeichnet wird über `draw_app` und `IconCache::draw`. Bilder fremder Themen schreibt lucent-box
+  nach `/var/cache/lucent-icons/paket` (`export_pack`); fehlt dort eines, bleibt das eigene Symbol. Vorschau aller Symbole: `ui/examples/abzug.rs`.
+- Eigenes Paket „VitreOS Mono“: `mono` rechnet jedes App-Symbol live um (Kachel weg, Motiv größer), daher auch bei neuen Apps. Für GTK, Qt und Flatpak baut `export_mono` ein Symbolthema.
+  Wer an der Umrechnung dreht, erhöht `pack::REV`. Flächen, die immer dunkel sind, setzen `pack::use_ink`.
+- Neue Apps: `lucent-box apps` läuft auch nach direktem `pacman`/`yay` (Hook `zz-vitreos-apps.hook`) und nach `flatpak` im Terminal (`check_flatpak`, vergleicht `.changed`).
+  Zum Schluss schreibt es `.fertig`, darauf lädt die Shell Dock und Startmenü neu.
+- Eigene Designs: `lucent-box design importieren|weglegen` (Archiv, Themenordner oder lose Bilder), in Einstellungen → Designs und in „Dateien“ per Rechtsklick.
+- Dateien: Symbolansicht, Sortieren, Vorschauspalte (Strg+P) und große Vorschau (Leertaste), Favoriten, Komprimieren, 7z/rar/xz und mehr (`files/src/view.rs`, `fsops.rs`). Merkt sich alles in `~/.config/lucent/dateien.conf`.
+- Neue App „Laufwerke“ (`apps/src/disks.rs`), Arbeit in `box/src/disks.rs` (`lucent-box laufwerk …`): einrichten, anlegen, löschen, formatieren, umbenennen, ext4-Größe, Abbild schreiben.
+  Schutz: Passwort, Prüfsumme des angezeigten Stands, Systemlaufwerk gesperrt, `O_EXCL`.
+- Windows: Dateisystem „Windows“ legt EFI (300 MB), MSR (16 MB) und NTFS in einem Zug an, vorhandene EFI und MSR werden mitbenutzt, nur GPT. Aus einer Windows-ISO wird ein Stick
+  mit FAT32 (nur UEFI); `install.wim` über 4 GB zerlegt wimlib. Dateien kommen über 7z, weil Windows-ISOs UDF sind.
+- `mkfs.ntfs` liegt bei Arch in `ntfsprogs`, nicht mehr in `ntfs-3g`.
+- Geprüft: 248 Tests mit leerem HOME, Partitionieren und ISO-Zerlegen an Abbilddateien (`LUCENT_WIMLIB=…/wimlib-imagex` für den Teil mit wimlib), mkfs-Aufrufe an Dateien, Vorschaubilder hell und dunkel, musl-Bau.
+- Offen: Laufwerke an echter Hardware (Auswerfen, Neueinlesen, Formatieren als root), eine echte Windows-ISO samt Start davon, pacman-Hook und Flatpak-Erkennung im fertigen System,
+  Steam am PC. Die Shell zeigt alle ~5 s eine Spitze von 14 bis 19 ms, Ursache unbekannt.
+
+---
+
 # Beta v0.10.0: Designs, Symbole und Steam-Klicks (24.12.2026)
 
 - Steam-Klicks: XWayland gibt Klicks dem Fenster, das bei X oben liegt; die Shell meldete die Reihenfolge nie. Jetzt `wl.rs` `sync_x` →

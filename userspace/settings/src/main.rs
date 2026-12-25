@@ -279,6 +279,9 @@ enum Action {
     /// Designs: Katalogeintrag verwenden, Symbolthema bzw. GTK-Thema wählen (Ordner, "" = Standard)
     DesignUse(String),
     IconsUse(String),
+    /// Eigenes Paket hinzufügen (true = aus einem Ordner), weglegen (Art, Ordner)
+    PackAdd(bool),
+    PackDrop(String, String),
     GtkUse(String),
     /// Store-Eintrag laden / entfernen (lucent-box design)
     DesignInstall(String),
@@ -1557,7 +1560,7 @@ impl App {
                     self.dirty = true;
                 }
                 Some(a @ (Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_))) => self.store_action(a),
-                Some(a @ (Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_))) => self.design_action(a),
+                Some(a @ (Action::DesignUse(_) | Action::IconsUse(_) | Action::PackAdd(_) | Action::PackDrop(..) | Action::GtkUse(_) | Action::DesignStore(_))) => self.design_action(a),
                 Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
                     if let Some(e) = self.store.exec(&id) {
@@ -2330,7 +2333,7 @@ impl App {
                 Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) => String::new(),
                 Action::DesignInstall(id) => format!("Lade {}", self.designs.entry(id).map(|e| e.name).unwrap_or_default()),
                 Action::DesignRemove(id) => format!("Entferne {}", self.designs.entry(id).map(|e| e.name).unwrap_or_default()),
-                Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_) => String::new(),
+                Action::DesignUse(_) | Action::IconsUse(_) | Action::PackAdd(_) | Action::PackDrop(..) | Action::GtkUse(_) | Action::DesignStore(_) => String::new(),
             };
             v.push(row2(what, j.last.clone(), Text("läuft …".into())));
         } else if let Some((m, _)) = &self.status {
@@ -2415,7 +2418,7 @@ impl App {
         match &a {
             // Leisten-Aktionen laufen nie als Hintergrundauftrag
             Action::BarMove(..) | Action::BarRemove(_) | Action::BarAdd(_) | Action::BarSpace(..) | Action::PinToggle(_) | Action::PinMove(..) | Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_) | Action::AutoToggle(_) | Action::News => return,
-            Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_) => return,
+            Action::DesignUse(_) | Action::IconsUse(_) | Action::PackAdd(_) | Action::PackDrop(..) | Action::GtkUse(_) | Action::DesignStore(_) => return,
             Action::DesignInstall(id) => {
                 c.args(["design", "installieren", id]);
             }
@@ -2680,7 +2683,7 @@ impl App {
                 (format!("{n} wurde entfernt"), true)
             }
             (Action::FlatRun(_) | Action::StoreShow(_) | Action::StoreBack | Action::StoreShot(_) | Action::SoundDefault(_), true) => (String::new(), true),
-            (Action::DesignUse(_) | Action::IconsUse(_) | Action::GtkUse(_) | Action::DesignStore(_), true) => (String::new(), true),
+            (Action::DesignUse(_) | Action::IconsUse(_) | Action::PackAdd(_) | Action::PackDrop(..) | Action::GtkUse(_) | Action::DesignStore(_), true) => (String::new(), true),
             (Action::DesignInstall(id), true) => {
                 let e = self.designs.entry(id);
                 if let Some(e) = &e {

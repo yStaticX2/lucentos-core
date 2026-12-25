@@ -4,6 +4,7 @@
 //! Katalog: `box/src/designs.txt` (lucent-box lädt dieselben Einträge).
 
 use super::*;
+use lucent_ui::pack;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -48,6 +49,9 @@ impl Entry {
             return (d.clone(), if l.is_empty() { d } else { l.to_string() });
         }
         let base = self.dirs.first().cloned().unwrap_or_default();
+        if !self.get("symbole-hell").is_empty() {
+            return (base, self.get("symbole-hell").to_string());
+        }
         let dark = self.dirs.iter().find(|d| d.to_lowercase().contains("dark")).cloned().unwrap_or_else(|| base.clone());
         (dark, base)
     }
@@ -73,8 +77,72 @@ pub fn catalog() -> Vec<Entry> {
         .collect()
 }
 
+/// Eigenes Paket: Die Oberfläche zeichnet es selbst, es ist immer da
+fn built_in(dir: &str) -> bool {
+    dir == pack::MONO || dir == pack::MONO_DARK
+}
+
+/// Beispielsymbole von „VitreOS Mono“, in derselben Reihenfolge wie `vorschau` in design.sh
+fn mono_samples(dir: &str) -> Vec<Image> {
+    use lucent_ui::icons::{AppIcon, Icon, IconCache};
+    let ink = if dir == pack::MONO { Color::WHITE } else { Color::rgb(0x1C, 0x1C, 0x1E) };
+    let glyph = |i: Icon| {
+        let mut img = Image::new(96, 96);
+        IconCache::new().draw(&mut img.canvas(), i, 6, 6, 84, ink);
+        img
+    };
+    let app = |a: AppIcon| {
+        let mut img = Image::new(96, 96);
+        a.paint(&mut img.canvas(), 3, 3, 90);
+        pack::mono(&img, ink)
+    };
+    vec![glyph(Icon::Folder), app(AppIcon::Browser), app(AppIcon::Terminal), app(AppIcon::Games), app(AppIcon::Settings), glyph(Icon::Music), app(AppIcon::Text), glyph(Icon::Trash)]
+}
+
+fn files_bin() -> String {
+    std::env::var("LUCENT_FILES").unwrap_or_else(|_| "/bin/lucent-files".into())
+}
+
+/// Paket auswählen lassen und übernehmen: (Art, Ordner) je Thema; leer = abgebrochen
+fn import(folder: bool) -> Result<Vec<(String, String)>, String> {
+    let mut c = Command::new(files_bin());
+    c.arg("--waehlen");
+    if folder {
+        c.args(["ordner", "titel=Ordner mit Symbolen oder Design wählen", "knopf=Hinzufügen"]);
+    } else {
+        c.args(["oeffnen", "titel=Symbolpaket oder Design wählen", "knopf=Hinzufügen", "filter!=Archive\t*.zip\t*.tar.gz\t*.tgz\t*.tar.xz\t*.txz\t*.tar.zst\t*.tar.bz2\t*.7z\t*.tar"]);
+    }
+    let o = c.stdin(Stdio::null()).output().map_err(|e| format!("Auswahlfenster: {e}"))?;
+    let uri = String::from_utf8_lossy(&o.stdout).split('\0').next().unwrap_or("").trim().to_string();
+    if uri.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = lsys::dbus::from_uri(&uri).ok_or("Das ist keine Datei auf diesem PC")?;
+    let o = Command::new(box_bin()).args(["design", "importieren"]).arg(&path).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let got = parse_import(&String::from_utf8_lossy(&o.stdout));
+    if !o.status.success() || got.is_empty() {
+        let e = String::from_utf8_lossy(&o.stderr);
+        return Err(e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("Das Paket ließ sich nicht übernehmen").trim_start_matches("lucent-box: ").to_string());
+    }
+    Ok(got)
+}
+
+fn parse_import(t: &str) -> Vec<(String, String)> {
+    t.lines().filter_map(|l| l.split_once('\t')).filter(|(a, n)| matches!(*a, "symbole" | "gtk") && !n.is_empty()).map(|(a, n)| (a.into(), n.into())).collect()
+}
+
+/// Aus mehreren Fassungen eines Pakets die für dunkel und hell heraussuchen
+fn best_pair(names: &[&str]) -> (String, String) {
+    let has = |n: &str, w: &[&str]| w.iter().any(|x| n.to_lowercase().contains(x));
+    let (dark, light) = (["dark", "dunkel", "black", "night"], ["light", "hell", "white", "day"]);
+    let first = names.first().copied().unwrap_or("");
+    let d = names.iter().find(|n| has(n, &dark)).or_else(|| names.iter().find(|n| !has(n, &light))).copied().unwrap_or(first);
+    let l = names.iter().find(|n| has(n, &light)).or_else(|| names.iter().find(|n| !has(n, &dark))).copied().unwrap_or(first);
+    (d.into(), if l == d { String::new() } else { l.into() })
+}
+
 /// Was installiert ist: Symbolthemen (Ordner, Name, Ort) und GTK-Themen (Ordner, Ort).
-/// Ort: system (Arch-Paket), eigen (von Hand), store (hier geladen, lässt sich entfernen)
+/// Ort: system (Arch-Paket), eigen (von Hand), store (hier geladen), import (hier hinzugefügt)
 #[derive(Clone, Default)]
 pub struct Installed {
     pub icons: Vec<(String, String, String)>,
@@ -112,6 +180,8 @@ enum Msg {
     List(Result<Installed, String>),
     Icons(String, Vec<Image>),
     Picture(String, Image),
+    Imported(Result<Vec<(String, String)>, String>),
+    Dropped(String, Result<(), String>),
     Done,
 }
 
@@ -199,6 +269,10 @@ impl Designs {
         if dir.is_empty() || !self.asked.insert(format!("i:{dir}")) {
             return;
         }
+        if built_in(dir) {
+            self.icons.insert(dir.into(), mono_samples(dir).into_iter().map(Rc::new).collect());
+            return;
+        }
         let dir = dir.to_string();
         self.spawn(move |tx| {
             if !std::path::Path::new(&format!("{}/.fertig", cache_dir(&dir))).exists() {
@@ -236,7 +310,7 @@ impl Designs {
     }
 
     pub fn has_icons(&self, dir: &str) -> bool {
-        self.list().is_some_and(|h| h.icons.iter().any(|x| x.0 == dir))
+        built_in(dir) || self.list().is_some_and(|h| h.icons.iter().any(|x| x.0 == dir))
     }
 
     pub fn has_gtk(&self, dir: &str) -> bool {
@@ -284,6 +358,43 @@ impl App {
                 Msg::Picture(url, img) => {
                     self.designs.pics.insert(url, Rc::new(img));
                 }
+                Msg::Imported(Ok(v)) if v.is_empty() => {}
+                Msg::Imported(Ok(v)) => {
+                    // Gleich anwenden: Dafür hat man es ausgesucht
+                    let of = |art: &str| v.iter().filter(|x| x.0 == art).map(|x| x.1.as_str()).collect::<Vec<_>>();
+                    let (icons, gtk) = (of("symbole"), of("gtk"));
+                    for (_, n) in &v {
+                        self.designs.icons.remove(n);
+                        self.designs.asked.remove(&format!("i:{n}"));
+                    }
+                    let ((id, il), (gd, gl)) = (best_pair(&icons), best_pair(&gtk));
+                    let mut kv = vec![("appearance.design", "")];
+                    if !icons.is_empty() {
+                        kv.extend([("appearance.icons", id.as_str()), ("appearance.icons.light", il.as_str())]);
+                    }
+                    if !gtk.is_empty() {
+                        kv.extend([("appearance.gtk", gd.as_str()), ("appearance.gtk.light", gl.as_str())]);
+                    }
+                    self.set_all(&kv);
+                    let what = v.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(", ");
+                    self.msg = Some((format!("{what} hinzugefügt und aktiv"), true));
+                    self.designs.refresh();
+                }
+                Msg::Imported(Err(e)) => self.msg = Some((e, false)),
+                Msg::Dropped(name, Ok(())) => {
+                    let mut kv = Vec::new();
+                    for k in ["appearance.gtk", "appearance.gtk.light", "appearance.icons", "appearance.icons.light"] {
+                        if self.settings.get(k) == name {
+                            kv.push((k, if k.ends_with(".light") { "" } else { STANDARD }));
+                        }
+                    }
+                    if !kv.is_empty() {
+                        self.set_all(&kv);
+                    }
+                    self.msg = Some((format!("{name} liegt jetzt im Papierkorb"), true));
+                    self.designs.refresh();
+                }
+                Msg::Dropped(_, Err(e)) => self.msg = Some((e, false)),
                 Msg::Done => self.designs.pending = self.designs.pending.saturating_sub(1),
             }
         }
@@ -360,6 +471,19 @@ impl App {
                 }
                 self.set_all(&kv);
             }
+            Action::PackAdd(folder) => self.designs.spawn(move |tx| {
+                let _ = tx.send(Msg::Imported(import(folder)));
+            }),
+            Action::PackDrop(art, name) => self.designs.spawn(move |tx| {
+                let o = Command::new(box_bin()).args(["design", "weglegen", &art, &name]).stdin(Stdio::null()).output();
+                let r = match o {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("lucent-box: ").to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send(Msg::Dropped(name, r));
+            }),
+            Action::IconsUse(dir) if built_in(&dir) => self.set_all(&[("appearance.icons", pack::MONO), ("appearance.icons.light", pack::MONO_DARK), ("appearance.design", "")]),
             Action::IconsUse(dir) => self.set_all(&[("appearance.icons", or_standard(&dir)), ("appearance.icons.light", ""), ("appearance.design", "")]),
             Action::GtkUse(dir) => self.set_all(&[("appearance.gtk", or_standard(&dir)), ("appearance.gtk.light", ""), ("appearance.design", "")]),
             Action::DesignStore(icons) => {
@@ -437,7 +561,7 @@ impl App {
     /// Seite „Designs“ der Einstellungen
     pub fn draw_designs(&mut self, cv: &mut Sc, x0: f32, cw: f32, mut y: f32, pal: &Palette) -> f32 {
         let section = |app: &Self, cv: &mut Sc, y: f32, t: &str| app.text(cv, x0 + 4.0, y + 24.0, t, 13.0, pal.text_dim, true);
-        let hint = "Gilt für alle Apps: Arch, AUR und Flatpak. Offene Apps übernehmen es nach dem nächsten Start.";
+        let hint = "Gilt für Leiste, Dateien und alle Apps: Arch, AUR und Flatpak. Offene fremde Apps übernehmen es nach dem nächsten Start.";
         for l in self.wrap(hint, 12.0, cw - 8.0) {
             self.text(cv, x0 + 4.0, y + 12.0, &l, 12.0, pal.text_dim, false);
             y += 17.0;
@@ -484,9 +608,10 @@ impl App {
         // Symbole: Standard (Adwaita) und alle installierten
         section(self, cv, y, "Symbole");
         y += 36.0;
-        let mut themes: Vec<(String, String)> = vec![(String::new(), "Standard".into())];
+        let mono = if self.light() { pack::MONO_DARK } else { pack::MONO };
+        let mut themes: Vec<(String, String)> = vec![(String::new(), "Standard".into()), (mono.into(), "VitreOS Mono".into())];
         if let Some(h) = self.designs.list() {
-            themes.extend(h.icons.iter().filter(|x| x.0 != "Adwaita").map(|x| (x.0.clone(), x.1.clone())));
+            themes.extend(h.icons.iter().filter(|x| x.0 != "Adwaita" && !built_in(&x.0)).map(|x| (x.0.clone(), x.1.clone())));
         }
         let cur = self.current("appearance.icons");
         let h = 112.0;
@@ -537,6 +662,31 @@ impl App {
             }
         }
         y += rows.len() as f32 * 44.0 + 18.0;
+
+        // Eigene Pakete: Archiv, Themenordner oder einfach ein Ordner mit Bildern
+        section(self, cv, y, "Eigene Pakete");
+        y += 36.0;
+        let mut own: Vec<(&'static str, String)> = Vec::new();
+        if let Some(h) = self.designs.list() {
+            own.extend(h.icons.iter().filter(|x| x.2 == "import").map(|x| ("symbole", x.0.clone())));
+            own.extend(h.gtk.iter().filter(|x| x.1 == "import").map(|x| ("gtk", x.0.clone())));
+        }
+        cv.fill_rrect_f(x0, y, cw, 62.0 + own.len() as f32 * 44.0, 12.0, &Paint::Solid(pal.card), true);
+        self.text(cv, x0 + 16.0, y + 26.0, "Symbole oder Design hinzufügen", 13.5, pal.text, true);
+        let free = self.pill(cv, x0 + cw - 12.0, y + 31.0, "Archiv …", (!self.designs.busy()).then_some(Action::PackAdd(false)), true, pal);
+        let free = free + 8.0 + self.pill(cv, x0 + cw - 20.0 - free, y + 31.0, "Ordner …", (!self.designs.busy()).then_some(Action::PackAdd(true)), false, pal);
+        let sub = self.cut("Fertiges Thema oder ein Ordner mit Bildern wie steam.png und folder.svg", 11.5, cw - 48.0 - free, false);
+        self.text(cv, x0 + 16.0, y + 44.0, &sub, 11.5, pal.text_dim, false);
+        y += 62.0;
+        for (art, name) in own {
+            cv.fill_rect(Rect::new((x0 + 14.0) as i32, y as i32, (cw - 28.0) as i32, 1), pal.line);
+            let label = self.cut(&name, 13.5, cw - 220.0, false);
+            let lw = self.text(cv, x0 + 16.0, y + 27.0, &label, 13.5, pal.text, false);
+            self.text(cv, x0 + 24.0 + lw, y + 27.0, if art == "gtk" { "Fensterstil" } else { "Symbole" }, 11.5, pal.text_dim, false);
+            self.pill(cv, x0 + cw - 12.0, y + 22.0, "Entfernen", Some(Action::PackDrop(art.into(), name)), false, pal);
+            y += 44.0;
+        }
+        y += 18.0;
 
         // Mehr laden
         cv.fill_rrect_f(x0, y, cw, 58.0, 12.0, &Paint::Solid(pal.card), true);
@@ -646,6 +796,20 @@ mod tests {
         assert!(d.installed(&get("nordic")) && d.removable(&get("nordic")));
         // Schwarzweiß braucht adw-gtk3 und Suru++
         assert!(!d.installed(&get("schwarzweiss")) && !d.installed(&get("dracula")));
+    }
+
+    #[test]
+    fn eigenes_paket() {
+        assert_eq!(parse_import("symbole\tMein-Paket\ngtk\tStil\nmüll\tx\n").len(), 2);
+        assert_eq!(best_pair(&["Tela", "Tela-dark", "Tela-light"]), ("Tela-dark".into(), "Tela-light".into()));
+        assert_eq!(best_pair(&["Steine"]), ("Steine".into(), String::new()));
+        // Das eigene Paket gibt es immer, auch ohne Arch-Container
+        let mut d = Designs::new();
+        assert!(d.has_icons(pack::MONO));
+        d.want_icons(pack::MONO);
+        assert_eq!(d.icons[pack::MONO].len(), 8);
+        let e = d.entry("vitreos-mono").unwrap();
+        assert_eq!(e.icon_pair(), (pack::MONO.to_string(), pack::MONO_DARK.to_string()));
     }
 
     /// Schreibt settings.conf: nur mit leerem HOME laufen lassen (wie alle Tests hier)

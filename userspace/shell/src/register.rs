@@ -697,6 +697,8 @@ impl Desktop {
 
     pub(super) fn draw_register(&mut self, cv: &mut Canvas, now: u64) {
         let Some(mut r) = self.register.take() else { return };
+        // Der Schleier ist auch im hellen Modus dunkel
+        let _ink = lucent_ui::pack::use_ink(Color::WHITE);
         if !r.fog.ready() {
             self.register = Some(r);
             return;
