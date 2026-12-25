@@ -192,7 +192,7 @@ fn print(v: &[Disk]) -> String {
 /// Programm ausführen; bei Fehlern die letzte Zeile seiner Meldung
 fn go(prog: &str, args: &[&str], input: Option<&str>) -> Res<String> {
     let mut c = Command::new(prog);
-    c.args(args).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin").env("LANG", "C.UTF-8").env("LC_ALL", "C.UTF-8");
+    c.args(args).env_clear().env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin").env("LANG", "C.UTF-8").env("LC_ALL", "C.UTF-8");
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("{prog}: {e}"))?;
     if let (Some(t), Some(mut i)) = (input, child.stdin.take()) {
