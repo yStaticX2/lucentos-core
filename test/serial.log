@@ -1,0 +1,70 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-3" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x2,0x0): Not Found
+BdsDxe: failed to load Boot0002 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-4.1" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x7,0x0)/USB(0x0,0x0): Not Found
+BdsDxe: failed to load Boot0003 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-4.2" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x7,0x0)/USB(0x1,0x0): Not Found
+BdsDxe: loading Boot0004 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+BdsDxe: starting Boot0004 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition auf 1908 MB vergrößert
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 1)
+lucent-init: Gerätedatenbank: 8 Ton, 6 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: Neuigkeiten für Build 202612262034 gezeigt
+lucent-shell: event3 bereit (Mouse), 0.85 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 0.90 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 0.90 s nach dem Einschalten
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +1.2 s)
+lucent-shell: event4 bereit (Keyboard), 1.18 s nach dem Einschalten
+lucent-init: /dev/sda (vfat) unter /run/media/STICKFAT eingehängt
+lucent-init: /dev/sdb (exfat) unter /run/media/StickExfat eingehängt
+lucent-init: /dev/sdc (ntfs3) unter /run/media/USB-Laufwerk 67 MB eingehängt
+lucent-init: sdb wurde ohne Auswerfen abgezogen
+lucent-init: Passwort geändert
+lucent-init: Ruhemodus (s2idle [deep], 1 Tastaturen wecken, abgeschaltete Wecker: PNP0B00:00 alarmtimer.0.auto)
+lucent-init: aufgewacht nach 0 s Schlaf (1 s mit Ein- und Aufwachen) durch: usb1
+lucent-init: zu früh aufgewacht, neuer Versuch
+lucent-init: Ruhemodus (s2idle [deep], 1 Tastaturen wecken, abgeschaltete Wecker: )
+lucent-init: aufgewacht nach 11 s Schlaf (13 s mit Ein- und Aufwachen) durch: usb1
+lucent-init: Dienst net beendet (Status 15)
+lucent-shell: hing 5664 ms
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung -0.0 s)
+lucent-install: Update-Prüfung: stand=aktuell build=202612260101
+lucent-shell: Bildschirmmodus 1280x800@75 → 1024x768@60, Neustart
+lucent-term: Verbindung zum Compositor verloren
+lucent-shell: 1024x768 @ 60 Hz
+lucent-shell: event4 bereit (Keyboard), 201.76 s nach dem Einschalten
+lucent-shell: event3 bereit (Mouse), 201.76 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 201.81 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 201.81 s nach dem Einschalten
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: event4 bereit (Keyboard), 217.46 s nach dem Einschalten
+lucent-shell: event3 bereit (Mouse), 217.46 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 217.51 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 217.51 s nach dem Einschalten
+lucent-init: starte neu
+[  254.229160] lucent-init: Dienste beenden
+[  254.329577] lucent-init: Prozesse beendet
+[  254.339741] lucent-init: Daten geschrieben
+[  254.354003] lucent-init: Dateisysteme ausgehängt
+[  254.965638] reboot: Restarting system
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-3" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x2,0x0): Not Found
+BdsDxe: failed to load Boot0003 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-4.2" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x7,0x0)/USB(0x1,0x0): Not Found
+BdsDxe: loading Boot0004 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+BdsDxe: starting Boot0004 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x5,0x0)
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 2)
+lucent-init: Gerätedatenbank: 8 Ton, 6 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: event3 bereit (Mouse), 0.82 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 0.88 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 0.88 s nach dem Einschalten
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +0.9 s)
+lucent-shell: event4 bereit (Keyboard), 1.17 s nach dem Einschalten

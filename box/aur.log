@@ -1,0 +1,220 @@
+:: Synchronizing package databases...
+ core downloading...
+ extra downloading...
+ multilib downloading...
+:: Paketdatenbanken werden synchronisiert …
+ core wird heruntergeladen …
+ extra wird heruntergeladen …
+ multilib wird heruntergeladen …
+Warnung: librsvg-2:2.63.5-1 ist aktuell -- Überspringe
+Warnung: bash-completion-2.19.0-1 ist aktuell -- Überspringe
+Warnung: man-db-2.13.3-1 ist aktuell -- Überspringe
+Warnung: man-pages-6.20-1 ist aktuell -- Überspringe
+Warnung: nano-9.4-1 ist aktuell -- Überspringe
+Warnung: vim-9.2.1571-1 ist aktuell -- Überspringe
+Warnung: less-1:710-1 ist aktuell -- Überspringe
+Warnung: which-2.26-1 ist aktuell -- Überspringe
+Warnung: wget-1.25.0-6 ist aktuell -- Überspringe
+Warnung: openssh-10.6p2-1 ist aktuell -- Überspringe
+Warnung: unzip-6.0-23 ist aktuell -- Überspringe
+Warnung: rsync-3.5.2-3 ist aktuell -- Überspringe
+Warnung: htop-3.5.3-1 ist aktuell -- Überspringe
+Warnung: fastfetch-2.73.1-1 ist aktuell -- Überspringe
+:: Vollständige Systemaktualisierung wird gestartet …
+ Es gibt nichts zu tun
+[1;34m==>[0m [1mAus dem AUR: cmatrix-git[0m
+AUR Explicit (1): cmatrix-git-1.2.r110.g3112b12-1
+:: [1m(1/1) PKGBUILD heruntergeladen: cmatrix-git[0m
+  1 cmatrix-git                              (Build-Dateien sind vorhanden)
+==> Pakete neu erstellen?
+==> [N] Keine [A]lle [Ab]brechen [I]nstalliert [No]nicht installiert oder (1 2 3, 1-3, ^4)
+==> None
+  1 cmatrix-git                              (Build-Dateien sind vorhanden)
+==> Unterschiede zeigen?
+==> [N] Keine [A]lle [Ab]brechen [I]nstalliert [No]nicht installiert oder (1 2 3, 1-3, ^4)
+==> None
+==> Erstelle Paket: cmatrix-git 1.2.r110.g3112b12-1 (Sa 26 Dez 2026 20:55:31 UTC)
+==> Empfange Quellen...
+  -> Klone das cmatrix git Repo...
+Klone in Bare-Repository '/home/runner/.cache/yay/cmatrix-git/cmatrix' ...
+==> WARNUNG: Überspringe Überprüfung der PGP-Signaturen der Quell-Dateien.
+==> Überprüfe source Dateien mit md5sums...
+    cmatrix ... Übersprungen
+:: [1m(1/1) SRCINFO geparst: cmatrix-git[0m
+==> Erstelle Paket: cmatrix-git 1.2.r110.g3112b12-1 (Sa 26 Dez 2026 20:55:32 UTC)
+==> Prüfe Laufzeit-Abhängigkeiten...
+==> Prüfe Buildtime-Abhängigkeiten...
+==> Empfange Quellen...
+  -> Aktualisiere das cmatrix git Repo...
+==> Überprüfe source Dateien mit md5sums...
+    cmatrix ... Übersprungen
+==> Entferne existierendes $srcdir/ Verzeichnis...
+==> Entpacke Quellen...
+  -> Erstelle Arbeitskopie des cmatrix git Repos...
+Klone nach 'cmatrix'...
+Fertig.
+==> Beginne pkgver()...
+==> Aktualisierte Version: cmatrix-git 1.2.r119.g5c082c6-1
+==> Quellen sind fertig.
+==> Erstelle Paket: cmatrix-git 1.2.r119.g5c082c6-1 (Sa 26 Dez 2026 20:55:33 UTC)
+==> Prüfe Laufzeit-Abhängigkeiten...
+==> Prüfe Buildtime-Abhängigkeiten...
+==> WARNUNG: Verwende bestehenden $srcdir/ Baum
+==> Beginne pkgver()...
+==> Beginne build()...
+configure.ac:5: warning: 'AM_CONFIG_HEADER': this macro is obsolete.
+configure.ac:5: You should use the 'AC_CONFIG_HEADERS' macro instead.
+aclocal.m4:739: AM_CONFIG_HEADER is expanded from...
+configure.ac:5: the top level
+configure.ac:27: warning: The macro 'AC_HEADER_STDC' is obsolete.
+configure.ac:27: You should run autoupdate.
+./lib/autoconf/headers.m4:664: AC_HEADER_STDC is expanded from...
+configure.ac:27: the top level
+configure.ac:31: warning: The macro 'AC_TYPE_SIGNAL' is obsolete.
+configure.ac:31: You should run autoupdate.
+./lib/autoconf/types.m4:804: AC_TYPE_SIGNAL is expanded from...
+configure.ac:31: the top level
+configure.ac:172: warning: AC_OUTPUT should be used without arguments.
+configure.ac:172: You should run autoupdate.
+configure.ac:18: installing './compile'
+configure.ac:8: installing './config.guess'
+configure.ac:8: installing './config.sub'
+configure.ac:6: installing './install-sh'
+configure.ac:6: installing './missing'
+Makefile.am: installing './depcomp'
+checking for a BSD-compatible install... /usr/bin/install -c
+checking whether sleep supports fractional seconds... yes
+checking filesystem timestamp resolution... 0.01
+checking whether build environment is sane... yes
+checking for a race-free mkdir -p... /usr/bin/mkdir -p
+checking for gawk... gawk
+checking whether make sets $(MAKE)... yes
+checking whether make supports nested variables... yes
+checking xargs -n works... yes
+checking whether UID '1001' is supported by ustar format... yes
+checking whether GID '1001' is supported by ustar format... yes
+checking how to create a ustar tar archive... gnutar
+checking build system type... x86_64-pc-linux-gnu
+checking host system type... x86_64-pc-linux-gnu
+checking for gcc... gcc
+checking whether the C compiler works... yes
+checking for C compiler default output file name... a.out
+checking for suffix of executables... 
+checking whether we are cross compiling... no
+checking for suffix of object files... o
+checking whether the compiler supports GNU C... yes
+checking whether gcc accepts -g... yes
+checking for gcc option to enable C23 features... none needed
+checking whether gcc understands -c and -o together... yes
+checking whether make supports the include directive... yes (GNU style)
+checking dependency style of gcc... gcc3
+checking whether make sets $(MAKE)... (cached) yes
+checking for main in -lncurses... yes
+checking for stdio.h... yes
+checking for stdlib.h... yes
+checking for string.h... yes
+checking for inttypes.h... yes
+checking for stdint.h... yes
+checking for strings.h... yes
+checking for sys/stat.h... yes
+checking for sys/types.h... yes
+checking for unistd.h... yes
+checking for grep that handles long lines and -e... /usr/bin/grep
+checking for egrep... /usr/bin/grep -E
+checking for fcntl.h... yes
+checking for sys/ioctl.h... yes
+checking for unistd.h... (cached) yes
+checking for termios.h... yes
+checking for termio.h... no
+checking for getopt.h... yes
+checking return type of signal handlers... void
+checking for putenv... yes
+checking for curses.h... yes
+checking for ncurses.h... yes
+checking for tgetent in -lncurses... yes
+"Using ncurses as the termcap library"
+checking for use_default_colors in -lncurses... yes
+checking for resizeterm in -lncurses... yes
+checking for wresize in -lncurses... yes
+checking for consolechars... no
+checking for setfont... /usr/bin/setfont
+checking for /usr/lib/kbd/consolefonts... no
+checking for /usr/share/consolefonts... no
+configure: WARNING:
+
+*** You do not appear to have a consolefonts directory in a standard location
+*** (/usr/lib/kbd or /usr/share), even though you appear to have the
+*** consolechars and/or setfont command.  The matrix font for the console
+*** will not be installed.  This means you will not be able to use the
+*** matrix console font (and the -l command line switch) unless the font
+*** is located in your current directory when you run CMatrix.
+
+checking for mkfontdir... no
+checking for /usr/share/fonts/misc... no
+checking for /usr/share/X11/fonts/misc... no
+checking for /usr/X11R6/lib/X11/fonts/misc... no
+checking that generated files are newer than configure... done
+configure: creating ./config.status
+config.status: creating Makefile
+config.status: creating cmatrix.spec
+config.status: creating config.h
+config.status: executing depfiles commands
+make  all-am
+make[1]: Verzeichnis „/home/runner/.cache/yay/cmatrix-git/src/cmatrix“ wird betreten
+gcc -DHAVE_CONFIG_H -I.   -D_FORTIFY_SOURCE=0  -march=x86-64 -mtune=generic -O2 -pipe -fno-plt -fexceptions         -Wp,-D_FORTIFY_SOURCE=3 -Wformat -Werror=format-security         -fstack-clash-protection -fcf-protection         -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -g -ffile-prefix-map=/home/runner/.cache/yay/cmatrix-git/src=/usr/src/debug/cmatrix-git -flto=auto -MT cmatrix.o -MD -MP -MF .deps/cmatrix.Tpo -c -o cmatrix.o cmatrix.c
+<Kommandozeile>: warning: »_FORTIFY_SOURCE« redefiniert
+<Kommandozeile>: note: dies ist die Stelle der vorherigen Definition
+mv -f .deps/cmatrix.Tpo .deps/cmatrix.Po
+gcc  -march=x86-64 -mtune=generic -O2 -pipe -fno-plt -fexceptions         -Wp,-D_FORTIFY_SOURCE=3 -Wformat -Werror=format-security         -fstack-clash-protection -fcf-protection         -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -g -ffile-prefix-map=/home/runner/.cache/yay/cmatrix-git/src=/usr/src/debug/cmatrix-git -flto=auto  -Wl,-O1 -Wl,--sort-common -Wl,--as-needed -Wl,-z,relro -Wl,-z,now          -Wl,-z,pack-relative-relocs -flto=auto -o cmatrix cmatrix.o  -lncurses  -lncurses
+make[1]: Verzeichnis „/home/runner/.cache/yay/cmatrix-git/src/cmatrix“ wird verlassen
+==> Betrete fakeroot Umgebung...
+==> Beginne package()...
+make[1]: Verzeichnis „/home/runner/.cache/yay/cmatrix-git/src/cmatrix“ wird betreten
+ /usr/bin/mkdir -p '/home/runner/.cache/yay/cmatrix-git/pkg/cmatrix-git/usr/bin'
+  /usr/bin/install -c cmatrix '/home/runner/.cache/yay/cmatrix-git/pkg/cmatrix-git/usr/bin'
+ /usr/bin/mkdir -p '/home/runner/.cache/yay/cmatrix-git/pkg/cmatrix-git/usr/share/man/man1'
+ /usr/bin/install -c -m 644 cmatrix.1 '/home/runner/.cache/yay/cmatrix-git/pkg/cmatrix-git/usr/share/man/man1'
+make[1]: Verzeichnis „/home/runner/.cache/yay/cmatrix-git/src/cmatrix“ wird verlassen
+==> Säubere Installation...
+  -> Entferne libtool Dateien...
+  -> Entferne statische Bibliotheken...
+  -> Bereinige ungewollte Dateien...
+  -> Entferne unnötige Symbole aus Binär-Dateien und Bibliotheken...
+  -> Komprimiere Man-Pages und Info-Seiten...
+==> Prüfe auf Paketierungsprobleme...
+==> Erstelle Paket "cmatrix-git"...
+  -> Erstelle .PKGINFO Datei...
+  -> Erstelle .BUILDINFO Datei...
+  -> Erstelle .MTREE-Datei...
+  -> Komprimiere Paket... 
+==> Erstelle Paket "cmatrix-git-debug"...
+  -> Erstelle .PKGINFO Datei...
+  -> Erstelle .BUILDINFO Datei...
+  -> Erstelle .MTREE-Datei...
+  -> Komprimiere Paket... 
+==> Verlasse fakeroot Umgebung.
+==> Beendete Erstellung: cmatrix-git 1.2.r119.g5c082c6-1 (Sa 26 Dez 2026 20:55:39 UTC)
+==> Räume auf...
+Pakete werden geladen …
+Abhängigkeiten werden aufgelöst …
+Nach in Konflikt stehenden Paketen wird gesucht …
+
+Pakete (2) cmatrix-git-1.2.r119.g5c082c6-1  cmatrix-git-debug-1.2.r119.g5c082c6-1
+
+Gesamtgröße der installierten Pakete:  0,14 MiB
+
+:: Installation fortsetzen? [J/n] 
+Schlüsselbund wird geprüft …
+Paketintegrität wird geprüft …
+Paket-Dateien werden geladen …
+Auf Dateikonflikte wird geprüft …
+Verfügbarer Festplattenspeicher wird ermittelt …
+:: Paketänderungen werden verarbeitet …
+cmatrix-git wird installiert …
+Optionale Abhängigkeiten für cmatrix-git
+    fontconfig: custom font [Installiert]
+cmatrix-git-debug wird installiert …
+:: Post-transaction-Hooks werden gestartet …
+(1/2) Arming ConditionNeedsUpdate...
+(2/2) Updating fontconfig cache...
+    0 Apps im Startmenü

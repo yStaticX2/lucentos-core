@@ -1,0 +1,54 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0009 "VitreOS" from HD(1,GPT,21A2E097-7B03-4576-B300-3314FFA55AB7,0x800,0x100000)/\EFI\LucentOS\grubx64.efi
+BdsDxe: starting Boot0009 "VitreOS" from HD(1,GPT,21A2E097-7B03-4576-B300-3314FFA55AB7,0x800,0x100000)/\EFI\LucentOS\grubx64.efi
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition laut Starteintrag gewählt
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 1)
+lucent-init: Gerätedatenbank: 3 Ton, 6 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: event3 bereit (Mouse), 0.89 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 0.94 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 0.94 s nach dem Einschalten
+lucent-shell: event4 bereit (Keyboard), 1.08 s nach dem Einschalten
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +0.9 s)
+lucent-install: Update herunterladen
+lucent-install: Signatur prüfen
+lucent-install: Fehler: Signatur passt nicht – Update abgelehnt
+lucent-install: Update-Prüfung: stand=fehler fehler=kein Zugriff auf die Updates – zuerst den Lesezugang eintragen
+lucent-install: Lesezugang auf USB-Sticks suchen
+lucent-install: Lesezugang gespeichert
+lucent-install: Update-Prüfung: stand=neu build=299912312359
+lucent-install: Nach Updates suchen
+lucent-install: Update herunterladen (Test-Update)
+lucent-install: Signatur prüfen
+lucent-install: Update auf die EFI-Partition schreiben
+lucent-install: Einmaligen Start des Updates einrichten
+lucent-install: Update bereit (Boot000A)
+lucent-init: sta[  104.251175] lucent-init: Dienste beenden
+rte neu
+[  104.353032] lucent-init: Prozesse beendet
+[  104.353644] lucent-init: Daten geschrieben
+[  104.357738] lucent-init: Dateisysteme ausgehängt
+[  104.366551] reboot: Restarting system
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot000A "LucentOS (Update)" from HD(1,GPT,21A2E097-7B03-4576-B300-3314FFA55AB7,0x800,0x100000)/\EFI\LucentOS\lucent-neu.efi
+BdsDxe: starting Boot000A "LucentOS (Update)" from HD(1,GPT,21A2E097-7B03-4576-B300-3314FFA55AB7,0x800,0x100000)/\EFI\LucentOS\lucent-neu.efi
+lucent-init: LucentOS Core startet
+lucent-init: Datenpartition laut Starteintrag gewählt
+lucent-init: Datenpartition /dev/vda2 eingehängt (Start Nr. 2)
+lucent-init: Gerätedatenbank: 3 Ton, 6 Eingabe
+lucent-net: eth0: gefunden (52:54:00:12:34:56)
+lucent-init: Update wird erprobt
+lucent-net: eth0: Kabel verbunden
+lucent-shell: 1280x800 @ 75 Hz
+lucent-shell: event3 bereit (Mouse), 0.86 s nach dem Einschalten
+lucent-shell: event2 bereit (Tablet), 0.91 s nach dem Einschalten
+lucent-shell: event1 bereit (Keyboard), 0.91 s nach dem Einschalten
+lucent-shell: event4 bereit (Keyboard), 1.06 s nach dem Einschalten
+lucent-net: eth0: 10.0.2.15/24 über 10.0.2.2 (DNS 10.0.2.3), gültig 1440 min
+lucent-net: Uhrzeit über pool.ntp.org gestellt (Abweichung +0.8 s)
+lucent-init: Update läuft stabil – wird übernommen
+lucent-install: Startmenü eingerichtet (Boot0009)
+lucent-install: Update übernommen
+übernommen

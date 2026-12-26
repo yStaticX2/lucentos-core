@@ -1,0 +1,4 @@
+bash: Kann die Prozessgruppe des Terminals nicht setzen (1731).: Unpassender IOCTL (I/O-Control) für das Gerät
+bash: Keine Jobsteuerung in dieser Shell.
+alias ll='ls -lh --color=auto'
+PS1=\[\e[1m\]VitreOS\[\e[0m\] \[\e[36m\]\w\[\e[0m\] \[\e[$(($?==0?34:31))m\]❯\[\e[0m\] 

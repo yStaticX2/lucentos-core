@@ -1,0 +1,8 @@
+NUMMER (1,)
+/tmp/tmp.YyUqszCSKt/infobereich.py:23: PyGIDeprecationWarning: GLib.unix_signal_add is deprecated; use GLibUnix.signal_add instead
+  GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, beendet)
+DATAGRAMM Testapp|Titel|Text & mehr
+DATAGRAMM !tray
+LISTE _1_19_StatusNotifierItem|testapp|Testapp
+GEKLICKT Activate
+BEENDET

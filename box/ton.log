@@ -1,0 +1,38 @@
+W 20:55:57.489464             mod.rt ../pipewire/src/modules/module-rt.c:331:translate_error: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+W 20:55:57.489502             mod.rt ../pipewire/src/modules/module-rt.c:995:do_rtkit_setup: RTKit does not give us MaxRealtimePriority, using 1
+W 20:55:57.489679             mod.rt ../pipewire/src/modules/module-rt.c:331:translate_error: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+W 20:55:57.489688             mod.rt ../pipewire/src/modules/module-rt.c:1000:do_rtkit_setup: RTKit does not give us MinNiceLevel, using 0
+W 20:55:57.489872             mod.rt ../pipewire/src/modules/module-rt.c:331:translate_error: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+W 20:55:57.489881             mod.rt ../pipewire/src/modules/module-rt.c:1005:do_rtkit_setup: RTKit does not give us RTTimeUSecMax, using -1
+PipeWire 'pipewire-0' [1.6.12, runner@runnervmdxvd2, cookie:4205511949]
+ └─ Clients:
+        31. WirePlumber                         [1.6.12, runner@runnervmdxvd2, pid:57506]
+        32. pipewire                            [1.6.12, runner@runnervmdxvd2, pid:57507]
+        46. WirePlumber [client]                [1.6.12, runner@runnervmdxvd2, pid:57506]
+        47. wpctl                               [1.6.12, runner@runnervmdxvd2, pid:57522]
+
+Audio
+ ├─ Devices:
+ │  
+ ├─ Sinks:
+ │  *   33. Schein-Ausgabe                      [vol: 1.00]
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Video
+ ├─ Devices:
+ │  
+ ├─ Sinks:
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Settings
+ └─ Default Configured Devices:
