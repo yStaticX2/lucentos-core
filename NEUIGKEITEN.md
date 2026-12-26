@@ -4,6 +4,7 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 26.12.2026
+- Behoben: Wechselte man aus einem Spiel in eine andere App und zurück, nahm das Spiel oft keine Klicks und Tasten mehr an
 - Behoben: Beim Öffnen von Steam blieb das Bild immer wieder kurz stehen
 - Behoben: Am Anmeldebildschirm reagierten Maus und Tastatur auf manchen PCs erst nach einigen Sekunden, weil ein Tonchip den USB-Anschluss aufhielt
 - Ist die letzte App geschlossen, beendet VitreOS auch ihre Hilfsdienste und gibt deren Speicher frei. Läuft eine App im Hintergrund weiter, bleibt alles, wie es ist

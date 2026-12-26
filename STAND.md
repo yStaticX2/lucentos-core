@@ -1,3 +1,12 @@
+# Beta v0.11.1: Spiele nehmen nach dem App-Wechsel wieder Eingaben an (26.12.2026)
+
+- Spiele, die sich beim Fokusverlust selbst minimieren (`XIconifyWindow`, üblich bei Vollbildspielen unter Wine/Proton und SDL), bekamen nie `WM_STATE` Iconic und danach Normal.
+  Sie hielten sich weiter für minimiert und verwarfen Eingaben. Jetzt `xwm.rs` `set_iconic` (dazu `_NET_WM_STATE_HIDDEN`), nachgeführt in `wl.rs` `sync_x`; `focus` setzt Normal vor dem Fokus.
+- Nachgestellt kopflos mit Xwayland und einem X11-Testspiel: vorher alle Eingaben verworfen, nachher Klick, Taste, Rohbewegung und Mausfang nach zwei Wechseln in Ordnung.
+- Offen: am PC mit einem echten Proton-Spiel (SimRail) prüfen. Holt ein Programm sein minimiertes X11-Fenster selbst zurück (XMapWindow), bemerkt die Shell das nicht, weil es bei X eingeblendet bleibt.
+
+---
+
 # Beta v0.11.0, Nachtrag: serielle Ausgabe, USB-Ton, Aufräumen, Glas (26.12.2026)
 
 - Steam-Ruckler, eigentliche Ursache: Das veröffentlichte Abbild ist mit `LUCENT_DEBUG=1` gebaut. Dienste und alle Apps schrieben deshalb auch auf echten PCs auf `/dev/ttyS0` (rund 11 KB/s).

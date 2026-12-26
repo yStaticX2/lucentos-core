@@ -154,6 +154,8 @@ pub struct Xwm {
     /// Fenster, die gerade maximiert sind (für _NET_WM_STATE)
     maxed: HashSet<u32>,
     full: HashSet<u32>,
+    /// Minimiert, und das Programm weiß es (WM_STATE Iconic)
+    iconic: HashSet<u32>,
     /// Ein Fenster kam (wieder) hinzu und liegt bei X jetzt oben: Reihenfolge neu melden
     pub restack_due: bool,
 }
@@ -180,6 +182,7 @@ impl Xwm {
             focused: 0,
             maxed: HashSet::new(),
             full: HashSet::new(),
+            iconic: HashSet::new(),
             restack_due: false,
         };
         // Verbindungsaufbau: Little Endian, Protokoll 11.0, ohne Anmeldung
@@ -334,19 +337,46 @@ impl Xwm {
         if !self.ready || !self.windows.contains_key(&win) || (self.maxed.contains(&win), self.full.contains(&win)) == (maxed, full) {
             return;
         }
+        for (set, on) in [(&mut self.maxed, maxed), (&mut self.full, full)] {
+            if on {
+                set.insert(win);
+            } else {
+                set.remove(&win);
+            }
+        }
+        self.write_state(win);
+    }
+
+    fn write_state(&mut self, win: u32) {
+        let mut names = Vec::new();
+        if self.maxed.contains(&win) {
+            names.extend(["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"]);
+        }
+        if self.full.contains(&win) {
+            names.push("_NET_WM_STATE_FULLSCREEN");
+        }
+        if self.iconic.contains(&win) {
+            names.push("_NET_WM_STATE_HIDDEN");
+        }
+        let vals: Vec<u32> = names.iter().map(|n| self.atom(n)).collect();
         let prop = self.atom("_NET_WM_STATE");
-        let mut vals = Vec::new();
-        self.maxed.remove(&win);
-        self.full.remove(&win);
-        if maxed {
-            self.maxed.insert(win);
-            vals.extend([self.atom("_NET_WM_STATE_MAXIMIZED_VERT"), self.atom("_NET_WM_STATE_MAXIMIZED_HORZ")]);
-        }
-        if full {
-            self.full.insert(win);
-            vals.push(self.atom("_NET_WM_STATE_FULLSCREEN"));
-        }
         self.change_prop(win, prop, ATOM_ATOM, &vals);
+    }
+
+    /// Minimiert oder wieder da. Viele Spiele (Wine, Proton) minimieren sich selbst, sobald man
+    /// zu einer anderen App wechselt, und nehmen erst wieder Eingaben an, wenn WM_STATE von
+    /// Iconic (3) auf Normal (1) geht.
+    pub fn set_iconic(&mut self, win: u32, on: bool) {
+        if !self.ready || !self.windows.contains_key(&win) || self.iconic.contains(&win) == on {
+            return;
+        }
+        if on {
+            self.iconic.insert(win);
+        } else {
+            self.iconic.remove(&win);
+        }
+        self.set_wm_state(win, if on { 3 } else { 1 });
+        self.write_state(win);
     }
 
     /// Tastaturfokus (0 = keins)
@@ -355,6 +385,8 @@ impl Xwm {
             return;
         }
         self.focused = win;
+        // Zuerst: Ein minimiertes Programm lehnt den Fokus ab
+        self.set_iconic(win, false);
         let active = self.atom("_NET_ACTIVE_WINDOW");
         let root = self.root;
         self.change_prop(root, active, ATOM_WINDOW, &[win]);
@@ -579,6 +611,7 @@ impl Xwm {
             "_NET_WM_NAME",
             "_NET_WM_STATE",
             "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_HIDDEN",
             "_NET_WM_STATE_MAXIMIZED_VERT",
             "_NET_WM_STATE_MAXIMIZED_HORZ",
             "_NET_WM_MOVERESIZE",
@@ -731,6 +764,7 @@ impl Xwm {
                 let win = u32le(m, 8);
                 self.maxed.remove(&win);
                 self.full.remove(&win);
+                self.iconic.remove(&win);
                 if self.windows.remove(&win).is_some() {
                     self.events.push(XEvent::Gone(win));
                 }
@@ -741,6 +775,7 @@ impl Xwm {
             // UnmapNotify
             18 => {
                 let win = u32le(m, 8);
+                self.iconic.remove(&win);
                 if let Some(xw) = self.windows.get_mut(&win) {
                     xw.mapped = false;
                     let or = xw.override_redirect;
@@ -1006,6 +1041,13 @@ mod tests {
         let state = x.atom("_NET_WM_STATE");
         x.prop_reply(0x400001, state, &[0; 32]);
         assert!(x.windows[&0x400001].want_full);
+        // Minimiert und zurück: erst WM_STATE Normal, dann der Fokus
+        x.set_iconic(0x400001, true);
+        x.out.clear();
+        x.focus(0x400001);
+        let normal = x.out.windows(8).position(|b| b == [1, 0, 0, 0, 0, 0, 0, 0]).expect("WM_STATE Normal");
+        let focus = x.out.windows(8).position(|b| b[..4] == [42, 2, 3, 0] && b[4..] == 0x400001u32.to_le_bytes()).expect("SetInputFocus");
+        assert!(normal < focus && x.iconic.is_empty());
         // Steam kommt dazu und liegt in der Shell vorn: bei X über das Spiel legen
         ev[8..12].copy_from_slice(&0x600001u32.to_le_bytes());
         x.inp.extend(&ev);

@@ -2580,6 +2580,12 @@ impl Server {
             }
         }
         self.x.moves = moves;
+        let icons: Vec<(u32, bool)> = self.windows.keys().filter_map(|&w| Some((self.x_window(w)?, desk.is_minimized(w)))).collect();
+        if let Some(wm) = &mut self.x.wm {
+            for (xid, min) in icons {
+                wm.set_iconic(xid, min);
+            }
+        }
         // Reihenfolge: XWayland gibt Klicks dem Fenster, das bei X oben liegt. Ohne das bekam
         // ein Vollbildspiel die Klicks, obwohl Steam davor zu sehen war.
         let stack: Vec<u32> = desk.stacking().into_iter().filter_map(|w| self.x_window(w)).collect();

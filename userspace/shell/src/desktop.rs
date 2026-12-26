@@ -2008,6 +2008,10 @@ impl Desktop {
         all().filter(hidden).chain(all().filter(|w| !hidden(w))).map(|w| w.id).collect()
     }
 
+    pub fn is_minimized(&self, id: u32) -> bool {
+        self.windows.iter().any(|w| w.id == id && w.minimized)
+    }
+
     /// Inhaltsbereich eines Fensters (für Popup-Positionen)
     pub fn body_of(&self, id: u32) -> Option<Rect> {
         self.windows.iter().find(|w| w.id == id).map(|w| self.body_rect(w))
