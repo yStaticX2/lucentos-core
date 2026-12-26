@@ -8,10 +8,10 @@ use std::time::Duration;
 
 /// Gehört zum laufenden System oder stört nicht: bleibt, hält das Aufräumen aber nicht auf.
 /// Namen aus /proc sind auf 15 Zeichen gekürzt.
-const STAYS: [&str; 16] = [
+const STAYS: [&str; 17] = [
     "lucent-shell", "lucent-gpu", "lucent-files", "lucent-net", "init", "dbus-daemon", "pipewire", "wireplumber", "pipewire-pulse", "dconf-service",
     // Halten Kennwörter oder eingehängte Ordner
-    "gnome-keyring-d", "ssh-agent", "gpg-agent", "gvfsd", "gvfsd-fuse", "fusermount3",
+    "gnome-keyring-d", "ssh-agent", "gpg-agent", "gvfsd", "gvfsd-fuse", "fusermount3", "rclone",
 ];
 /// Nur für Apps da
 const HELPERS: [&str; 8] = ["Xwayland", "xdg-desktop-por", "xdg-document-po", "xdg-permission-", "at-spi-bus-laun", "at-spi2-registr", "flatpak-session", "p11-kit-server"];
@@ -124,6 +124,9 @@ mod tests {
             (224, 1, "lucent-shell"), (226, 1, "lucent-files"), (239, 224, "lucent-gpu"), (253, 1, "dbus-daemon"), (255, 1, "pipewire"),
             (256, 1, "wireplumber"), (257, 1, "pipewire-pulse"), (273, 1, "dconf-service"),
         ]);
+        assert_eq!(leftovers(&p), Some(vec![]));
+        // iCloud Drive bleibt eingehängt und hält das Aufräumen nicht auf
+        p.extend(list(&[(1218, 1, "rclone")]));
         assert_eq!(leftovers(&p), Some(vec![]));
         p.extend(list(&[
             (2080, 224, "Xwayland"), (2092, 1, "xdg-desktop-por"), (2098, 1, "xdg-permission-"), (2104, 1, "xdg-document-po"), (2114, 1, "xdg-desktop-por"),
