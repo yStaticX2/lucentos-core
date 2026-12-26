@@ -198,11 +198,63 @@ pub fn score(app: &App, q: &str) -> Option<u32> {
     }
 }
 
+/// Apps schreiben in eigene Protokolle statt in das der Oberfläche (nicht in Tests)
+static OWN_LOGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const LOG_MAX: u64 = 8 << 20;
+
+pub fn own_logs() {
+    OWN_LOGS.store(lsys::serial_debug().is_none(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn log_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".cache/lucent/apps"))
+}
+
+/// Name des Protokolls: das Programm selbst, nicht das `lucent-box` davor
+fn log_name(exec: &str) -> String {
+    let mut p = exec.split_whitespace();
+    let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    let mut name = base(p.next().unwrap_or(""));
+    if name == "lucent-box" {
+        match p.next() {
+            Some("run") => name = p.map(|a| a.trim_matches('"')).find(|a| *a != "env" && !a.contains('=') && !a.starts_with('-')).map(base).unwrap_or(name),
+            Some("steam") => name = "steam".into(),
+            _ => {}
+        }
+    }
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    let name = name.trim_start_matches('.');
+    if name.is_empty() { "app".into() } else { name.into() }
+}
+
+/// Bei jedem Start leer. Angehängt wird immer am Ende, damit Kürzen im Betrieb klappt.
+fn open_log(dir: &std::path::Path, exec: &str) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(log_name(exec) + ".log")).ok()?;
+    f.set_len(0).ok()?;
+    Some(f)
+}
+
+/// Gesprächige Apps sollen die Platte nicht füllen
+pub fn trim_logs() {
+    let Some(rd) = log_dir().and_then(|d| std::fs::read_dir(d).ok()) else { return };
+    for e in rd.flatten() {
+        if e.path().extension().is_some_and(|x| x == "log") && e.metadata().is_ok_and(|m| m.is_file() && m.len() > LOG_MAX) {
+            let _ = std::fs::OpenOptions::new().write(true).open(e.path()).and_then(|f| f.set_len(0));
+        }
+    }
+}
+
 pub fn launch(exec: &str) {
     let mut parts = exec.split_whitespace();
     let Some(cmd) = parts.next() else { return };
     let mut c = std::process::Command::new(cmd);
     c.args(parts).stdin(std::process::Stdio::null());
+    if OWN_LOGS.load(std::sync::atomic::Ordering::Relaxed) {
+        let log = log_dir().and_then(|d| open_log(&d, exec));
+        let out = || log.as_ref().and_then(|f| f.try_clone().ok()).map_or_else(std::process::Stdio::null, std::process::Stdio::from);
+        c.stdout(out()).stderr(out());
+    }
     // Die Shell ignoriert SIGCHLD; Apps sollen wieder normal auf ihre Kinder warten können.
     #[cfg(unix)]
     unsafe {
@@ -250,6 +302,30 @@ pub fn tell_look(look: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eigene_protokolle() {
+        for (exec, name) in [
+            ("/bin/lucent-term", "lucent-term"),
+            ("/bin/lucent-box steam", "steam"),
+            ("/bin/lucent-box run /usr/bin/firefox %u", "firefox"),
+            ("/bin/lucent-box run env GDK=1 gimp", "gimp"),
+            ("/bin/lucent-box flathub starten org.x.Y", "lucent-box"),
+            ("/bin/lucent-box run ..", "app"),
+            ("", "app"),
+        ] {
+            assert_eq!(log_name(exec), name, "{exec}");
+        }
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("lucent-protokoll-{}", std::process::id()));
+        let mut a = open_log(&dir, "x").unwrap();
+        a.write_all(b"alt").unwrap();
+        let mut b = open_log(&dir, "x").unwrap();
+        b.write_all(b"neu").unwrap();
+        a.write_all(b"!").unwrap();
+        assert_eq!(std::fs::read(dir.join("x.log")).unwrap(), b"neu!");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn neue_flatpaks_bemerken() {

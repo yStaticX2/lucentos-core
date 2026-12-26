@@ -344,6 +344,29 @@ pub unsafe fn munmap(ptr: *mut u8, len: usize) {
 
 // ---------------------------------------------------------------- Prozesse
 
+/// Serielle Konsole für Testläufe: Abbilder mit `/etc/lucent/debug` schreiben dort mit. Auf echten
+/// PCs nie: Die Schnittstelle schafft nur 11 KB/s und hält jeden an, der mehr schreibt – die
+/// Oberfläche stand dadurch still, während Steam beim Start viel zu melden hatte.
+pub fn serial_debug() -> Option<&'static str> {
+    if !std::path::Path::new("/etc/lucent/debug").exists() {
+        return None;
+    }
+    if cfg!(target_arch = "aarch64") {
+        return Some("/dev/ttyAMA0");
+    }
+    is_test_vm(&std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default()).then_some("/dev/ttyS0")
+}
+
+fn is_test_vm(vendor: &str) -> bool {
+    vendor.trim() == "QEMU"
+}
+
+#[test]
+fn seriell_nur_im_test() {
+    assert!(is_test_vm("QEMU\n"));
+    assert!(!is_test_vm("ASUS\n") && !is_test_vm(""));
+}
+
 pub fn getpid() -> i32 {
     unsafe { syscall(nr::GETPID, 0, 0, 0).unwrap_or(0) as i32 }
 }

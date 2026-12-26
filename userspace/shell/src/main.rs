@@ -21,6 +21,7 @@ mod input;
 mod lock;
 mod notify;
 mod system;
+mod tidy;
 mod xkb;
 mod vt;
 mod xwm;
@@ -355,6 +356,7 @@ fn run() -> Result<(), String> {
     let secs = desk.refresh_status();
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
+    apps::own_logs();
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
     // GPU-Puffer: Das Hilfsprogramm läuft im Arch-Container, dort sind die Grafiktreiber
     if desk.settings.bool("graphics.dmabuf") && std::path::Path::new("/bin/lucent-gpu").exists() && std::path::Path::new("/data/arch/usr/lib/libgbm.so.1").exists() {
@@ -547,6 +549,7 @@ fn run() -> Result<(), String> {
         woke = now;
         desk.tick(now);
 
+        let mut minute = false;
         if fds[0].readable() && drm.handle_events() && !std::mem::replace(&mut on_screen, true) {
             desk.splash_visible(now);
         }
@@ -590,6 +593,8 @@ fn run() -> Result<(), String> {
         if fds[3].readable() {
             let mut b = [0u8; 8];
             let _ = lsys::read(clock, &mut b);
+            minute = true;
+            apps::trim_logs();
             let secs = desk.refresh_status();
             lsys::timerfd_set(clock, secs.max(1) * 1_000_000_000);
         }
@@ -819,6 +824,10 @@ fn run() -> Result<(), String> {
         }
         if moved && !over_window {
             server.pointer_leave_all();
+        }
+        if tidy::tick(server.any_windows(), minute) {
+            server.slim();
+            desk.slim();
         }
         server.sync_hold(&desk);
         server.flush_all();

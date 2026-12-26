@@ -789,6 +789,10 @@ impl Server {
             if self.x.cid == Some(cid) {
                 eprintln!("lucent-shell: Xwayland beendet");
                 self.x.cid = None;
+                // Lief es eine Weile, war es kein Fehlstart: Das nächste X-Programm darf sofort
+                if self.x.last.is_some_and(|t| t.elapsed().as_secs() >= 5) {
+                    self.x.last = None;
+                }
                 if let Some(wm) = self.x.wm.take() {
                     lsys::close(wm.fd);
                 }
@@ -2172,6 +2176,19 @@ impl Server {
     /// Client hinter einem Fenster (um zu prüfen, ob er noch weitere Fenster offen hat).
     pub fn window_client(&self, win: u32) -> Option<u32> {
         self.windows.get(&win).map(|&(c, _)| c)
+    }
+
+    /// Hat irgendeine App ein Fenster offen?
+    pub fn any_windows(&self) -> bool {
+        !self.windows.is_empty()
+    }
+
+    /// Keine App mehr offen: Vorräte für deren Bilder freigeben
+    pub fn slim(&mut self) {
+        self.spare = None;
+        if let Some(g) = &mut self.gpu {
+            g.slim();
+        }
     }
 
     /// Hat dieser Client noch irgendein Fenster offen?

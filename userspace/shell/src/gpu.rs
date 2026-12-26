@@ -214,6 +214,21 @@ impl Gpu {
         }
     }
 
+    /// Nichts mehr zu lesen: Das Hilfsprogramm frisch starten. Der Treiber behält sonst bis zum
+    /// Ausschalten den Speicher der letzten App.
+    pub fn slim(&mut self) {
+        self.free.clear();
+        if self.state != State::Ready || !self.jobs.is_empty() || self.sock < 0 {
+            return;
+        }
+        lsys::close(self.sock); // daran merkt es, dass es gehen soll
+        self.sock = -1;
+        if let Some(mut ch) = self.child.take() {
+            let _ = ch.try_wait();
+        }
+        self.spawn();
+    }
+
     /// Hängt etwas? Beim Einschalten wird erst der Container
     /// eingehängt, das dauert 5 s und mehr. `lucent-box` wartet 22 s auf das Ergebnis.
     pub fn check(&mut self) -> bool {
@@ -318,6 +333,32 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         if self.sock >= 0 {
             lsys::close(self.sock);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nach der letzten App: neues Hilfsprogramm, gleich wieder bereit, kein Fehlschlag gezählt
+    #[test]
+    fn frisches_hilfsprogramm() {
+        let card = Card { node: "x".into(), dev: 0, modifiers: vec![0] };
+        // Endet wie das echte, sobald die Oberfläche die Verbindung schließt
+        let mut g = Gpu::start(vec!["/bin/sh".into(), "-c".into(), "cat > /dev/null".into()], card);
+        g.slim();
+        assert_eq!(g.state, State::Starting, "noch nicht fertig: in Ruhe lassen");
+        g.state = State::Ready;
+        g.free.push(Slot::new(1, 4096).unwrap());
+        let old = g.child.as_ref().unwrap().id();
+        g.slim();
+        assert!(g.free.is_empty() && g.state == State::Ready && g.fails == 0 && g.sock >= 0);
+        assert_ne!(g.child.as_ref().unwrap().id(), old);
+        let t = Instant::now();
+        while std::fs::read_to_string(format!("/proc/{old}/stat")).is_ok_and(|s| !s.contains(") Z ")) {
+            assert!(t.elapsed().as_secs() < 3, "altes Hilfsprogramm läuft weiter");
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }

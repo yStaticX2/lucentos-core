@@ -317,7 +317,7 @@ pub struct Desktop {
     icons: IconCache,
     wallpaper: Image,
     /// Weichgezeichnetes Hintergrundbild für Glas (mit den Werten, für die es gilt)
-    wall_blur: Option<(Image, [u32; 3])>,
+    wall_blur: Option<(Image, [u32; 4])>,
     /// Was sich im Hintergrund bewegt
     live: live::Live,
     player: player::Player,
@@ -2891,6 +2891,11 @@ impl Desktop {
             .fold(Rect::default(), |a, b| a.union(&b))
     }
 
+    /// Keine App mehr offen: Vorräte für Fenster freigeben
+    pub fn slim(&mut self) {
+        self.shadows = Vec::new();
+    }
+
     /// Schatten für Flächen, die gerade ihre Größe ändern: nicht in den Vorrat legen
     fn shadow_once(&self, cv: &mut Canvas, r: Rect, radius: f32, blur: f32, dy: f32, color: Color) {
         if r.w < 2 || r.h < 2 {
@@ -2928,7 +2933,9 @@ impl Desktop {
     }
 
     fn ensure_wall_blur(&mut self) {
-        let key = [self.pal.blur.to_bits(), self.pal.vibrancy.to_bits(), self.pal.brightness.to_bits()];
+        // Alles, was in `glass::blurred` einfließt: Bliebe nach Hell/Dunkel das alte Bild stehen,
+        // hätte Glas über einem anderen Fenster ringsum eine Kante
+        let key = [self.pal.blur.to_bits(), self.pal.vibrancy.to_bits(), self.pal.brightness.to_bits(), self.pal.dark as u32];
         if self.wall_blur.as_ref().is_some_and(|(_, k)| *k == key) {
             return;
         }
@@ -5364,6 +5371,45 @@ mod feder_tests {
         let o = win(&d, a).open.value(t + 5070);
         d.restore(a, t + 5070);
         assert!((win(&d, a).open.value(t + 5070) - o).abs() < 1e-3 && win(&d, a).flying(t + 5070));
+    }
+
+    /// Glas über einem anderen Fenster geht ohne Kante in das Glas über dem Hintergrundbild über,
+    /// auch nachdem zwischen Hell und Dunkel gewechselt wurde
+    #[test]
+    fn keine_umrandung_hinter_glas() {
+        for (first, then) in [("light", "light"), ("dark", "light"), ("light", "dark")] {
+            for blur in ["20", "41", "60"] {
+                let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+                let look = |d: &mut Desktop, scheme: &str| {
+                    d.settings.set("appearance.scheme", scheme);
+                    d.settings.set("glass.blur", blur);
+                    d.settings.set("glass.windows", "true");
+                    d.settings.set("windows.shadows", "true");
+                    d.pal = Palette::from_settings(&d.settings);
+                };
+                look(&mut d, first);
+                // Ruhiger Hintergrund: Dann ist jeder Sprung im Glas ein Fehler
+                d.wallpaper = Image { w: 1280, h: 800, px: vec![0xff50_3040; 1280 * 800] };
+                let a = d.add_window("A", "a", 400, 300, true, 0);
+                d.set_content(a, Image::new(400, 300));
+                let b = d.add_window("B", "b", 700, 500, true, 0);
+                d.set_content(b, Image::new(700, 500));
+                for (id, x, y) in [(a, 100, 100), (b, 300, 200)] {
+                    let w = d.windows.iter_mut().find(|w| w.id == id).unwrap();
+                    (w.frame.x, w.frame.y) = (x, y);
+                }
+                d.finish_animations();
+                let mut f = Image::new(1280, 800);
+                d.render(&mut f.canvas(), Rect::new(0, 0, 1280, 800), 10_000);
+                look(&mut d, then);
+                d.render(&mut f.canvas(), Rect::new(0, 0, 1280, 800), 10_000);
+                // Mitten durch das vordere Fenster, rechts am hinteren vorbei
+                let row: Vec<u32> = (480..960).map(|x| f.px[300 * 1280 + x]).collect();
+                let jump = row.windows(2).map(|p| (0..24).step_by(8).map(|s| (p[0] >> s & 255).abs_diff(p[1] >> s & 255)).max().unwrap()).enumerate().max_by_key(|j| j.1).unwrap();
+                println!("MESS {first}->{then} {blur}: größter Sprung {} bei x={}", jump.1, jump.0 + 480);
+                assert!(jump.1 <= 3, "{first} → {then}, Unschärfe {blur}: Kante {} bei x={}", jump.1, jump.0 + 480);
+            }
+        }
     }
 
     /// Jedes Teilbild muss so aussehen, als wäre alles neu gezeichnet worden

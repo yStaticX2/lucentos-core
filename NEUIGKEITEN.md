@@ -3,6 +3,12 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 26.12.2026
+- Behoben: Beim Öffnen von Steam blieb das Bild immer wieder kurz stehen
+- Behoben: Am Anmeldebildschirm reagierten Maus und Tastatur auf manchen PCs erst nach einigen Sekunden, weil ein Tonchip den USB-Anschluss aufhielt
+- Ist die letzte App geschlossen, beendet VitreOS auch ihre Hilfsdienste und gibt deren Speicher frei. Läuft eine App im Hintergrund weiter, bleibt alles, wie es ist
+- Behoben: Nach dem Wechsel zwischen Hell und Dunkel war im Glas eine Umrandung um dahinterliegende Fenster zu sehen
+
 ## 25.12.2026
 - Neue App „Laufwerke“: USB-Sticks, SSDs und Partitionen einrichten, formatieren, umbenennen, löschen und in der Größe ändern. Das Laufwerk mit VitreOS ist geschützt
 - Laufwerke für Windows: legt auf Wunsch alle Partitionen an, die der Windows-Installer braucht, und macht aus einer Windows- oder Linux-ISO einen Installationsstick

@@ -1,3 +1,18 @@
+# Beta v0.11.0, Nachtrag: serielle Ausgabe, USB-Ton, Aufräumen, Glas (26.12.2026)
+
+- Steam-Ruckler, eigentliche Ursache: Das veröffentlichte Abbild ist mit `LUCENT_DEBUG=1` gebaut. Dienste und alle Apps schrieben deshalb auch auf echten PCs auf `/dev/ttyS0` (rund 11 KB/s).
+  Ist der Puffer voll, wartet jedes `eprintln!` der Shell. Nachgestellt mit gebremstem Pseudo-Terminal: bis 1711 ms Stillstand, mit eigenen Protokollen 6 ms.
+  Jetzt entscheidet `lsys::serial_debug()`: seriell nur in QEMU (DMI-Hersteller) und wie bisher auf ARM, sonst `/run/log/NAME.log`.
+- Apps haben eigene Protokolle: `~/.cache/lucent/apps/NAME.log`, bei jedem Start leer, über 8 MB geleert (`shell/src/apps.rs` `open_log`, `trim_logs`).
+- Maus beim Anmelden: `snd-usb-audio` brauchte am PC des Nutzers für den Mainboard-Ton 5,8 s und hielt den ganzen USB-Hub auf, die Maus kam erst 12,4 s nach dem Kernelstart.
+  `driver_async_probe=snd-usb-audio,usbhid` in `CONFIG_CMDLINE`. Nur im Kernelbau, am PC prüfen (`dmesg | grep "usb 1-"`).
+- Nach der letzten App: `shell/src/tidy.rs` beendet Xwayland, Portale, Bedienungshilfen und Flatpak-Helfer, wenn zweimal im Abstand von 3 s kein fremdes Programm mehr läuft.
+  Unbekannte Namen heißen immer „nichts tun“. Dazu startet `lucent-gpu` neu und die Vorräte der Shell werden geleert (`slim`).
+- Umrandung im Glas: Der Schlüssel von `ensure_wall_blur` kannte Hell/Dunkel nicht. Test `keine_umrandung_hinter_glas`: Sprung vorher 36 bis 38, jetzt höchstens 3 je Farbkanal.
+- Geprüft: alle Tests mit leerem HOME, musl-Bau. Offen: alle vier Punkte am echten PC.
+
+---
+
 # Beta v0.11.0: Symbolpakete, Dateien, Laufwerke, Steam-Ruckler (25.12.2026)
 
 - Steam-Ruckler: `close()` auf ein evdev-Gerät wartet im Kernel rund 20 ms, je Gerät und im Hauptfaden der Shell. Legt ein Programm einen virtuellen Controller an

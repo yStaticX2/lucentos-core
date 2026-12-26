@@ -1405,7 +1405,7 @@ mod ton_tests {
 fn app_log(u: &User, id: &str) -> Option<(std::process::Stdio, std::process::Stdio)> {
     let dir = format!("{}/.cache/lucent/apps", u.home);
     let mut c = Command::new("sh");
-    c.args(["-c", "mkdir -p \"$1\" && cat > \"$1/$2.log\"", "sh", &dir, id]).stdin(std::process::Stdio::piped());
+    c.args(["-c", "mkdir -p \"$1\" && f=\"$1/$2.log\" && : > \"$f\" && exec cat >> \"$f\"", "sh", &dir, id]).stdin(std::process::Stdio::piped());
     c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     as_user(&mut c, u);
     let pipe = c.spawn().ok()?.stdin.take()?;
