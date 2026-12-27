@@ -1,3 +1,13 @@
+# Beta v0.11.2: Alt klemmt in Spielen nach Alt+Tab nicht mehr (27.12.2026)
+
+- Beim Wechsel mit Alt+Tab bekam ein Spiel „Alt gedrückt“, aber nie „Alt los“: Der X-Fokus war weg, bevor Xwayland die Tasten losließ. Jetzt merkt sich `wl.rs` die Tasten je App (`down`)
+  und lässt sie los (`release_held`), sobald der Umschalter offen ist, spätestens vor dem Fokuswechsel. Test `gehaltene_tasten_loslassen`.
+- Nachgestellt kopflos mit Proton 9.0 und einem eigenen Windows-Testprogramm (Raw Input, ClipCursor, SetCursorPos): vorher fehlte „los“ bei jedem Wechsel, jetzt kommt es an.
+  Fokus, Klicks, Tasten und relative Mausbewegung kamen dort auch vorher schon an.
+- Offen: ob das SimRail wirklich heilt. Der Nutzer hatte den Fehler dort auch mit 0.11.1.
+
+---
+
 # Beta v0.11.1: Spiele nehmen nach dem App-Wechsel wieder Eingaben an (26.12.2026)
 
 - Spiele, die sich beim Fokusverlust selbst minimieren (`XIconifyWindow`, üblich bei Vollbildspielen unter Wine/Proton und SDL), bekamen nie `WM_STATE` Iconic und danach Normal.

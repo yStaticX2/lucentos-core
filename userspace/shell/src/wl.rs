@@ -499,6 +499,8 @@ pub struct Server {
     scale: f32,
     /// Speicher des zuletzt ersetzten Bildes
     spare: Option<Image>,
+    /// Tasten, die `kb_target` gerade für gedrückt hält
+    down: Vec<u16>,
     /// GPU-Puffer: Hilfsprogramm, freigewordene Puffer, laufende Nummer
     gpu: Option<Gpu>,
     released: gpu::Released,
@@ -584,6 +586,7 @@ impl Server {
             refresh_mhz: refresh as i32 * 1000,
             scale: 1.0,
             spare: None,
+            down: Vec::new(),
             gpu: None,
             released: Default::default(),
             next_dma: 0,
@@ -2599,7 +2602,27 @@ impl Server {
 
     // ------------------------------------------------------------------ Tastatur
 
+    /// Gehaltene Tasten für die App loslassen, bevor sie den Fokus verliert. Ein Spiel bekäme bei
+    /// Alt+Tab sonst nur „Alt gedrückt“ und hielte Alt danach für immer fest.
+    fn release_held(&mut self) {
+        let held = std::mem::take(&mut self.down);
+        let Some(ci) = self.kb_target.filter(|_| !held.is_empty()).and_then(|t| self.ci(t.0)) else { return };
+        let (serial, t, lock) = (self.next_serial(), self.time(), self.locked);
+        let c = &mut self.clients[ci];
+        for (k, _) in c.ids(|o| matches!(o, Obj::Keyboard)) {
+            for code in &held {
+                c.conn.send(k, 3, Args::new().u(serial).u(t).u(*code as u32).u(0));
+            }
+            c.conn.send(k, 4, Args::new().u(serial).u(0).u(0).u(lock).u(0));
+        }
+        // Xwayland soll es vor dem Fokuswechsel hören, der über eine andere Verbindung kommt
+        c.conn.flush();
+    }
+
     pub fn set_keyboard_focus(&mut self, win: Option<u32>) {
+        if self.keyboard_focus != win {
+            self.release_held();
+        }
         if self.x.wm.is_some() {
             let xid = win.and_then(|w| self.x_window(w)).unwrap_or(0);
             if let Some(wm) = &mut self.x.wm {
@@ -2634,6 +2657,7 @@ impl Server {
         if want == self.kb_target {
             return;
         }
+        self.down.clear();
         let old_client = self.kb_target.map(|t| t.0);
         if let Some((oc, os)) = self.kb_target.take() {
             if let Some(ci) = self.ci(oc) {
@@ -2705,6 +2729,16 @@ impl Server {
     pub fn key(&mut self, win: u32, code: u16, pressed: bool) {
         if self.keyboard_focus != Some(win) {
             self.set_keyboard_focus(Some(win));
+        }
+        let known = self.down.iter().position(|c| *c == code);
+        match (pressed, known) {
+            (true, None) => self.down.push(code),
+            (false, Some(i)) => {
+                self.down.remove(i);
+            }
+            // Für die App schon losgelassen: nur noch Umschalt, Strg und Alt nachführen
+            (false, None) => return self.mod_key(code, false),
+            _ => {}
         }
         let old = (self.depressed, self.locked);
         self.track_mods(code, pressed);
@@ -3101,6 +3135,10 @@ impl Server {
 
     /// Maussperren wirksam machen oder aufheben: nur für das Fenster vorn unter dem Zeiger.
     pub fn sync_hold(&mut self, desk: &Desktop) {
+        // Schon beim Öffnen des Umschalters: Bis zum Fokuswechsel hat die App es dann sicher gehört
+        if desk.switcher_open() {
+            self.release_held();
+        }
         let want = desk.lockable().and_then(|win| {
             let &(cid, sid) = self.windows.get(&win)?;
             if self.pointer_focus != Some((cid, sid)) || self.keyboard_focus != Some(win) {
@@ -3376,6 +3414,34 @@ mod tests {
 
     fn ask(s: &mut Server, d: &mut Desktop, obj: u32, op: u16, a: Args) {
         s.request(0, Msg { obj, op, data: a.buf }, d, 0);
+    }
+
+    /// Alt+Tab: Die App hört „Alt los“, bevor sie den Fokus verliert, und danach nichts doppelt
+    #[test]
+    fn gehaltene_tasten_loslassen() {
+        use std::os::fd::IntoRawFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        for x in [&a, &b] {
+            x.set_nonblocking(true).unwrap();
+        }
+        let mut s = Server::on(-1, 1280, 800, 60);
+        let objs = [(1, Obj::Display), (2, Obj::Surface(Box::default())), (3, Obj::Keyboard)].into_iter().map(|(id, o)| (id, Ent { o, v: 4 })).collect();
+        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
+        s.windows.insert(7, (1, 2));
+        let mut app = Conn::new(b.into_raw_fd());
+        s.set_keyboard_focus(Some(7));
+        s.key(7, 56, true);
+        got(&mut s, &mut app);
+        s.set_keyboard_focus(None);
+        let m: Vec<_> = got(&mut s, &mut app).into_iter().filter(|m| m.0 == 3).collect();
+        // Taste 56 los, keine Zusatztaste mehr, dann erst „verlassen“
+        assert_eq!(m.iter().map(|m| m.1).collect::<Vec<_>>(), [3, 4, 2]);
+        assert_eq!((&m[0].2[2..], m[1].2[1]), (&[56, 0][..], 0));
+        // Zurück, während Alt noch gehalten wird: Loslassen ändert nur die Zusatztasten
+        s.set_keyboard_focus(Some(7));
+        got(&mut s, &mut app);
+        s.key(7, 56, false);
+        assert_eq!(got(&mut s, &mut app).iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(3, 4)]);
     }
 
     /// Bildschirm übertragen: erst fragen, dann Bild samt Zeiger, bei „Nein“ Schluss

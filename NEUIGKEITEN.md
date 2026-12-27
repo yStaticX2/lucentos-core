@@ -3,6 +3,9 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 27.12.2026
+- Behoben: Nach dem Wechsel mit Alt+Tab hielten manche Spiele die Alt-Taste weiter für gedrückt und reagierten nicht mehr richtig
+
 ## 26.12.2026
 - Behoben: Wechselte man aus einem Spiel in eine andere App und zurück, nahm das Spiel oft keine Klicks und Tasten mehr an
 - Behoben: Beim Öffnen von Steam blieb das Bild immer wieder kurz stehen

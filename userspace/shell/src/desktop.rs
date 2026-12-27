@@ -1552,7 +1552,7 @@ impl Desktop {
 
     // ------------------------------------------------------------ Fensterwechsler
 
-    fn switcher_open(&self) -> bool {
+    pub fn switcher_open(&self) -> bool {
         self.switcher.as_ref().map(|s| !s.closing).unwrap_or(false)
     }
 
