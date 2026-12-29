@@ -182,4 +182,42 @@ mod tests {
             }
         });
     }
+
+    /// Mit Helfern muss auf den Punkt genau dasselbe Bild entstehen wie ohne
+    #[test]
+    fn gleiches_bild_mit_und_ohne_helfer() {
+        use crate::canvas::{Color, Image, Paint, Rect};
+        let draw = || {
+            let mut photo = Image::new(900, 700);
+            for (i, p) in photo.px.iter_mut().enumerate() {
+                let x = (i as u32).wrapping_mul(2654435761);
+                let a = x >> 24;
+                *p = a << 24 | (x >> 16 & 255) * a / 255 << 16 | (x >> 8 & 255) * a / 255 << 8 | (x & 255) * a / 255;
+            }
+            let mut out = Image::new(1280, 800);
+            let mut cv = out.canvas();
+            cv.fill_rrect(Rect::new(0, 0, 1280, 800), 0.0, &Paint::VGradient(vec![(0.0, Color::rgb(200, 40, 90)), (1.0, Color::rgb(20, 90, 240))]), false);
+            cv.draw_image_scaled(&photo, Rect::new(-40, 30, 1100, 730), 0.7);
+            cv.draw_image_stretch_fast(&photo, Rect::new(300, 100, 960, 600), false);
+            cv.draw_image_stretch_fast(&photo, Rect::new(20, 500, 700, 280), true);
+            cv.draw_image(&photo, 350, 60, 0.5);
+            for dark in ["true", "false"] {
+                let mut set = crate::settings::Settings::default();
+                set.set("appearance.dark", dark);
+                let pal = crate::theme::Palette::from_settings(&set);
+                crate::glass::blur_behind(&mut cv, Rect::new(33, 41, 1000, 620), 20.0, &pal);
+                crate::glass::panel(&mut cv, Rect::new(200, 90, 900, 640), 24.0, &pal, true);
+            }
+            cv.fill_rrect(Rect::new(100, 100, 1000, 600), 30.0, &Paint::Solid(Color::rgb(9, 9, 9).with_alpha(0.4)), true);
+            cv.copy_image(&crate::wallpaper::cover(&photo, 640, 410), 610, 380);
+            out
+        };
+        enable(3);
+        let alone = std::thread::spawn(move || {
+            stay_alone();
+            draw()
+        });
+        let many = draw();
+        assert!(alone.join().unwrap().px == many.px);
+    }
 }

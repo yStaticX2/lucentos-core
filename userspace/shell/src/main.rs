@@ -29,7 +29,7 @@ mod wl;
 
 use desktop::{Action, Desktop};
 use lucent_ui::Image;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -423,13 +423,10 @@ fn run() -> Result<(), String> {
     // Dauer eines Bildes; wann die Apps zuletzt weiterzeichnen durften
     let frame_ms = (1000 / drm.refresh.max(30)) as u64;
     let mut last_done = 0u64;
-    let mut woke = 0u64;
+    let mut watch = Watch::new(drm.refresh);
     loop {
         let now = now_ms();
-        // Für die Fehlersuche: so lange bekam der Zeiger nichts mit
-        if woke > 0 && now.saturating_sub(woke) > 100 {
-            eprintln!("lucent-shell: hing {} ms", now - woke);
-        }
+        watch.turn();
         let animating = desk.animating(now);
         if let Some(s) = &system {
             s.listen(desk.listening());
@@ -497,8 +494,10 @@ fn run() -> Result<(), String> {
                     dmg = lucent_ui::Rect::new(0, 0, drm.width, drm.height);
                 }
                 let mut cv = frame.canvas();
+                let from = Instant::now();
                 desk.render(&mut cv, dmg, now);
                 drm.present(&frame, dmg);
+                watch.frame(from.elapsed());
                 scanning = false;
                 shown = None;
             }
@@ -516,6 +515,7 @@ fn run() -> Result<(), String> {
             }
         }
 
+        watch.lap("Zeichnen");
         let sharing = server.share_tick(&mut desk, now);
         if sharing {
             let at = (desk.pointer.0 as i32, desk.pointer.1 as i32);
@@ -554,11 +554,16 @@ fn run() -> Result<(), String> {
             let ms = if waiting { 20 } else { 250 };
             timeout = if timeout < 0 { ms } else { timeout.min(ms) };
         }
-        if lsys::poll(&mut fds, timeout).is_err() {
+        if let Some(ms) = server.resize_tick() {
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
+        watch.lap("Übertragung");
+        let ready = lsys::poll(&mut fds, timeout);
+        watch.woke();
+        if ready.is_err() {
             continue;
         }
         let now = now_ms();
-        woke = now;
         desk.tick(now);
 
         let mut minute = false;
@@ -636,7 +641,9 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        watch.lap("Dienste");
         server.dispatch(&fds[wl_start..], &mut desk, now);
+        watch.lap("Apps");
         for (fd, image) in std::mem::take(&mut server.captures) {
             match &system {
                 Some(s) => s.capture(fd, image),
@@ -711,6 +718,7 @@ fn run() -> Result<(), String> {
             }
         }
 
+        watch.lap("Eingabe");
         let over_window = handle_actions(&mut desk, &mut server, now, &mut |desk, a| match a {
             Action::Launch(exec) => apps::launch(&exec),
             Action::Shot => desk.shot_begin(now_ms()),
@@ -820,6 +828,7 @@ fn run() -> Result<(), String> {
             drm.set_screen(false);
             // Die Antwort kommt erst nach dem Aufwachen (die Uhr der Frist steht solange)
             let answer = lsys::request("/run/lucent/init.sock", b"ruhe", 90_000).map(|b| String::from_utf8_lossy(&b).into_owned());
+            watch.woke();
             // Die Taste zum Wecken soll nicht im Passwortfeld landen
             wake_until = now_ms() + 700;
             desk.activity(now_ms());
@@ -843,6 +852,62 @@ fn run() -> Result<(), String> {
         }
         server.sync_hold(&desk);
         server.flush_all();
+        watch.lap("Aufträge");
+    }
+}
+
+/// Für die Fehlersuche: schreibt mit, wenn die Oberfläche hängt oder Bilder zu spät kommen,
+/// und woran es lag
+struct Watch {
+    woke: Instant,
+    last: Instant,
+    /// Längster Abschnitt seit dem Aufwachen
+    worst: (&'static str, Duration),
+    /// Zeit je Bild; Bilder, zu späte und das langsamste seit der letzten Meldung
+    budget: Duration,
+    frames: (u32, u32, Duration),
+    told: Instant,
+}
+
+impl Watch {
+    fn new(refresh: u32) -> Watch {
+        let now = Instant::now();
+        Watch { woke: now, last: now, worst: ("", Duration::ZERO), budget: Duration::from_secs(1) / refresh.max(30), frames: (0, 0, Duration::ZERO), told: now }
+    }
+
+    fn woke(&mut self) {
+        self.woke = Instant::now();
+        self.last = self.woke;
+        self.worst = ("", Duration::ZERO);
+    }
+
+    fn lap(&mut self, what: &'static str) {
+        let now = Instant::now();
+        let took = now - std::mem::replace(&mut self.last, now);
+        if took > self.worst.1 {
+            self.worst = (what, took);
+        }
+    }
+
+    fn turn(&mut self) {
+        let hung = self.woke.elapsed();
+        if hung > Duration::from_millis(100) {
+            eprintln!("lucent-shell: hing {} ms, davon {} ms {}", hung.as_millis(), self.worst.1.as_millis(), self.worst.0);
+        }
+    }
+
+    fn frame(&mut self, took: Duration) {
+        self.frames.0 += 1;
+        self.frames.2 = self.frames.2.max(took);
+        self.frames.1 += (took > self.budget) as u32;
+        // Höchstens jede halbe Minute eine Zeile, und nur, wenn etwas zu spät kam
+        if self.told.elapsed() > Duration::from_secs(30) {
+            if self.frames.1 > 0 {
+                eprintln!("lucent-shell: {} von {} Bildern zu spät, das langsamste brauchte {:.1} ms", self.frames.1, self.frames.0, self.frames.2.as_secs_f32() * 1000.0);
+            }
+            self.frames = (0, 0, Duration::ZERO);
+            self.told = Instant::now();
+        }
     }
 }
 
@@ -1060,6 +1125,7 @@ fn headless(args: &[String]) -> Result<(), String> {
         }
         let mut fds = vec![lsys::PollFd::new(0)];
         server.sync_x(&desk);
+        server.resize_tick();
         fds.extend(server.poll_fds());
         let timeout = if sim && (desk.has_damage() || server.has_pending_frames()) { 1 } else if animating || waiting || desk.has_damage() || server.has_pending_frames() { 16 } else { 200 };
         if lsys::poll(&mut fds, timeout).is_err() {

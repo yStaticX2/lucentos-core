@@ -445,8 +445,14 @@ fn write_clip(fd: i32, data: std::sync::Arc<Vec<u8>>) {
     });
 }
 
+/// So lange wartet eine neue Größe höchstens auf die Antwort der App
+const ANSWER_MS: u32 = 100;
+
 pub struct Server {
     pub listen_fd: i32,
+    /// Größen, auf die eine App noch nicht geantwortet hat: Fenster → (gesendet um ms, Art,
+    /// neueste noch nicht gesendete Größe)
+    asked: HashMap<u32, (u32, Tile, Option<(i32, i32)>)>,
     clients: Vec<Client>,
     serial: u32,
     /// Desktop-Fenster (auch Popups) → (Client, Oberfläche)
@@ -587,6 +593,7 @@ impl Server {
             scale: 1.0,
             spare: None,
             down: Vec::new(),
+            asked: HashMap::new(),
             gpu: None,
             released: Default::default(),
             next_dma: 0,
@@ -2050,6 +2057,9 @@ impl Server {
     fn update_window(&mut self, ci: usize, root: u32, desk: &mut Desktop, now: u64) {
         let cid = self.clients[ci].id;
         let composed = compose(&self.clients[ci], root, self.scale);
+        if let Some(w) = self.clients[ci].surf(root).and_then(|s| s.window).filter(|_| composed.is_some()) {
+            self.answered(w);
+        }
         let scale = self.scale;
         let c = &mut self.clients[ci];
         // Direkt gezeigt: erst das Bild holen, dann zusammensetzen (gpu_done kommt wieder her)
@@ -2235,8 +2245,37 @@ impl Server {
         }
     }
 
-    /// Neue Größe an die App melden (xdg_toplevel.configure).
+    /// Neue Größe an die App melden. Beim Ziehen am Rand kommt jede Mausbewegung hier an, die
+    /// App kann aber nur so schnell folgen, wie sie zeichnet. Bis sie geantwortet hat, wartet die
+    /// neueste Größe; sonst arbeitet sie einen Stau alter Größen ab und hinkt hinterher.
     pub fn configure(&mut self, win: u32, w: i32, h: i32, tile: Tile) {
+        let now = self.time();
+        if let Some(a) = self.asked.get_mut(&win).filter(|a| a.1 == tile && now < a.0 + ANSWER_MS) {
+            a.2 = Some((w, h));
+            return;
+        }
+        self.asked.insert(win, (now, tile, None));
+        self.configure_now(win, w, h, tile);
+    }
+
+    /// Die App hat ein neues Bild geliefert: jetzt die neueste Größe schicken
+    fn answered(&mut self, win: u32) {
+        if let Some((_, tile, Some((w, h)))) = self.asked.remove(&win) {
+            self.configure(win, w, h, tile);
+        }
+    }
+
+    /// Größen losschicken, auf deren Vorgänger keine Antwort kam. Antwort: ms bis zur nächsten Frist
+    pub fn resize_tick(&mut self) -> Option<i32> {
+        let now = self.time();
+        let late: Vec<u32> = self.asked.iter().filter(|(_, a)| now >= a.0 + ANSWER_MS).map(|(w, _)| *w).collect();
+        for w in late {
+            self.answered(w);
+        }
+        self.asked.values().filter(|a| a.2.is_some()).map(|a| (a.0 + ANSWER_MS).saturating_sub(now).max(1) as i32).min()
+    }
+
+    fn configure_now(&mut self, win: u32, w: i32, h: i32, tile: Tile) {
         let (w, h) = (self.lg(w), self.lg(h));
         let Some(&(cid, sid)) = self.windows.get(&win) else { return };
         let Some(ci) = self.ci(cid) else { return };
@@ -3442,6 +3481,42 @@ mod tests {
         got(&mut s, &mut app);
         s.key(7, 56, false);
         assert_eq!(got(&mut s, &mut app).iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), [(3, 4)]);
+    }
+
+    /// Beim Ziehen am Rand: nie mehr als eine offene Größe, und die letzte kommt immer an
+    #[test]
+    fn groesse_wartet_auf_die_app() {
+        use std::os::fd::IntoRawFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        for x in [&a, &b] {
+            x.set_nonblocking(true).unwrap();
+        }
+        let mut s = Server::on(-1, 1280, 800, 60);
+        let top = Surf { role: Role::Toplevel(Top { tl: 3, title: String::new(), app_id: String::new(), deco: None, deco_mode: 1, size: (0, 0), tile: Tile::Free, want_max: false, want_full: false }), xdg: Some(4), window: Some(7), ..Default::default() };
+        let objs = [(1, Obj::Display), (2, Obj::Surface(Box::new(top)))].into_iter().map(|(id, o)| (id, Ent { o, v: 4 })).collect();
+        s.clients.push(Client { id: 1, conn: Conn::new(a.into_raw_fd()), objs, dead: false, share: false, next_server_id: SERVER_ID_START });
+        s.windows.insert(7, (1, 2));
+        let mut app = Conn::new(b.into_raw_fd());
+        // Breiten, die bei der App ankommen (xdg_toplevel.configure)
+        let mut widths = |s: &mut Server| got(s, &mut app).into_iter().filter(|m| (m.0, m.1) == (3, 0)).map(|m| m.2[0]).collect::<Vec<_>>();
+        for w in 0..50 {
+            s.configure(7, 500 + w, 400, Tile::Free);
+        }
+        assert_eq!(widths(&mut s), [500]);
+        assert!(s.resize_tick().is_some_and(|ms| ms <= ANSWER_MS as i32));
+        s.answered(7);
+        assert_eq!(widths(&mut s), [549]);
+        s.answered(7);
+        assert!(widths(&mut s).is_empty() && s.resize_tick().is_none());
+        // Andocken wartet nicht
+        s.configure(7, 600, 400, Tile::Free);
+        s.configure(7, 640, 800, Tile::Left);
+        assert_eq!(widths(&mut s), [600, 640]);
+        // Antwortet die App nicht, geht es nach der Frist trotzdem weiter
+        s.configure(7, 700, 800, Tile::Left);
+        std::thread::sleep(std::time::Duration::from_millis(ANSWER_MS as u64 + 5));
+        s.resize_tick();
+        assert_eq!(widths(&mut s), [700]);
     }
 
     /// Bildschirm übertragen: erst fragen, dann Bild samt Zeiger, bei „Nein“ Schluss
