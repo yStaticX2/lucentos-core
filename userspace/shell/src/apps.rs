@@ -259,9 +259,24 @@ pub fn trim_logs() {
     }
 }
 
+/// Gibt es dieses Programm, und ist es ausführbar?
+fn runnable(cmd: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let ok = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if cmd.contains('/') {
+        return ok(cmd.as_ref());
+    }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| ok(&d.join(cmd))))
+}
+
 pub fn launch(exec: &str) {
     let mut parts = lucent_ui::argv::split(exec).into_iter();
     let Some(cmd) = parts.next() else { return };
+    // Rust wartet nach einem Fehlstart auf das Kind. Das gibt es nicht mehr, weil die Shell SIGCHLD
+    // ignoriert, und der ganze Desktop bräche ab.
+    if !runnable(&cmd) {
+        return eprintln!("lucent-shell: {exec} lässt sich nicht starten: Programm fehlt");
+    }
     let mut c = std::process::Command::new(cmd);
     c.args(parts).stdin(std::process::Stdio::null());
     if OWN_LOGS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -316,6 +331,12 @@ pub fn tell_look(look: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fehlende_programme_erkennen() {
+        assert!(runnable("/bin/sh") && runnable("sh"));
+        assert!(!runnable("/nirgends/app") && !runnable("gibt-es-nicht") && !runnable("/etc/passwd") && !runnable("/bin"));
+    }
 
     #[test]
     fn eigene_protokolle() {

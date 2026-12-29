@@ -424,6 +424,7 @@ fn run() -> Result<(), String> {
     let frame_ms = (1000 / drm.refresh.max(30)) as u64;
     let mut last_done = 0u64;
     let mut watch = Watch::new(drm.refresh);
+    let mut recorder = desktop::Recorder::default();
     loop {
         let now = now_ms();
         watch.turn();
@@ -457,7 +458,8 @@ fn run() -> Result<(), String> {
 
         let mut idle_frames = false;
         // Übertragung braucht die Bilder im Arbeitsspeicher
-        desk.no_scan = server.sharing();
+        recorder.check(&mut desk);
+        desk.no_scan = server.sharing() || recorder.on();
         let waiting = server.waits_for_image(&mut desk, now);
         desk.shot_resume(now);
         if waiting {
@@ -516,14 +518,20 @@ fn run() -> Result<(), String> {
         }
 
         watch.lap("Zeichnen");
+        let at = (desk.pointer.0 as i32, desk.pointer.1 as i32);
+        server.cap_changed |= std::mem::replace(&mut pointer_at, at) != at;
+        recorder.changed |= server.cap_changed;
+        let cur = drm.has_hw_cursor().then_some((&pointer.0, at.0 - pointer.1, at.1 - pointer.2));
+        if recorder.due(now) {
+            let film = desk.film(now);
+            recorder.frame(film.as_deref().or(shown.as_deref()).unwrap_or(&frame), cur, now);
+            watch.lap("Aufnahme");
+        }
         let sharing = server.share_tick(&mut desk, now);
-        if sharing {
-            let at = (desk.pointer.0 as i32, desk.pointer.1 as i32);
-            server.cap_changed |= std::mem::replace(&mut pointer_at, at) != at;
-            if server.share_due(now) {
-                let cur = (&pointer.0, at.0 - pointer.1, at.1 - pointer.2);
-                server.share_frame(shown.as_deref().unwrap_or(&frame), drm.has_hw_cursor().then_some(cur), now);
-            }
+        if !sharing {
+            server.cap_changed = false;
+        } else if server.share_due(now) {
+            server.share_frame(shown.as_deref().unwrap_or(&frame), cur, now);
         }
 
         // Fds: drm, input-hotplug, settings, clock, geräte…
@@ -548,6 +556,9 @@ fn run() -> Result<(), String> {
         }
         if sharing {
             timeout = if desk.has_damage() && !drm.flip_pending { 0 } else if timeout < 0 { 250 } else { timeout.min(250) };
+        }
+        if let Some(ms) = recorder.wait(now_ms()) {
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
         }
         // Falls das Hilfsprogramm nicht antwortet, trotzdem weitermachen
         if waiting || server.gpu_busy() {
@@ -727,6 +738,11 @@ fn run() -> Result<(), String> {
                     s.save_shot(img, name);
                 }
             }
+            Action::Record => {
+                if let Some(s) = &system {
+                    recorder.toggle(desk, now_ms(), s.recorded());
+                }
+            }
             Action::ControlOpened => {
                 if let Some(s) = &system {
                     s.refresh(desk);
@@ -817,8 +833,8 @@ fn run() -> Result<(), String> {
             // lucent-init startet den Desktop mit dem vorherigen Modus neu
             return Ok(());
         }
-        // Ein Video läuft: nicht abdunkeln, nicht ausschalten, nicht schlafen
-        if desk.idle_due(now_ms()) && server.awake(&desk) {
+        // Ein Video oder eine Aufnahme läuft: nicht abdunkeln, nicht ausschalten, nicht schlafen
+        if desk.idle_due(now_ms()) && (recorder.on() || server.awake(&desk)) {
             desk.activity(now_ms());
         }
         // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren
@@ -829,6 +845,7 @@ fn run() -> Result<(), String> {
             drm.set_screen(false);
         }
         if desk.sleep_due(now_ms()) {
+            recorder.stop();
             drm.set_screen(false);
             // Die Antwort kommt erst nach dem Aufwachen (die Uhr der Frist steht solange)
             let answer = lsys::request("/run/lucent/init.sock", b"ruhe", 90_000).map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -1074,6 +1091,7 @@ fn headless(args: &[String]) -> Result<(), String> {
     server.set_scale(s, &mut desk);
     server.record = true;
     let mut system = system::System::start(desk.levels());
+    let mut recorder = desktop::Recorder::default();
     eprintln!("lucent-shell: kopflos {w}x{h}, Wayland-Socket bereit");
     let mut frame = Image::new(w, h);
     let mut stdin_buf = String::new();
@@ -1084,7 +1102,8 @@ fn headless(args: &[String]) -> Result<(), String> {
         if let Some(s) = &system {
             s.listen(desk.listening());
         }
-        desk.no_scan = server.sharing();
+        recorder.check(&mut desk);
+        desk.no_scan = server.sharing() || recorder.on();
         let waiting = server.waits_for_image(&mut desk, now);
         desk.shot_resume(now);
         if waiting || sim && now < last_frame + tick {
@@ -1116,7 +1135,14 @@ fn headless(args: &[String]) -> Result<(), String> {
             server.frame_done();
             last_frame = now;
         }
-        if server.share_tick(&mut desk, now) && server.share_due(now) {
+        recorder.changed |= server.cap_changed;
+        if recorder.due(now) {
+            let film = desk.film(now);
+            recorder.frame(film.as_deref().unwrap_or(&frame), None, now);
+        }
+        if !server.share_tick(&mut desk, now) {
+            server.cap_changed = false;
+        } else if server.share_due(now) {
             let (px, hx, hy) = cursor::image(desk.cursor_shape(server.pointer_shape), "", 1.0, desk.pal.accent);
             let (x, y) = (desk.pointer.0 as i32 - hx, desk.pointer.1 as i32 - hy);
             server.share_frame(&frame, Some((&Image { w: 64, h: 64, px }, x, y)), now);
@@ -1132,6 +1158,7 @@ fn headless(args: &[String]) -> Result<(), String> {
         server.resize_tick();
         fds.extend(server.poll_fds());
         let timeout = if sim && (desk.has_damage() || server.has_pending_frames()) { 1 } else if animating || waiting || desk.has_damage() || server.has_pending_frames() { 16 } else { 200 };
+        let timeout = recorder.wait(now).map_or(timeout, |ms| timeout.min(ms));
         if lsys::poll(&mut fds, timeout).is_err() {
             continue;
         }
@@ -1216,6 +1243,11 @@ fn headless(args: &[String]) -> Result<(), String> {
             Action::ShotSave => {
                 if let (Some(s), Some((img, name))) = (&system, desk.shot_result()) {
                     s.save_shot(img, name);
+                }
+            }
+            Action::Record => {
+                if let Some(s) = &system {
+                    recorder.toggle(desk, now, s.recorded());
                 }
             }
             _ => {}

@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 29.12.2026
+- Bildschirmaufnahme: Super+Umschalt+R startet und beendet sie, im Kontrollzentrum gibt es dafür eine Kachel. In der Leiste läuft ein roter Punkt mit der Zeit mit, ein Klick darauf beendet die Aufnahme. Aufgenommen wird der ganze Bildschirm mit Ton, auf Wunsch auch das Mikrofon. Die Videos liegen in „Videos/Bildschirmaufnahmen“
+- Aus der App „Bilder“ wird die „Medienvorschau“: Sie zeigt jetzt auch Videos, mit Vollbild (F oder Doppelklick), Springen (←/→) und Lautstärke (↑/↓). Solange ein Video läuft, bleibt der Bildschirm an
+- Behoben: Fehlte das Programm hinter einem App-Eintrag, startete der ganze Desktop neu
 - Spiele bekommen einen eigenen Eintrag im Startmenü und im App-Register, sobald sie installiert sind: aus Steam, Heroic (Epic, GOG, Amazon) und Prism Launcher. Aus anderen Launchern, wenn sie eine Verknüpfung anlegen. Es dauert höchstens etwa eine Minute; deinstallierte Spiele verschwinden wieder
 - Fenster ziehen und in der Größe ändern läuft deutlich flüssiger, vor allem mit vielen offenen Fenstern. Auch die Maus in der Übersicht aller Fenster hängt nicht mehr hinterher
 - Schiebst du ein Fenster auf eine andere Arbeitsfläche, wechselst du direkt mit

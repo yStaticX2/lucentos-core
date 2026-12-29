@@ -21,7 +21,7 @@ const fn s(group: &'static str, id: &'static str, title: &'static str, pc: &'sta
 
 pub const GROUPS: [&str; 3] = ["Fenster", "System", "Arbeitsflächen"];
 
-pub const LIST: [Shortcut; 35] = [
+pub const LIST: [Shortcut; 36] = [
     s("Fenster", "close", "Fenster schließen", "alt+q", "super+q alt+q"),
     s("Fenster", "desktop", "Desktop zeigen, Fenster zur Seite", "alt+d", "alt+d"),
     s("Fenster", "switch", "Fenster wechseln", "alt+tab", "super+tab alt+tab"),
@@ -42,6 +42,7 @@ pub const LIST: [Shortcut; 35] = [
     s("System", "settings", "Einstellungen", "super+,", "super+,"),
     s("System", "lock", "Sperren", "super+l", "super+ctrl+q"),
     s("System", "shot", "Bildschirmfoto", "print", "print"),
+    s("System", "record", "Bildschirmaufnahme starten und beenden", "super+shift+r", "super+shift+5"),
     s("Arbeitsflächen", "ws1", "Arbeitsfläche 1", "alt+1 super+1", "ctrl+1"),
     s("Arbeitsflächen", "ws2", "Arbeitsfläche 2", "alt+2 super+2", "ctrl+2"),
     s("Arbeitsflächen", "ws3", "Arbeitsfläche 3", "alt+3 super+3", "ctrl+3"),

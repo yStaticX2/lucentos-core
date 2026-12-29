@@ -1,7 +1,7 @@
 //! Verbindung des Kontrollzentrums zum System: Bluetooth, Tonausgabe, Helligkeit und
 //! Wiedergabe. Alles Langsame läuft in eigenen Fäden; die Ergebnisse wecken die Hauptschleife.
 
-use crate::desktop::{Action, Desktop, Levels, Media};
+use crate::desktop::{Action, Desktop, Levels, Media, Outcome};
 use lsys::dbus::{self, V};
 use lucent_ui::canvas::Image;
 use std::collections::HashMap;
@@ -23,6 +23,8 @@ enum Event {
     Clip(Arc<Vec<u8>>, Option<Image>),
     /// Bildschirmfoto gespeichert (PNG und kleine Vorschau)
     Shot(Result<(Arc<Vec<u8>>, Image, String), String>),
+    /// Bildschirmaufnahme zu Ende
+    Record(Outcome),
 }
 
 #[derive(Clone)]
@@ -88,7 +90,7 @@ fn running(name: &str) -> bool {
 }
 
 /// Neue Datei schreiben, nie eine vorhandene überschreiben: „Name (2).png“. Antwort: der Name
-fn write_new(dir: &std::path::Path, name: &str, data: &[u8]) -> std::io::Result<String> {
+pub fn write_new(dir: &std::path::Path, name: &str, data: &[u8]) -> std::io::Result<String> {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     for n in 1.. {
         let name = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
@@ -202,6 +204,12 @@ impl System {
         });
     }
 
+    /// Nimmt das Ergebnis einer Bildschirmaufnahme entgegen
+    pub fn recorded(&self) -> impl FnOnce(Outcome) + Send + 'static {
+        let out = self.out.clone();
+        move |r| out.send(Event::Record(r))
+    }
+
     /// Kopiertes aus der App lesen (höchstens 16 MB, höchstens 3 s ohne neue Daten)
     pub fn capture(&self, fd: i32, image: bool) {
         use std::os::fd::FromRawFd;
@@ -288,6 +296,7 @@ impl System {
                     desk.notify("files", "Bildschirmfoto gespeichert", &name, now);
                 }
                 Event::Shot(Err(e)) => desk.notify("files", "Bildschirmfoto nicht gespeichert", &e, now),
+                Event::Record(r) => desk.recorded(r, now),
                 Event::Clip(data, thumb) => {
                     desk.actions.push(Action::Clip(data.clone(), thumb.is_some(), false));
                     desk.clip_add(data, thumb);

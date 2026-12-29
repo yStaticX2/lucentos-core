@@ -1,3 +1,21 @@
+# Beta v0.13.0: Medienvorschau und Bildschirmaufnahme (29.12.2026)
+
+- Beides braucht `ffmpeg` im Arch-Container (in `TOOLS` von `lucent-box`, kommt beim Einrichten und beim nächsten Aktualisieren mit). Fehlt es, führt ein Knopf zum Installieren.
+- Medienvorschau: `apps/src/media.rs` (Oberfläche, vorher `pictures.rs`) und `apps/src/video.rs` (Abspieler). `ffmpeg` liefert Rohbilder über eine Pipe, ein zweites den Ton für `pw-cat`;
+  das Bild folgt dem Ton. Eigene Apps können Vollbild, Zeiger ausblenden und den Bildschirm wach halten (`zwp_idle_inhibit_manager_v1`, auch für fremde Apps).
+- Bildschirmaufnahme: `shell/src/record.rs`. Die Hauptschleife kopiert höchstens 60-mal je Sekunde das fertige Bild in einen Vorrat aus drei Bildern, ein Faden schreibt sie an `ffmpeg`
+  (`h264_vaapi`, sonst `libx264`). Kommt `ffmpeg` nicht nach, fehlen Bilder in der Aufnahme, nie auf dem Schirm. Eine MP4-Datei von Anfang an (`hybrid_fragmented`): Nach einem Abbruch
+  bleibt sie bis auf etwa die letzte Sekunde abspielbar. Dafür keine B-Bilder, sonst schreibt `ffmpeg` 9.1 oft erst am Ende.
+- Im Vollbild kommt das Bild des Spiels direkt in die Aufnahme (`Desktop::film`), Mitteilungen davor also nicht. Sperren, Ruhemodus und unter 500 MB freier Platz beenden sie.
+- Kosten: Solange aufgenommen wird, geht ein Vollbildspiel nicht direkt aus dem Grafikspeicher auf den Schirm. Gemessen kopflos mit 1920x1080 und gedachten 165 Hz: Shell 0 → 25 %,
+  `lucent-gpu` 0 → 10 %, `ffmpeg` 7 % eines Kerns, die Bildrate blieb bei 165.
+- Ton und Bild lagen im Test 0 bis 19 ms auseinander. Der Ton wird um 30 ms verschoben, weil er vor den Lautsprechern abgegriffen wird.
+- Absturz behoben: `apps::launch` prüft vorher, ob es das Programm gibt. Rust brach sonst nach einem Fehlstart die ganze Shell ab, weil sie SIGCHLD ignoriert.
+- Weggelassen: einzelnes Fenster oder Bereich aufnehmen, Schnitt, Streaming, HDR-Farben. Bei mehreren Grafikkarten nimmt die Aufnahme immer die erste (`renderD128`).
+- Offen: alles am echten PC, vor allem Aufnahme in einem Vollbildspiel, echtes Mikrofon, Bluetooth-Kopfhörer, Verhalten bei vollem Datenträger, Rückfall auf `libx264`.
+
+---
+
 # Beta v0.12.0: Flüssigere Fenster, Spiele als eigene Apps (29.12.2026)
 
 - Ruckeln, Ursache: Jede Bewegung zeichnete alle Glasfenster unter dem vordersten neu, die Übersicht auch Verdecktes, und scharfe Vorschaubilder (bis 20 ms) entstanden im Hauptfaden.

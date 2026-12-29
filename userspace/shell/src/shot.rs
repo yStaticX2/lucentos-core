@@ -119,10 +119,15 @@ impl Desktop {
 
     /// Fertiges Foto und Dateiname
     pub fn shot_result(&mut self) -> Option<(Image, String)> {
+        let (img, what) = self.shot_done.take()?;
+        Some((img, format!("{what} {}.png", self.stamp())))
+    }
+
+    /// Datum und Uhrzeit für einen Dateinamen
+    pub(super) fn stamp(&self) -> String {
         let t = now_unix();
         let d = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
-        let (img, what) = self.shot_done.take()?;
-        Some((img, format!("{what} {}-{:02}-{:02} {:02}.{:02}.{:02}.png", d.year, d.month, d.day, d.hour, d.minute, d.second)))
+        format!("{}-{:02}-{:02} {:02}.{:02}.{:02}", d.year, d.month, d.day, d.hour, d.minute, d.second)
     }
 
     /// Das Fenster, von dem in `r` am meisten zu sehen ist (Menüs zählen zu ihrem Fenster)
@@ -143,7 +148,7 @@ impl Desktop {
     }
 
     /// Was in `r` zu sehen ist, als Anfang des Dateinamens
-    fn shown_name(&self, r: Rect, kind: Taken) -> String {
+    pub(super) fn shown_name(&self, r: Rect, kind: Taken) -> String {
         let win = self.main_window(r);
         let app = win.map(|w| clean(self.apps.iter().find(|a| a.matches(&w.app_id)).map_or(&w.title, |a| &a.name))).filter(|n| !n.is_empty());
         let app = app.unwrap_or_else(|| if win.is_some() { "Fenster" } else { "Desktop" }.into());

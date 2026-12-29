@@ -29,6 +29,10 @@ pub use control::Media;
 mod clip;
 #[path = "shot.rs"]
 mod shot;
+/// Bildschirmaufnahme
+#[path = "record.rs"]
+mod record;
+pub use record::{Outcome, Recorder};
 #[path = "splash.rs"]
 mod splash;
 #[path = "dock.rs"]
@@ -120,6 +124,8 @@ pub enum Action {
     /// Bildschirmfoto: auswählen lassen / fertiges Bild speichern
     Shot,
     ShotSave,
+    /// Bildschirmaufnahme starten oder beenden
+    Record,
     /// Kontrollzentrum geöffnet: Stand der Geräte holen
     ControlOpened,
 }
@@ -250,6 +256,8 @@ enum BarKind {
     Trash,
     /// Was gerade abgespielt wird
     Media,
+    /// Laufende Bildschirmaufnahme
+    Record,
     /// Knopf für das App-Register (links im Dock)
     Register,
 }
@@ -340,6 +348,8 @@ pub struct Desktop {
     pub no_scan: bool,
     /// Bildschirmfoto wartet auf das Bild aus dem Grafikspeicher
     shot_wait: bool,
+    /// Laufende Bildschirmaufnahme: Beginn (ms) und die Sekunden, die in der Leiste stehen
+    pub recording: Option<(u64, u64)>,
     cursor_img: Option<Image>,
     bar_hover: Option<usize>,
     /// Symbole in Leiste und Dock auf dem Weg an ihren Platz
@@ -524,6 +534,7 @@ impl Desktop {
             sw_cursor: false,
             no_scan: false,
             shot_wait: false,
+            recording: None,
             cursor_img: None,
             bar_hover: None,
             slide_bar: Slide::default(),
@@ -941,6 +952,11 @@ impl Desktop {
                 }
             }
         }
+        // Eine laufende Aufnahme steht immer da, am liebsten vor der Uhr
+        if let Some(w) = self.record_width(k) {
+            let i = kinds.iter().position(|k| k.0 == BarKind::Clock).unwrap_or(kinds.len());
+            kinds.insert(i, (BarKind::Record, w));
+        }
         // Trennstriche nicht doppelt und nicht am Rand
         let mut cleaned: Vec<(BarKind, i32)> = Vec::new();
         for k in kinds {
@@ -978,7 +994,7 @@ impl Desktop {
         let gap = self.bpx(2.0, k);
         if self.bar_full() {
             // Links Logo, Arbeitsflächen und Apps; rechts Status und Uhr
-            let right = |k: &BarKind| matches!(k, BarKind::Media | BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
+            let right = |k: &BarKind| matches!(k, BarKind::Media | BarKind::Record | BarKind::Tray | BarKind::Clipboard | BarKind::Control | BarKind::Clock | BarKind::Search | BarKind::Power);
             let trim = |mut v: Vec<(BarKind, i32)>| {
                 while v.first().is_some_and(|l| l.0 == BarKind::Sep) {
                     v.remove(0);
@@ -1118,6 +1134,7 @@ impl Desktop {
                     self.icons.draw(cv, Icon::Clipboard, r.x + (r.w - sz) / 2, cy - sz / 2, sz, self.pal.text);
                 }
                 BarKind::Media => self.draw_media_module(cv, r, self.pal.text, k),
+                BarKind::Record => self.draw_record(cv, r, self.pal.text, k),
                 BarKind::Tray => {
                     let sz = self.bpx(15.0, k);
                     let open = matches!(self.overlay, Overlay::Quick { kind: QuickKind::Apps, .. });
@@ -2316,6 +2333,11 @@ impl Desktop {
 
     /// Ist nur dieses eine Fenster zu sehen (Vollbild, nichts davor)?
     fn alone(&self, now: u64) -> Option<&Window> {
+        self.bare(now).filter(|_| self.notes.list.is_empty())
+    }
+
+    /// Vollbild, davor höchstens Mitteilungen
+    fn bare(&self, now: u64) -> Option<&Window> {
         let w = self.covering(now)?;
         let alone = self.shot.is_none()
             && self.lock.is_none()
@@ -2324,7 +2346,6 @@ impl Desktop {
             && self.switcher.is_none()
             && !self.asking()
             && !self.news_open()
-            && self.notes.list.is_empty()
             && self.snap.is_none()
             && self.dim.value(now) <= 0.001
             && !self.windows.iter().any(|p| p.popup.is_some() && p.ws == self.ws);
@@ -2370,6 +2391,11 @@ impl Desktop {
     /// den gezeichneten Desktop direkt in den Bildschirmpuffer.
     pub fn direct(&self, now: u64) -> Option<Rc<Image>> {
         self.alone(now)?.content.clone().filter(|c| (c.w, c.h) == (self.w, self.h))
+    }
+
+    /// Dasselbe für die Bildschirmaufnahme: Mitteilungen vor dem Spiel kommen nicht mit aufs Bild
+    pub fn film(&self, now: u64) -> Option<Rc<Image>> {
+        self.bare(now)?.content.clone().filter(|c| (c.w, c.h) == (self.w, self.h))
     }
 
     /// Rahmen, wie er gerade zu sehen ist (während einer Größenanimation dazwischen)
@@ -3734,14 +3760,14 @@ impl Desktop {
         if pressed {
             let geo = self.notes_geo();
             if let Some(id) = self.notes.hit(&geo, self.pointer.0 as i32, self.pointer.1 as i32, now) {
-                let app = self.notes.list.iter().find(|n| n.id == id).map(|n| n.app.clone()).unwrap_or_default();
+                let (app, body) = self.notes.list.iter().find(|n| n.id == id).map(|n| (n.app.clone(), n.body.clone())).unwrap_or_default();
                 self.notes.dismiss(id, now);
                 self.notes.history.retain(|n| n.id != id);
                 self.notes.unread = self.notes.unread.min(self.notes.history.len());
                 self.add_damage(geo.area());
                 self.bar_changed();
                 if code == 0x110 {
-                    self.note_open(&app, now);
+                    self.note_open(&app, &body, now);
                 }
                 return;
             }
@@ -3894,6 +3920,7 @@ impl Desktop {
                         self.open_quick(QuickKind::Control, now);
                     }
                 }
+                BarKind::Record => self.actions.push(Action::Record),
                 BarKind::Control => self.open_quick(QuickKind::Control, now),
                 BarKind::Tray => self.open_quick(QuickKind::Apps, now),
                 BarKind::Workspaces => {
@@ -4163,6 +4190,7 @@ impl Desktop {
             "settings" => start(self, "/bin/lucent-settings"),
             "files" => start(self, "/bin/lucent-files"),
             "lock" => self.actions.push(Action::Lock),
+            "record" => self.actions.push(Action::Record),
             _ => {
                 let n = match &id[2..] {
                     "-" => self.ws.wrapping_sub(1),
@@ -4492,7 +4520,7 @@ impl Desktop {
             1 => self.idle_at("power.screen_off_after"),
             _ => None,
         };
-        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.overview_deadline(), self.live_deadline(), self.player_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
+        [self.notes.next_deadline(), idle, self.idle_at("power.sleep_after"), self.sleep_at, self.control_deadline(), self.record_deadline(), self.overview_deadline(), self.live_deadline(), self.player_deadline(), self.auto_full.map(|f| f.1)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Ruhezustand
@@ -4547,6 +4575,7 @@ impl Desktop {
     /// Prüft die Ruhezeiten. Gibt true zurück, wenn der Bildschirm jetzt ausgehen soll.
     pub fn idle_tick(&mut self, now: u64) -> bool {
         self.control_tick(now);
+        self.record_tick(now);
         if self.last_input == 0 {
             self.last_input = now;
         }

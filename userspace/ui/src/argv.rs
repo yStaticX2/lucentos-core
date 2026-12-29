@@ -33,6 +33,22 @@ pub fn join<S: AsRef<str>>(words: &[S]) -> String {
     words.iter().map(quote).collect::<Vec<_>>().join(" ")
 }
 
+/// Programm aus dem Arch-Container (`env` geht auch); in Tests läuft alles schon darin
+pub fn tool(name: &str) -> std::process::Command {
+    let boxed = std::path::Path::new("/bin/lucent-box").exists();
+    let mut c = std::process::Command::new(if boxed { "/bin/lucent-box".into() } else { format!("/usr/bin/{name}") });
+    if boxed {
+        c.args(["run", name]);
+    }
+    c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c
+}
+
+/// Ist dieses Programm im Container installiert?
+pub fn has_tool(name: &str) -> bool {
+    ["/data/arch/usr/bin", "/usr/bin"].iter().any(|d| std::path::Path::new(d).join(name).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

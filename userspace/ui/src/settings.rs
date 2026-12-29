@@ -75,6 +75,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // 0 = nie von selbst
     ("power.sleep_after", "0"),
     ("notifications.dnd", "false"),
+    // Bildschirmaufnahme mit Mikrofon
+    ("record.mic", "false"),
     // arch = bash aus dem Arch-Container (alle Arch-Befehle), fish = fish von dort, eigene = lsh
     ("term.program", "arch"),
     // Terminal: Schriftgröße (px), Innenabstand (px), Farben und Deckkraft des Hintergrunds

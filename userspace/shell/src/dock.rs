@@ -376,6 +376,11 @@ impl Desktop {
                 m => parts.extend(lucent_ui::settings::spacer(m).map(|w| (Some(BarKind::Space), self.px(w as f32)))),
             }
         }
+        // Eine laufende Aufnahme steht immer da, am liebsten vor der Uhr
+        if let Some(w) = self.record_width(1.0) {
+            let i = parts.iter().position(|p| p.0 == Some(BarKind::Clock)).unwrap_or(parts.len());
+            parts.insert(i, (Some(BarKind::Record), w));
+        }
         let (start, end) = (self.px(8.0), self.w - self.px(6.0));
         let free = (end - start - parts.iter().map(|p| p.1).sum::<i32>()).max(0);
         let flex: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].0.is_none()).collect();
@@ -472,6 +477,7 @@ impl Desktop {
                     self.icons.draw(cv, if it.kind == BarKind::Search { Icon::Search } else { Icon::Power }, mid(sz).0, mid(sz).1, sz, ink);
                 }
                 BarKind::Media => self.draw_media_module(cv, r, ink, 1.0),
+                BarKind::Record => self.draw_record(cv, r, ink, 1.0),
                 BarKind::Sep => cv.fill_rect(Rect::new(r.x + r.w / 2, cy - self.px(7.0), self.px(1.0).max(1), self.px(14.0)), ink.mul_alpha(0.3)),
                 BarKind::Workspaces => {
                     for n in 0..WORKSPACES {

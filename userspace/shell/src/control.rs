@@ -76,6 +76,8 @@ enum Cc {
     Outputs,
     Dnd,
     Dark,
+    Record,
+    Mic,
 }
 
 struct Geo {
@@ -86,6 +88,8 @@ struct Geo {
     volume: Rect,
     dnd: Rect,
     dark: Rect,
+    record: Rect,
+    mic: Rect,
 }
 
 /// Schlüssel für die Höhe einer Unterseite in `ease`
@@ -105,8 +109,8 @@ impl Control {
 
 impl Desktop {
     pub(super) fn control_size(&self) -> (i32, i32) {
-        // zwei Kacheln, zwei Regler, zwei Schalter und fünf Lücken
-        (self.px(352.0), self.px(58.0) * 3 + self.px(68.0) * 2 + self.px(10.0) * 4)
+        // zwei Kacheln, zwei Regler, zwei Reihen Schalter und die Lücken
+        (self.px(352.0), self.px(58.0) * 4 + self.px(68.0) * 2 + self.px(10.0) * 5)
     }
 
     fn control_geo(&self, r: Rect) -> Geo {
@@ -115,6 +119,7 @@ impl Desktop {
         let x2 = r.x + half + g;
         let y3 = r.y + 2 * (h + g);
         let y5 = y3 + 2 * (sh + g);
+        let y6 = y5 + h + g;
         Geo {
             wifi: Rect::new(r.x, r.y, half, h),
             bt: Rect::new(r.x, r.y + h + g, half, h),
@@ -123,6 +128,8 @@ impl Desktop {
             volume: Rect::new(r.x, y3 + sh + g, r.w, sh),
             dnd: Rect::new(r.x, y5, half, h),
             dark: Rect::new(x2, y5, r.right() - x2, h),
+            record: Rect::new(r.x, y6, half, h),
+            mic: Rect::new(x2, y6, r.right() - x2, h),
         }
     }
 
@@ -178,6 +185,11 @@ impl Desktop {
         }
         v.push((g.dnd, Cc::Dnd));
         v.push((g.dark, Cc::Dark));
+        v.push((g.record, Cc::Record));
+        // Das Mikrofon zählt ab dem Start der nächsten Aufnahme
+        if self.recording.is_none() {
+            v.push((g.mic, Cc::Mic));
+        }
         v
     }
 
@@ -215,6 +227,14 @@ impl Desktop {
             Cc::Outputs => self.open_quick(QuickKind::Sound, now),
             Cc::Dnd => self.flip_setting("notifications.dnd", "true", "false"),
             Cc::Dark => self.flip_setting("appearance.scheme", "light", "dark"),
+            Cc::Mic => self.flip_setting("record.mic", "true", "false"),
+            Cc::Record => {
+                self.actions.push(Action::Record);
+                if self.recording.is_none() {
+                    // Sonst wäre zuerst das Kontrollzentrum zu sehen
+                    self.close_overlay(now);
+                }
+            }
         }
         self.overlay_damage();
     }
@@ -309,7 +329,7 @@ impl Desktop {
 
     // ------------------------------------------------------------ Meldungen des Systems
 
-    fn control_changed(&mut self) {
+    pub(super) fn control_changed(&mut self) {
         if self.quick_kind().is_some_and(|k| k != QuickKind::Apps) {
             self.overlay_damage();
         }
@@ -422,6 +442,11 @@ impl Desktop {
         self.tile(cv, 2, g.dnd, Icon::Moon, "Nicht stören", if dnd { "Ein" } else { "Aus" }, dnd, (hot == Some(Cc::Dnd), false));
         let dark = pal.dark;
         self.tile(cv, 3, g.dark, Icon::Contrast, "Dunkel", if dark { "Ein" } else { "Aus" }, dark, (hot == Some(Cc::Dark), false));
+
+        let live = self.record_label();
+        self.tile(cv, 6, g.record, Icon::Record, "Aufnahme", live.as_deref().unwrap_or("Bildschirm"), live.is_some(), (hot == Some(Cc::Record), false));
+        let mic = self.settings.bool("record.mic");
+        self.tile(cv, 7, g.mic, Icon::Mic, "Mit Mikrofon", if mic { "Ein" } else { "Aus" }, mic, (hot == Some(Cc::Mic), false));
 
         // Regler
         let b = self.control.bright;
@@ -590,7 +615,7 @@ impl Desktop {
             t.iter_mut().for_each(|a| a.go(1.0, now, ms, anim::SPRING));
             t
         } else {
-            (0..5).map(|i| Anim::new(0.0, 1.0, 0.0, now + i * gap, ms, anim::SPRING)).collect()
+            (0..6).map(|i| Anim::new(0.0, 1.0, 0.0, now + i * gap, ms, anim::SPRING)).collect()
         };
     }
 
@@ -598,7 +623,7 @@ impl Desktop {
     pub(super) fn control_vanish(&mut self, now: u64) {
         let ms = self.anim_ms(220);
         if self.control.tiles.is_empty() {
-            self.control.tiles = vec![Anim::fixed(1.0); 5];
+            self.control.tiles = vec![Anim::fixed(1.0); 6];
         }
         self.control.tiles.iter_mut().for_each(|a| a.go(0.0, now, ms, anim::EXIT));
     }
@@ -703,9 +728,9 @@ impl Desktop {
     }
 
     /// Scheiben und ihre Reihenfolge beim Auftauchen
-    fn control_tiles(&self, r: Rect) -> [(Rect, i32); 7] {
+    fn control_tiles(&self, r: Rect) -> [(Rect, i32); 9] {
         let g = self.control_geo(r);
-        [(g.wifi, 0), (g.media, 0), (g.bt, 1), (g.bright, 2), (g.volume, 3), (g.dnd, 4), (g.dark, 4)]
+        [(g.wifi, 0), (g.media, 0), (g.bt, 1), (g.bright, 2), (g.volume, 3), (g.dnd, 4), (g.dark, 4), (g.record, 5), (g.mic, 5)]
     }
 
     /// Inhalt einer Seite auf durchsichtigem Grund

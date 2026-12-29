@@ -1,6 +1,7 @@
 //! Videos abspielen. Lesen und Entschlüsseln übernimmt `ffmpeg` aus dem Arch-Container; hier
 //! kommen fertige Bilder und Töne an, laufen im Takt und gehen an Fenster und `pw-cat`.
 
+use lucent_ui::argv::{has_tool, tool};
 use lucent_ui::canvas::Image;
 use lucent_ui::json::Json;
 use std::io::{Read, Write};
@@ -21,20 +22,9 @@ const LAG: f64 = 0.075;
 const FPS: f64 = 60.0;
 const DOTS: f64 = 1920.0 * 1080.0;
 
-/// Programm aus dem Container; in Tests läuft diese App schon darin
-fn tool(name: &str) -> Command {
-    let direct = Path::new("/usr/bin").join(name);
-    let mut c = if direct.exists() { Command::new(direct) } else { Command::new("/bin/lucent-box") };
-    if c.get_program() == "/bin/lucent-box" {
-        c.args(["run", name]);
-    }
-    c.stdin(Stdio::null()).stderr(Stdio::null());
-    c
-}
-
 /// Ist der Baustein für Videos installiert?
 pub fn ready() -> bool {
-    ["/data/arch/usr/bin/ffmpeg", "/usr/bin/ffmpeg"].iter().any(|p| Path::new(p).exists())
+    has_tool("ffmpeg")
 }
 
 /// Puffer einer Pipe einstellen (F_SETPIPE_SZ)

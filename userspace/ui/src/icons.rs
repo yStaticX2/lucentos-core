@@ -76,6 +76,9 @@ pub enum Icon {
     Drive,
     Eye,
     Star,
+    /// Bildschirmaufnahme
+    Record,
+    Mic,
 }
 
 enum Layer {
@@ -160,6 +163,8 @@ fn layers(icon: Icon) -> Vec<Layer> {
             Circle(7.75, 7.75, 1.9),
             Circle(16.25, 16.75, 1.9),
         ],
+        Icon::Record => vec![Stroke("M12 3.5a8.5 8.5 0 0 1 0 17a8.5 8.5 0 0 1 0-17z", 1.8), Circle(12.0, 12.0, 4.4)],
+        Icon::Mic => vec![Stroke("M12 3.5a3 3 0 0 1 3 3v4.5a3 3 0 0 1-6 0V6.5a3 3 0 0 1 3-3zM5.8 11a6.2 6.2 0 0 0 12.4 0M12 17.2v3.3M8.8 20.5h6.4", 1.8)],
         Icon::Clipboard => vec![Stroke("M9 5H6.5v16h11V5H15M9 3.5h6v3.5H9zM9.5 12h5M9.5 16h5", 1.7)],
         Icon::Sun => vec![Circle(12.0, 12.0, 4.2), Stroke("M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8", 2.0)],
         Icon::Contrast => vec![Stroke("M12 3.5a8.5 8.5 0 0 1 0 17a8.5 8.5 0 0 1 0-17z", 1.8), Fill("M12 3.5a8.5 8.5 0 0 1 0 17z", None)],

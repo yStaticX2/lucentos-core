@@ -429,7 +429,7 @@ fn search_aur(terms: &[String]) {
 
 /// Programme, die zum Betrieb des Desktops gehören: SVG-Symbole, Befehle vervollständigen,
 /// die üblichen Werkzeuge einer Arch-Installation
-const TOOLS: [&str; 14] = ["librsvg", "bash-completion", "man-db", "man-pages", "nano", "vim", "less", "which", "wget", "openssh", "unzip", "rsync", "htop", "fastfetch"];
+const TOOLS: [&str; 15] = ["ffmpeg", "librsvg", "bash-completion", "man-db", "man-pages", "nano", "vim", "less", "which", "wget", "openssh", "unzip", "rsync", "htop", "fastfetch"];
 
 /// Die Kommandozeile im Terminal: bash wie in Arch, mit dem Prompt von VitreOS
 const BASHRC: &str = r#"# Von lucent-box (eigene Einstellungen gehören in ~/.bashrc, die zuletzt gelesen wird)

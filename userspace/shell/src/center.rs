@@ -153,10 +153,10 @@ impl Desktop {
                 }
             }
             Spot::Card(id) => {
-                let app = self.notes.history.iter().find(|n| n.id == id).map(|n| n.app.clone());
+                let note = self.notes.history.iter().find(|n| n.id == id).map(|n| (n.app.clone(), n.body.clone())).unwrap_or_default();
                 self.notes.history.retain(|n| n.id != id);
                 self.close_overlay(now);
-                self.note_open(app.as_deref().unwrap_or(""), now);
+                self.note_open(&note.0, &note.1, now);
             }
         }
         let max = self.center_max();
@@ -167,8 +167,11 @@ impl Desktop {
     }
 
     /// Mitteilung angeklickt: die App dazu zeigen
-    pub(super) fn note_open(&mut self, app: &str, now: u64) {
+    pub(super) fn note_open(&mut self, app: &str, body: &str, now: u64) {
+        let film = record::folder().join(body);
         match app {
+            // Fertige Aufnahme: gleich ansehen
+            "bilder" if !body.contains('/') && film.is_file() => self.actions.push(Action::Launch(lucent_ui::argv::join(&["/bin/lucent-apps", "bilder", &film.to_string_lossy()]))),
             "update" => self.actions.push(Action::Launch("/bin/lucent-settings about".into())),
             _ => {
                 if let Some(a) = self.note_app(app).map(|a| self.apps[a].clone()) {
