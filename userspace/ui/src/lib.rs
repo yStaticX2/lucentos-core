@@ -21,6 +21,7 @@ pub mod glass;
 pub mod icons;
 pub mod keymap;
 pub mod pack;
+pub mod par;
 pub mod path;
 pub mod inflate;
 pub mod jpeg;

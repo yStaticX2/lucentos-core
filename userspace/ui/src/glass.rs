@@ -5,7 +5,7 @@
 //! weichgezeichneten Inhalten sieht man den Unterschied nicht.
 
 use crate::canvas::{lerp_px, Canvas, Color, Image, Paint, RRect, Rect};
-use crate::rows;
+use crate::{par, rows};
 use crate::theme::{GlassMode, Palette};
 
 const DOWN: i32 = 4;
@@ -93,64 +93,66 @@ fn liquid(cv: &mut Canvas, full: Rect, radius: f32, smooth: bool, pal: &Palette,
     let cells: Vec<Bevel> = (0..=ch).flat_map(|j| (0..=cw).map(move |i| (i, j))).map(|(i, j)| Bevel::at(&shape, full, i, j, band, reach, shine)).collect();
 
     let w = soft.w as usize;
-    let mut line = vec![0u32; w];
-    let mut wide = vec![0u32; (w + 1) * 4];
-    let mut body = vec![0u32; r.w as usize];
-    for py in r.y..r.bottom() {
-        // Weiche Mitte, getönt, mit ganz schwachem Lichtschein von oben
-        let oy = (py - src.y + DOWN / 2) as usize;
-        let (k, t) = (oy / DOWN as usize, [32, 96, 160, 224][oy % DOWN as usize]);
-        let (a, b) = (k.saturating_sub(1).min(soft.h as usize - 1), k.min(soft.h as usize - 1));
-        rows::mix(&mut line, &soft.px[a * w..(a + 1) * w], &soft.px[b * w..(b + 1) * w], t);
-        rows::expand4(&mut wide, &line);
-        let from = (r.x - src.x + DOWN / 2) as usize;
-        let base = &wide[from..from + r.w as usize];
-        let v = ((py - full.y) as f32 + 0.5) / full.h as f32;
-        let sheen = Color::WHITE.with_alpha((0.5 - v).max(0.0) * 0.16 * shine).premul();
-        let sk = 256 - (sheen >> 24);
-        rows::tint(&mut body, base, tp, ta, sheen, sk);
+    let stride = cv.stride as usize;
+    par::bands(cv.px, stride, r.y..r.bottom(), 4 * r.w as usize, |ys, px| {
+        let mut line = vec![0u32; w];
+        let mut wide = vec![0u32; (w + 1) * 4];
+        let mut body = vec![0u32; r.w as usize];
+        for (py, out) in ys.zip(px.chunks_mut(stride)) {
+            // Weiche Mitte, getönt, mit ganz schwachem Lichtschein von oben
+            let oy = (py - src.y + DOWN / 2) as usize;
+            let (k, t) = (oy / DOWN as usize, [32, 96, 160, 224][oy % DOWN as usize]);
+            let (a, b) = (k.saturating_sub(1).min(soft.h as usize - 1), k.min(soft.h as usize - 1));
+            rows::mix(&mut line, &soft.px[a * w..(a + 1) * w], &soft.px[b * w..(b + 1) * w], t);
+            rows::expand4(&mut wide, &line);
+            let from = (r.x - src.x + DOWN / 2) as usize;
+            let base = &wide[from..from + r.w as usize];
+            let v = ((py - full.y) as f32 + 0.5) / full.h as f32;
+            let sheen = Color::WHITE.with_alpha((0.5 - v).max(0.0) * 0.16 * shine).premul();
+            let sk = 256 - (sheen >> 24);
+            rows::tint(&mut body, base, tp, ta, sheen, sk);
 
-        let row = (py * cv.stride) as usize;
-        let (top, bottom) = (py - full.y, full.bottom() - 1 - py);
-        let cells = &cells[(top.min(bottom).min(ch) * (cw + 1)) as usize..][..(cw + 1) as usize];
-        let down = top > bottom;
-        // Mitte der Zeile am Stück, wenn sie ganz im Inneren liegt
-        let (mut a, mut b) = (r.right(), r.right());
-        if cells[cw as usize].plain {
-            let n = cells.iter().rposition(|c| !c.plain).map_or(0, |i| i as i32 + 1);
-            a = (full.x + n).clamp(r.x, r.right());
-            b = (full.right() - n).clamp(a, r.right());
-            cv.px[row + a as usize..row + b as usize].copy_from_slice(&body[(a - r.x) as usize..(b - r.x) as usize]);
-        }
-        let yy = (2 * (py - src.y) + 1) * 64 - 128;
-        for px in (r.x..a).chain(b..r.right()) {
-            let (left, right) = (px - full.x, full.right() - 1 - px);
-            let e = &cells[left.min(right).min(cw) as usize];
-            if e.cover == 0 {
-                continue;
+            let (top, bottom) = (py - full.y, full.bottom() - 1 - py);
+            let cells = &cells[(top.min(bottom).min(ch) * (cw + 1)) as usize..][..(cw + 1) as usize];
+            let down = top > bottom;
+            // Mitte der Zeile am Stück, wenn sie ganz im Inneren liegt
+            let (mut a, mut b) = (r.right(), r.right());
+            if cells[cw as usize].plain {
+                let n = cells.iter().rposition(|c| !c.plain).map_or(0, |i| i as i32 + 1);
+                a = (full.x + n).clamp(r.x, r.right());
+                b = (full.right() - n).clamp(a, r.right());
+                out[a as usize..b as usize].copy_from_slice(&body[(a - r.x) as usize..(b - r.x) as usize]);
             }
-            let i = row + px as usize;
-            let mut p = body[(px - r.x) as usize];
-            if e.edge > 0 {
-                let mx = if left > right { e.mx } else { -e.mx };
-                let my = if down { e.my } else { -e.my };
-                let xx = (2 * (px - src.x) + 1) * 64 - 128;
-                let mut edge = pick(&sharp, xx - mx, yy - my);
-                if e.fringe {
-                    // Farben brechen verschieden stark
-                    let (fx, fy) = (mx / 20, my / 20);
-                    edge = (edge & 0xff00_ff00) | (pick(&sharp, xx - mx + fx, yy - my + fy) & 0x00ff_0000) | (pick(&sharp, xx - mx - fx, yy - my - fy) & 0x0000_00ff);
+            let yy = (2 * (py - src.y) + 1) * 64 - 128;
+            for px in (r.x..a).chain(b..r.right()) {
+                let (left, right) = (px - full.x, full.right() - 1 - px);
+                let e = &cells[left.min(right).min(cw) as usize];
+                if e.cover == 0 {
+                    continue;
                 }
-                let c = lerp_px(base[(px - r.x) as usize], edge, e.edge);
-                p = rows::solid(rows::solid(c, tp, ta), sheen, sk);
+                let i = px as usize;
+                let mut p = body[(px - r.x) as usize];
+                if e.edge > 0 {
+                    let mx = if left > right { e.mx } else { -e.mx };
+                    let my = if down { e.my } else { -e.my };
+                    let xx = (2 * (px - src.x) + 1) * 64 - 128;
+                    let mut edge = pick(&sharp, xx - mx, yy - my);
+                    if e.fringe {
+                        // Farben brechen verschieden stark
+                        let (fx, fy) = (mx / 20, my / 20);
+                        edge = (edge & 0xff00_ff00) | (pick(&sharp, xx - mx + fx, yy - my + fy) & 0x00ff_0000) | (pick(&sharp, xx - mx - fx, yy - my - fy) & 0x0000_00ff);
+                    }
+                    let c = lerp_px(base[(px - r.x) as usize], edge, e.edge);
+                    p = rows::solid(rows::solid(c, tp, ta), sheen, sk);
+                }
+                let light = e.light[(left > right) as usize | (down as usize) << 1];
+                if light > 0 {
+                    p = lerp_px(p, 0xffff_ffff, light);
+                }
+                out[i] = if e.cover == 256 { p } else { lerp_px(out[i], p, e.cover) };
             }
-            let light = e.light[(left > right) as usize | (down as usize) << 1];
-            if light > 0 {
-                p = lerp_px(p, 0xffff_ffff, light);
-            }
-            cv.px[i] = if e.cover == 256 { p } else { lerp_px(cv.px[i], p, e.cover) };
         }
-    }
+    });
 }
 
 /// Eine Stelle am geschliffenen Rand, für die Ecke links oben gerechnet
@@ -300,18 +302,21 @@ fn blur_shape(cv: &mut Canvas, r: Rect, radius: f32, smooth: bool, pal: &Palette
     let shape = RRect::new(full.x as f32, full.y as f32, full.w as f32, full.h as f32, radius, smooth);
     let corner = (radius * 1.2).ceil() as i32 + 1;
     let w = small.w as usize;
-    let mut line = vec![0u32; w];
-    let mut wide = vec![0u32; (w + 1) * 4];
-    for py in r.y..r.bottom() {
-        // Zwischen zwei Zeilen des kleinen Bildes, versetzt um eine halbe Zelle
-        let oy = (py - src.y + DOWN / 2) as usize;
-        let (c, t) = (oy / DOWN as usize, [32, 96, 160, 224][oy % DOWN as usize]);
-        let (a, b) = (c.saturating_sub(1).min(small.h as usize - 1), c.min(small.h as usize - 1));
-        rows::mix(&mut line, &small.px[a * w..(a + 1) * w], &small.px[b * w..(b + 1) * w], t);
-        rows::expand4(&mut wide, &line);
-        let from = (r.x - src.x + DOWN / 2) as usize;
-        copy_row(cv, r, full, corner, &shape, py, &wide[from..from + r.w as usize]);
-    }
+    let stride = cv.stride as usize;
+    par::bands(cv.px, stride, r.y..r.bottom(), 2 * r.w as usize, |ys, px| {
+        let mut line = vec![0u32; w];
+        let mut wide = vec![0u32; (w + 1) * 4];
+        for (py, row) in ys.zip(px.chunks_mut(stride)) {
+            // Zwischen zwei Zeilen des kleinen Bildes, versetzt um eine halbe Zelle
+            let oy = (py - src.y + DOWN / 2) as usize;
+            let (c, t) = (oy / DOWN as usize, [32, 96, 160, 224][oy % DOWN as usize]);
+            let (a, b) = (c.saturating_sub(1).min(small.h as usize - 1), c.min(small.h as usize - 1));
+            rows::mix(&mut line, &small.px[a * w..(a + 1) * w], &small.px[b * w..(b + 1) * w], t);
+            rows::expand4(&mut wide, &line);
+            let from = (r.x - src.x + DOWN / 2) as usize;
+            copy_row(row, r, full, corner, &shape, py, &wide[from..from + r.w as usize]);
+        }
+    });
 }
 
 /// Ganzes Bild einmal weichzeichnen (Vorrat für Glas über dem Hintergrundbild)
@@ -333,15 +338,17 @@ pub fn copy_rounded(cv: &mut Canvas, r: Rect, radius: f32, src: &Image) {
     }
     let shape = RRect::new(full.x as f32, full.y as f32, full.w as f32, full.h as f32, radius, true);
     let corner = (radius * 1.2).ceil() as i32 + 1;
-    for py in r.y..r.bottom() {
-        let a = (py * src.w + r.x) as usize;
-        copy_row(cv, r, full, corner, &shape, py, &src.px[a..a + r.w as usize]);
-    }
+    let stride = cv.stride as usize;
+    par::bands(cv.px, stride, r.y..r.bottom(), r.w as usize / 2, |ys, px| {
+        for (py, row) in ys.zip(px.chunks_mut(stride)) {
+            let a = (py * src.w + r.x) as usize;
+            copy_row(row, r, full, corner, &shape, py, &src.px[a..a + r.w as usize]);
+        }
+    });
 }
 
 /// Eine Zeile deckend in die Form `full` kopieren; `src` beginnt bei r.x. Nur am Rand wird gerechnet.
-fn copy_row(cv: &mut Canvas, r: Rect, full: Rect, corner: i32, shape: &RRect, py: i32, src: &[u32]) {
-    let row = (py * cv.stride) as usize;
+fn copy_row(row: &mut [u32], r: Rect, full: Rect, corner: i32, shape: &RRect, py: i32, src: &[u32]) {
     let edge = if py <= full.y || py >= full.bottom() - 1 {
         full.w
     } else if py < full.y + corner || py >= full.bottom() - corner {
@@ -351,13 +358,13 @@ fn copy_row(cv: &mut Canvas, r: Rect, full: Rect, corner: i32, shape: &RRect, py
     };
     let a = (full.x + edge).clamp(r.x, r.right());
     let b = (full.right() - edge).clamp(a, r.right());
-    cv.px[row + a as usize..row + b as usize].copy_from_slice(&src[(a - r.x) as usize..(b - r.x) as usize]);
+    row[a as usize..b as usize].copy_from_slice(&src[(a - r.x) as usize..(b - r.x) as usize]);
     for px in (r.x..a).chain(b..r.right()) {
         let cov = shape.coverage(px as f32 + 0.5, py as f32 + 0.5);
         if cov > 0.0 {
-            let i = row + px as usize;
+            let i = px as usize;
             let v = src[(px - r.x) as usize];
-            cv.px[i] = if cov >= 1.0 { v } else { lerp_px(cv.px[i], v, (cov * 256.0) as u32) };
+            row[i] = if cov >= 1.0 { v } else { lerp_px(row[i], v, (cov * 256.0) as u32) };
         }
     }
 }
@@ -370,35 +377,37 @@ fn downscale(cv: &Canvas, r: Rect, down: i32) -> Image {
         return img;
     }
     let (n, d) = (w as usize, down as usize);
-    let (mut rb, mut ag) = (vec![0u32; n], vec![0u32; n]);
     // Die letzte Spalte kann schmaler sein
     let whole = r.w as usize / d;
-    for y in 0..h {
-        rb.fill(0);
-        ag.fill(0);
-        let rows = down.min(r.h - y * down);
-        for dy in 0..rows {
-            let a = ((r.y + y * down + dy) * cv.stride + r.x) as usize;
-            let row = &cv.px[a..a + r.w as usize];
-            if d == 4 {
-                rows::sum4(&mut rb[..whole], &mut ag[..whole], row);
-            } else {
-                rows::sum2(&mut rb[..whole], &mut ag[..whole], row);
+    let (from, stride) = (&*cv.px, cv.stride);
+    par::bands(&mut img.px, n, 0..h, r.w as usize * d / 2, |ys, px| {
+        let (mut rb, mut ag) = (vec![0u32; n], vec![0u32; n]);
+        for (y, out) in ys.zip(px.chunks_mut(n)) {
+            rb.fill(0);
+            ag.fill(0);
+            let rows = down.min(r.h - y * down);
+            for dy in 0..rows {
+                let a = ((r.y + y * down + dy) * stride + r.x) as usize;
+                let row = &from[a..a + r.w as usize];
+                if d == 4 {
+                    rows::sum4(&mut rb[..whole], &mut ag[..whole], row);
+                } else {
+                    rows::sum2(&mut rb[..whole], &mut ag[..whole], row);
+                }
+                for &p in &row[whole * d..] {
+                    rb[whole] += p & 0x00ff_00ff;
+                    ag[whole] += p >> 8 & 0x00ff_00ff;
+                }
             }
-            for &p in &row[whole * d..] {
-                rb[whole] += p & 0x00ff_00ff;
-                ag[whole] += p >> 8 & 0x00ff_00ff;
+            let exact = if rows == down { whole } else { 0 };
+            rows::average(&mut out[..exact], &rb, &ag, if d == 4 { 4 } else { 2 });
+            for x in exact..n {
+                let cnt = rows as u32 * if x < whole { down } else { r.w - whole as i32 * down } as u32;
+                let f = |v: u32| (v >> 16) / cnt << 16 | (v & 0xffff) / cnt;
+                out[x] = f(ag[x]) << 8 | f(rb[x]);
             }
         }
-        let out = &mut img.px[(y * w) as usize..((y + 1) * w) as usize];
-        let exact = if rows == down { whole } else { 0 };
-        rows::average(&mut out[..exact], &rb, &ag, if d == 4 { 4 } else { 2 });
-        for x in exact..n {
-            let cnt = rows as u32 * if x < whole { down } else { r.w - whole as i32 * down } as u32;
-            let f = |v: u32| (v >> 16) / cnt << 16 | (v & 0xffff) / cnt;
-            out[x] = f(ag[x]) << 8 | f(rb[x]);
-        }
-    }
+    });
     img
 }
 
@@ -410,21 +419,27 @@ pub fn box_blur(img: &mut Image, r: i32) {
     let (w, h, r) = (img.w as usize, img.h as usize, r as usize);
     let recip = (1u32 << 23).div_ceil(2 * r as u32 + 1);
     let mut tmp = vec![0u32; img.px.len()];
-    for (o, s) in tmp.chunks_exact_mut(w).zip(img.px.chunks_exact(w)) {
-        rows::box_row(o, s, r, recip);
-    }
+    par::bands(&mut tmp, w, 0..h as i32, 4 * w, |ys, px| {
+        for (o, s) in px.chunks_exact_mut(w).zip(img.px[ys.start as usize * w..].chunks_exact(w)) {
+            rows::box_row(o, s, r, recip);
+        }
+    });
     // Senkrecht zeilenweise: alle Spalten gleichzeitig
     let row = |y: usize| &tmp[y.min(h - 1) * w..(y.min(h - 1) + 1) * w];
-    let (mut rb, mut ag) = (vec![0u32; w], vec![0u32; w]);
-    for i in 0..=2 * r {
-        for ((b, a), &p) in rb.iter_mut().zip(ag.iter_mut()).zip(row(i.saturating_sub(r))) {
-            *b += p & 0x00ff_00ff;
-            *a += p >> 8 & 0x00ff_00ff;
+    par::bands(&mut img.px, w, 0..h as i32, 2 * w, |ys, px| {
+        // Jeder Streifen beginnt mit der Summe der Zeilen um seine erste
+        let (mut rb, mut ag) = (vec![0u32; w], vec![0u32; w]);
+        for i in 0..=2 * r {
+            for ((b, a), &p) in rb.iter_mut().zip(ag.iter_mut()).zip(row((ys.start as usize + i).saturating_sub(r))) {
+                *b += p & 0x00ff_00ff;
+                *a += p >> 8 & 0x00ff_00ff;
+            }
         }
-    }
-    for (y, out) in img.px.chunks_exact_mut(w).enumerate() {
-        rows::slide(out, &mut rb, &mut ag, row(y + r + 1), row(y.saturating_sub(r)), recip);
-    }
+        for (y, out) in ys.zip(px.chunks_exact_mut(w)) {
+            let y = y as usize;
+            rows::slide(out, &mut rb, &mut ag, row(y + r + 1), row(y.saturating_sub(r)), recip);
+        }
+    });
 }
 
 /// Sättigung und Helligkeit anpassen (macOS-„Vibrancy“). Damit Schrift auf klarem Glas überall
@@ -437,18 +452,21 @@ fn tone(img: &mut Image, pal: &Palette) {
     for (l, d) in dim.iter_mut().enumerate().skip(97) {
         *d = ((96 + (l as u32 - 96) * 2 / 5) << 16).div_ceil(l as u32);
     }
-    for p in img.px.iter_mut() {
-        let q = adjust_px(*p, s, b);
-        let (r, g, b) = (q >> 16 & 255, q >> 8 & 255, q & 255);
-        let l = (r * 54 + g * 183 + b * 19) >> 8;
-        *p = if pal.dark {
-            let k = dim[l as usize & 255];
-            let f = |c: u32| c * k >> 16;
-            0xff00_0000 | f(r) << 16 | f(g) << 8 | f(b)
-        } else {
-            lerp_px(q | 0xff00_0000, 0xffff_ffff, 190u32.saturating_sub(l))
-        };
-    }
+    let w = img.w as usize;
+    par::bands(&mut img.px, w, 0..img.h, 4 * w, |_, px| {
+        for p in px.iter_mut() {
+            let q = adjust_px(*p, s, b);
+            let (r, g, b) = (q >> 16 & 255, q >> 8 & 255, q & 255);
+            let l = (r * 54 + g * 183 + b * 19) >> 8;
+            *p = if pal.dark {
+                let k = dim[l as usize & 255];
+                let f = |c: u32| c * k >> 16;
+                0xff00_0000 | f(r) << 16 | f(g) << 8 | f(b)
+            } else {
+                lerp_px(q | 0xff00_0000, 0xffff_ffff, 190u32.saturating_sub(l))
+            };
+        }
+    });
 }
 
 #[inline]

@@ -357,6 +357,7 @@ fn run() -> Result<(), String> {
     lsys::timerfd_set(clock, secs * 1_000_000_000);
 
     apps::own_logs();
+    lucent_ui::par::enable(3);
     let mut server = wl::Server::new(drm.width, drm.height, drm.refresh)?;
     // GPU-Puffer: Das Hilfsprogramm läuft im Arch-Container, dort sind die Grafiktreiber
     if desk.settings.bool("graphics.dmabuf") && std::path::Path::new("/bin/lucent-gpu").exists() && std::path::Path::new("/data/arch/usr/lib/libgbm.so.1").exists() {
@@ -419,6 +420,9 @@ fn run() -> Result<(), String> {
 
     // Bis dahin gelten Tastendrücke als Wecken aus dem Ruhemodus
     let mut wake_until = 0u64;
+    // Dauer eines Bildes; wann die Apps zuletzt weiterzeichnen durften
+    let frame_ms = (1000 / drm.refresh.max(30)) as u64;
+    let mut last_done = 0u64;
     let mut woke = 0u64;
     loop {
         let now = now_ms();
@@ -454,6 +458,7 @@ fn run() -> Result<(), String> {
             }
         }
 
+        let mut idle_frames = false;
         // Übertragung braucht die Bilder im Arbeitsspeicher
         desk.no_scan = server.sharing();
         let waiting = server.waits_for_image(&mut desk, now);
@@ -499,9 +504,16 @@ fn run() -> Result<(), String> {
             }
             server.cap_changed = true;
             server.frame_done();
+            last_done = now;
         } else if !desk.has_damage() && server.has_pending_frames() && !drm.flip_pending {
-            // Nichts Sichtbares geändert: Apps trotzdem weiterzeichnen lassen.
-            server.frame_done();
+            // Nichts Sichtbares geändert: Apps trotzdem weiterzeichnen lassen, aber höchstens im
+            // Takt des Bildschirms
+            if now >= last_done + frame_ms {
+                server.frame_done();
+                last_done = now;
+            } else {
+                idle_frames = true;
+            }
         }
 
         let sharing = server.share_tick(&mut desk, now);
@@ -529,7 +541,7 @@ fn run() -> Result<(), String> {
         server.sync_x(&desk);
         fds.extend(server.poll_fds());
         // Mit laufender Animation, aber ohne Page-Flip-Ereignis: nach einem Bild weiterzeichnen.
-        let mut timeout = if animating && !drm.flip_pending { (1000 / drm.refresh.max(30)) as i32 } else { -1 };
+        let mut timeout = if animating && !drm.flip_pending || idle_frames { frame_ms as i32 } else { -1 };
         if let Some(t) = desk.next_deadline() {
             let ms = t.saturating_sub(now_ms()).min(60_000) as i32;
             timeout = if timeout < 0 { ms } else { timeout.min(ms) };
@@ -1288,6 +1300,7 @@ fn pending_news() -> Option<desktop::News> {
 
 /// `lucent-shell --bench 2560x1440 [schriftordner] [glas]`: Fenster ziehen und je Bild messen
 fn bench(args: &[String]) {
+    lucent_ui::par::enable(3);
     let (w, h) = args
         .first()
         .and_then(|s| s.split_once('x'))

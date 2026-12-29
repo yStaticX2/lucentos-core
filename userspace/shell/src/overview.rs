@@ -2,6 +2,8 @@
 //! in Dock und Leiste.
 
 use super::*;
+use std::collections::HashMap;
+use std::sync::mpsc;
 
 /// Vorschaubilder höchstens so oft erneuern (ms)
 const REFRESH: u64 = 90;
@@ -11,6 +13,61 @@ pub(super) struct Thumb {
     src: Rc<Image>,
     img: Image,
     at: u64,
+}
+
+/// Verkleinert Fensterbilder nebenher. Ein scharfes Vorschaubild kostet bis zu 20 ms; so lange
+/// stünden sonst Bild und Maus.
+pub(super) struct Shrinker {
+    ask: mpsc::Sender<(u32, Image, i32, i32)>,
+    done: mpsc::Receiver<(u32, Image)>,
+    /// Was gerade gerechnet wird
+    busy: HashMap<u32, Rc<Image>>,
+}
+
+impl Shrinker {
+    fn new() -> Shrinker {
+        let (ask, jobs) = mpsc::channel::<(u32, Image, i32, i32)>();
+        let (out, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            lucent_ui::par::stay_alone();
+            for (id, src, w, h) in jobs {
+                if out.send((id, lucent_ui::wallpaper::cover(&src, w, h))).is_err() {
+                    return;
+                }
+            }
+        });
+        Shrinker { ask, done, busy: HashMap::new() }
+    }
+}
+
+/// `area` ohne die Rechtecke `covers`: wo noch etwas zu sehen ist
+fn uncovered(area: Rect, covers: &[Rect]) -> Vec<Rect> {
+    let mut left = vec![area];
+    for c in covers {
+        let mut next = Vec::new();
+        for r in &left {
+            let i = r.intersect(c);
+            if i.is_empty() {
+                next.push(*r);
+                continue;
+            }
+            next.extend(
+                [
+                    Rect::new(r.x, r.y, r.w, i.y - r.y),
+                    Rect::new(r.x, i.bottom(), r.w, r.bottom() - i.bottom()),
+                    Rect::new(r.x, i.y, i.x - r.x, i.h),
+                    Rect::new(i.right(), i.y, r.right() - i.right(), i.h),
+                ]
+                .into_iter()
+                .filter(|r| !r.is_empty()),
+            );
+        }
+        // Zu viele Schnipsel kosten mehr, als sie sparen
+        if next.len() <= 8 {
+            left = next;
+        }
+    }
+    left
 }
 
 pub(super) struct Overview {
@@ -108,23 +165,42 @@ impl Desktop {
         !self.thumbs.get(&id).is_some_and(|t| (t.img.w, t.img.h) == (w, h) && (Rc::ptr_eq(&t.src, src) || self.frame_now < t.at + REFRESH))
     }
 
-    /// Scharf verkleinertes Bild des Fensters, höchstens alle `REFRESH` ms neu
+    /// Scharf verkleinertes Bild des Fensters in dieser Größe, falls schon fertig. Ein neues
+    /// wird höchstens alle `REFRESH` ms bestellt und kommt über `thumbs_done`.
     fn thumb(&mut self, id: u32, w: i32, h: i32) -> Option<&Image> {
         if self.thumb_stale(id, w, h) {
-            let (src, now) = (self.windows.iter().find(|x| x.id == id)?.content.clone()?, self.frame_now);
-            let img = lucent_ui::wallpaper::cover(&src, w, h);
-            self.thumbs.insert(id, Thumb { src, img, at: now });
+            let src = self.windows.iter().find(|x| x.id == id)?.content.clone()?;
+            let lab = self.shrinker.get_or_insert_with(Shrinker::new);
+            if !lab.busy.contains_key(&id) && lab.ask.send((id, (*src).clone(), w, h)).is_ok() {
+                lab.busy.insert(id, src);
+            }
         }
-        self.thumbs.get(&id).map(|t| &t.img)
+        self.thumbs.get(&id).map(|t| &t.img).filter(|i| (i.w, i.h) == (w, h))
+    }
+
+    /// Fertige Vorschaubilder abholen. true = es kam etwas Neues
+    fn thumbs_done(&mut self, now: u64) -> bool {
+        let Some(lab) = &mut self.shrinker else { return false };
+        let mut any = false;
+        while let Ok((id, img)) = lab.done.try_recv() {
+            if let Some(src) = lab.busy.remove(&id) {
+                self.thumbs.insert(id, Thumb { src, img, at: now });
+                any = true;
+            }
+        }
+        any
     }
 
     /// Frühester Zeitpunkt, zu dem ein gezeigtes Vorschaubild veraltet ist
     fn thumbs_due(&self) -> Option<u64> {
-        self.thumbs.iter().filter(|(id, t)| self.windows.iter().any(|w| w.id == **id && w.content.as_ref().is_some_and(|c| !Rc::ptr_eq(c, &t.src)))).map(|(_, t)| t.at + REFRESH).min()
+        let busy = |id: &u32| self.shrinker.as_ref().is_some_and(|l| l.busy.contains_key(id));
+        self.thumbs.iter().filter(|(id, t)| !busy(id) && self.windows.iter().any(|w| w.id == **id && w.content.as_ref().is_some_and(|c| !Rc::ptr_eq(c, &t.src)))).map(|(_, t)| t.at + REFRESH).min()
     }
 
     pub(super) fn overview_deadline(&self) -> Option<u64> {
-        [self.thumbs_due(), self.peek_wish.as_ref().map(|w| w.at)].into_iter().flatten().min()
+        // Bestellte Vorschaubilder bald abholen
+        let soon = self.shrinker.as_ref().filter(|l| !l.busy.is_empty()).map(|_| self.now() + 4);
+        [self.thumbs_due(), soon, self.peek_wish.as_ref().map(|w| w.at)].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ Mission Control
@@ -271,8 +347,23 @@ impl Desktop {
             let id = order.remove(i);
             order.push(id);
         }
+        let clip = cv.clip();
+        // Wo jedes Fenster gerade liegt; deckend ist es bis auf die runden Ecken
+        let place = |d: &Desktop, id: u32| -> Option<Rect> {
+            let to = cells.iter().find(|c| c.0 == id)?.1;
+            let w = d.windows.iter().find(|w| w.id == id)?;
+            Some(mix(if w.minimized { to.inset(to.w / 5) } else { d.body_rect(w) }, to, t))
+        };
+        let edge = (self.settings.num("windows.radius", 14.0) * 1.3 * s).ceil() as i32 + 1;
+        let solid: Vec<Rect> = order
+            .iter()
+            .map(|&id| match place(self, id) {
+                Some(r) if op >= 1.0 || !self.windows.iter().any(|w| w.id == id && w.minimized) => Rect::new(r.x + 1, r.y + edge, r.w - 2, r.h - 2 * edge),
+                _ => Rect::default(),
+            })
+            .collect();
         let mut fresh = false;
-        for id in order {
+        for (n, id) in order.into_iter().enumerate() {
             let Some(&(_, to)) = cells.iter().find(|c| c.0 == id) else { continue };
             let Some(w) = self.windows.iter().find(|w| w.id == id) else { continue };
             let hidden = w.minimized;
@@ -282,27 +373,33 @@ impl Desktop {
             let alpha = if hidden { op } else { 1.0 };
             let k = r.w as f32 / from.w.max(1) as f32;
             let radius = (self.settings.num("windows.radius", 14.0) * s * k).max(7.0 * s);
-            let c = self.pal.shadow.mul_alpha(0.75 * alpha);
-            self.shadow_once(cv, r, radius, 20.0 * s, 8.0 * s, c);
-            if framed && op < 0.98 && !hidden {
-                // Titelzeile schiebt sich beim Ausbreiten hinter den Inhalt
-                let th = (self.title_h() as f32 * (1.0 - op)) as i32;
-                cv.fill_rrect(Rect::new(r.x, r.y - th, r.w, th + radius as i32 * 2), radius, &Paint::Solid(self.pal.window.with_alpha(0.96)), true);
-            }
-            cv.fill_rrect(r, radius, &Paint::Solid(self.pal.window.with_alpha(0.92 * alpha)), true);
-            // Je Bild nur ein scharfes Vorschaubild rechnen, die anderen folgen gleich danach
+            // Je Bild nur ein Vorschaubild bestellen, die anderen folgen gleich danach
             let due = !moving && self.thumb_stale(id, to.w, to.h);
             let later = due && fresh;
             fresh |= due;
             if later {
                 self.overview_moving = true;
             }
-            if moving || later || (r.w, r.h) != (to.w, to.h) {
-                if let Some(img) = self.windows.iter().find(|w| w.id == id).and_then(|w| w.content.clone()) {
-                    draw_rounded(cv, &img, r, radius, alpha);
-                }
-            } else if let Some(img) = self.thumb(id, to.w, to.h) {
-                draw_rounded(cv, img, r, radius, 1.0);
+            if !moving && !later {
+                self.thumb(id, to.w, to.h);
+            }
+            // Nur zeichnen, was kein Fenster davor verdeckt
+            for part in uncovered(clip.intersect(&r.inset(-self.px(70.0))), &solid[n + 1..]) {
+            cv.set_clip(part);
+            let c = self.pal.shadow.mul_alpha(0.75 * alpha);
+            self.shadow(cv, r, radius, 20.0 * s, 8.0 * s, c);
+            if framed && op < 0.98 && !hidden {
+                // Titelzeile schiebt sich beim Ausbreiten hinter den Inhalt
+                let th = (self.title_h() as f32 * (1.0 - op)) as i32;
+                cv.fill_rrect(Rect::new(r.x, r.y - th, r.w, th + radius as i32 * 2), radius, &Paint::Solid(self.pal.window.with_alpha(0.96)), true);
+            }
+            cv.fill_rrect(r, radius, &Paint::Solid(self.pal.window.with_alpha(alpha)), true);
+            // Bis das scharfe Vorschaubild da ist, das schnell verkleinerte
+            let sharp = self.thumbs.get(&id).map(|t| &t.img).filter(|i| !moving && (r.w, r.h) == (to.w, to.h) && (i.w, i.h) == (to.w, to.h));
+            match (sharp, self.windows.iter().find(|w| w.id == id).and_then(|w| w.content.as_ref())) {
+                (Some(img), _) => draw_rounded(cv, img, r, radius, 1.0),
+                (None, Some(img)) => draw_rounded(cv, img, r, radius, alpha),
+                _ => {}
             }
             if sel == Some(id) && !closing {
                 let m = self.px(4.0);
@@ -321,6 +418,8 @@ impl Desktop {
                     self.draw_window_icon(cv, id, app, x, y - isz / 2, isz);
                 }
             }
+            }
+            cv.set_clip(clip);
         }
         if cells.is_empty() && op > 0.0 {
             if let Some(f) = self.fonts.bold() {
@@ -495,9 +594,10 @@ impl Desktop {
                 self.damage_all();
             }
         }
+        let fresh = self.thumbs_done(now);
         if self.peek.is_none() && self.overview.is_none() {
             self.thumbs.clear();
-        } else if self.thumbs_due().is_some_and(|t| t <= now) {
+        } else if fresh || self.thumbs_due().is_some_and(|t| t <= now) {
             if self.overview.is_some() {
                 self.damage_all();
             } else {

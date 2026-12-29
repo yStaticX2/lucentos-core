@@ -3,7 +3,7 @@
 //! Das ist dasselbe Format, das DRM (XRGB/ARGB8888) und Wayland-SHM-Puffer verwenden.
 //! Dadurch kann ohne Umrechnung direkt in den Bildschirmspeicher gezeichnet werden.
 
-use crate::rows;
+use crate::{par, rows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Color {
@@ -290,7 +290,18 @@ impl<'a> Canvas<'a> {
         }
         let zone = if smooth { (rad * 1.2).min(w / 2.0).min(h / 2.0) } else { rad };
         let corner = zone.ceil() as i32 + 1;
-        for py in bb.y..bb.bottom() {
+        // Große Flächen auf mehrere Kerne; jeder Streifen ist eine eigene kleine Leinwand
+        let (cw, ch, stride) = (self.w, self.h, self.stride);
+        par::bands(self.px, stride as usize, bb.y..bb.bottom(), bb.w as usize / 2, |ys, px| {
+            let top = ys.start;
+            let mut cv = Canvas::new(px, cw, ch, stride);
+            cv.fill_rows(ys, top, bb, (x, y, w, h), (&shape, zone, corner), paint);
+        });
+    }
+
+    /// Zeilen von `fill_rrect_f`; die Leinwand beginnt erst bei Zeile `top`
+    fn fill_rows(&mut self, ys: std::ops::Range<i32>, top: i32, bb: Rect, (x, y, w, h): (f32, f32, f32, f32), (shape, zone, corner): (&RRect, f32, i32), paint: &Paint) {
+        for py in ys {
             let t = ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
             let src = paint.at(t).premul();
             if src == 0 {
@@ -305,12 +316,12 @@ impl<'a> Canvas<'a> {
                 let x1 = bb.right();
                 let a = (x.floor() as i32 + 2).clamp(x0, x1);
                 let b = ((x + w).floor() as i32 - 2).clamp(a, x1);
-                let row = (py * self.stride) as usize;
+                let row = ((py - top) * self.stride) as usize;
                 rows::fill(&mut self.px[row + a as usize..row + b as usize], src);
                 for px in (x0..a).chain(b..x1) {
                     let fx = px as f32 + 0.5;
                     let cov = if fx < x + 1.0 || fx > x + w - 1.0 { shape.coverage(fx, fy) } else { 1.0 };
-                    self.cover(px, py, src, cov);
+                    self.cover(px, py - top, src, cov);
                 }
             } else {
                 let left = (x as i32 + corner).min(bb.right());
@@ -318,7 +329,7 @@ impl<'a> Canvas<'a> {
                 for px in bb.x..bb.right() {
                     let fx = px as f32 + 0.5;
                     let cov = if px < left || px >= right || edge_row { shape.coverage(fx, fy) } else { 1.0 };
-                    self.cover(px, py, src, cov);
+                    self.cover(px, py - top, src, cov);
                 }
             }
         }
@@ -461,22 +472,21 @@ impl<'a> Canvas<'a> {
         if f == 0 {
             return;
         }
-        let mut line = Vec::new();
-        for py in dst.y..dst.bottom() {
-            let sy = py - y;
-            if f == 256 {
-                let a = (sy * img.w + dst.x - x) as usize;
-                let row = (py * self.stride + dst.x) as usize;
-                let n = dst.w as usize;
-                rows::blend(&mut self.px[row..row + n], &img.px[a..a + n]);
-                continue;
+        let (stride, n) = (self.stride as usize, dst.w as usize);
+        par::bands(self.px, stride, dst.y..dst.bottom(), n, |ys, px| {
+            let mut line = Vec::new();
+            for (py, row) in ys.zip(px.chunks_mut(stride)) {
+                let a = ((py - y) * img.w + dst.x - x) as usize;
+                let row = &mut row[dst.x as usize..dst.x as usize + n];
+                if f == 256 {
+                    rows::blend(row, &img.px[a..a + n]);
+                    continue;
+                }
+                line.clear();
+                line.extend(img.px[a..a + n].iter().map(|&p| scale_px(p, f)));
+                rows::blend(row, &line);
             }
-            let a = (sy * img.w + dst.x - x) as usize;
-            line.clear();
-            line.extend(img.px[a..a + dst.w as usize].iter().map(|&p| scale_px(p, f)));
-            let row = (py * self.stride + dst.x) as usize;
-            rows::blend(&mut self.px[row..row + dst.w as usize], &line);
-        }
+        });
     }
 
     /// Bild deckend kopieren (schnell, ohne Mischung).
@@ -485,11 +495,13 @@ impl<'a> Canvas<'a> {
         if dst.is_empty() {
             return;
         }
-        for py in dst.y..dst.bottom() {
-            let s = ((py - y) * img.w + (dst.x - x)) as usize;
-            let d = (py * self.stride + dst.x) as usize;
-            self.px[d..d + dst.w as usize].copy_from_slice(&img.px[s..s + dst.w as usize]);
-        }
+        let (stride, n) = (self.stride as usize, dst.w as usize);
+        par::bands(self.px, stride, dst.y..dst.bottom(), n / 2, |ys, px| {
+            for (py, row) in ys.zip(px.chunks_mut(stride)) {
+                let s = ((py - y) * img.w + (dst.x - x)) as usize;
+                row[dst.x as usize..dst.x as usize + n].copy_from_slice(&img.px[s..s + n]);
+            }
+        });
     }
 
     /// Bild skaliert und mit Alpha in ein Zielrechteck zeichnen (bilinear).
@@ -504,41 +516,44 @@ impl<'a> Canvas<'a> {
             return;
         }
         let cols: Vec<usize> = (clip.x..clip.right()).map(|px| ((((px - dst.x) as i64 * img.w as i64) / dst.w as i64) as i32).clamp(0, img.w - 1) as usize).collect();
+        let (stride, left) = (self.stride as usize, clip.x as usize);
         if !opaque {
             // Durchscheinend: Zeile strecken, dann einmischen
-            let (mut buf, mut have) = (vec![0u32; cols.len()], -1);
-            for py in clip.y..clip.bottom() {
-                let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
-                if sy != have {
-                    let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
-                    for (d, &c) in buf.iter_mut().zip(cols.iter()) {
-                        *d = src[c];
+            par::bands(self.px, stride, clip.y..clip.bottom(), 2 * cols.len(), |ys, px| {
+                let (mut buf, mut have) = (vec![0u32; cols.len()], -1);
+                for (py, row) in ys.zip(px.chunks_mut(stride)) {
+                    let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
+                    if sy != have {
+                        let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
+                        for (d, &c) in buf.iter_mut().zip(cols.iter()) {
+                            *d = src[c];
+                        }
+                        have = sy;
                     }
-                    have = sy;
+                    rows::blend(&mut row[left..left + buf.len()], &buf);
                 }
-                let row = (py * self.stride + clip.x) as usize;
-                rows::blend(&mut self.px[row..row + buf.len()], &buf);
-            }
+            });
             return;
         }
-        let mut last: Option<(i32, usize)> = None;
-        for py in clip.y..clip.bottom() {
-            let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
-            let row = (py * self.stride + clip.x) as usize;
-            // Gleiche Quellzeile wie eben: Zeile einfach kopieren
-            if let Some((ly, lrow)) = last {
-                if ly == sy {
-                    self.px.copy_within(lrow..lrow + cols.len(), row);
-                    continue;
+        par::bands(self.px, stride, clip.y..clip.bottom(), cols.len(), |ys, px| {
+            let mut last: Option<(i32, usize)> = None;
+            for (k, py) in ys.enumerate() {
+                let sy = ((((py - dst.y) as i64 * img.h as i64) / dst.h as i64) as i32).clamp(0, img.h - 1);
+                let row = k * stride + left;
+                // Gleiche Quellzeile wie eben: Zeile einfach kopieren
+                if let Some((ly, lrow)) = last {
+                    if ly == sy {
+                        px.copy_within(lrow..lrow + cols.len(), row);
+                        continue;
+                    }
                 }
+                let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
+                for (d, &c) in px[row..row + cols.len()].iter_mut().zip(cols.iter()) {
+                    *d = src[c] | 0xff00_0000;
+                }
+                last = Some((sy, row));
             }
-            let src = &img.px[(sy * img.w) as usize..((sy + 1) * img.w) as usize];
-            let out = &mut self.px[row..row + cols.len()];
-            for (d, &c) in out.iter_mut().zip(cols.iter()) {
-                *d = src[c] | 0xff00_0000;
-            }
-            last = Some((sy, row));
-        }
+        });
     }
 
     pub fn draw_image_scaled(&mut self, img: &Image, dst: Rect, opacity: f32) {
@@ -570,35 +585,37 @@ impl<'a> Canvas<'a> {
                 *d = lerp_px(r[x0 as usize], r[x1 as usize], tx);
             }
         };
-        let (mut upper, mut lower, mut out) = (vec![0u32; n], vec![0u32; n], vec![0u32; n]);
-        let mut have = (-1, -1);
-        for py in clip.y..clip.bottom() {
-            let sy = ((py - dst.y) as f32 + 0.5) * fy - 0.5;
-            let y0 = (sy.floor() as i32).clamp(0, img.h - 1);
-            let y1 = (y0 + 1).min(img.h - 1);
-            let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
-            if have.0 != y0 {
-                if have.1 == y0 {
-                    std::mem::swap(&mut upper, &mut lower);
-                    have.1 = -1;
-                } else {
-                    across(y0, &mut upper);
+        let (stride, left) = (self.stride as usize, clip.x as usize);
+        par::bands(self.px, stride, clip.y..clip.bottom(), 4 * n, |ys, px| {
+            let (mut upper, mut lower, mut out) = (vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+            let mut have = (-1, -1);
+            for (py, row) in ys.zip(px.chunks_mut(stride)) {
+                let sy = ((py - dst.y) as f32 + 0.5) * fy - 0.5;
+                let y0 = (sy.floor() as i32).clamp(0, img.h - 1);
+                let y1 = (y0 + 1).min(img.h - 1);
+                let ty = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as u32;
+                if have.0 != y0 {
+                    if have.1 == y0 {
+                        std::mem::swap(&mut upper, &mut lower);
+                        have.1 = -1;
+                    } else {
+                        across(y0, &mut upper);
+                    }
+                    have.0 = y0;
                 }
-                have.0 = y0;
-            }
-            if have.1 != y1 {
-                across(y1, &mut lower);
-                have.1 = y1;
-            }
-            rows::mix(&mut out, &upper, &lower, ty);
-            if op < 256 {
-                for p in out.iter_mut() {
-                    *p = scale_px(*p, op);
+                if have.1 != y1 {
+                    across(y1, &mut lower);
+                    have.1 = y1;
                 }
+                rows::mix(&mut out, &upper, &lower, ty);
+                if op < 256 {
+                    for p in out.iter_mut() {
+                        *p = scale_px(*p, op);
+                    }
+                }
+                rows::blend(&mut row[left..left + n], &out);
             }
-            let row = (py * self.stride + clip.x) as usize;
-            rows::blend(&mut self.px[row..row + n], &out);
-        }
+        });
     }
 
     /// Graustufen-Maske (Abdeckung 0..255) in einer Farbe einmischen – für Schrift und Symbole.

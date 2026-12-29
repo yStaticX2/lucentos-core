@@ -447,6 +447,8 @@ pub struct Desktop {
     /// Arbeitsfläche wechseln: Fenster gleiten seitlich (vorherige Fläche, Fortschritt)
     ws_from: u8,
     ws_anim: Anim,
+    /// Rechnet scharfe Vorschaubilder nebenher
+    shrinker: Option<overview::Shrinker>,
     /// Fertiges Bild von allem unter dem vordersten Fenster
     under: Option<under::Under>,
     /// Fenster, das beim letzten Wechsel mitgenommen wurde
@@ -600,6 +602,7 @@ impl Desktop {
             dim: Anim::fixed(0.0),
             ws_from: 0,
             ws_anim: Anim::fixed(1.0),
+            shrinker: None,
             under: None,
             ws_carry: None,
             draw_dx: 0,
@@ -2050,7 +2053,7 @@ impl Desktop {
         let th = self.title_h();
         let wa = self.work_area();
         let tiling = self.tiling();
-        self.damage_window(id);
+        self.content_damage(id);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             let (iw, ih) = (img.w, img.h);
             let extra = if w.framed() { th } else { 0 };
@@ -2077,7 +2080,32 @@ impl Desktop {
             w.content = Some(img);
             w.scan = None;
         }
-        self.damage_window(id);
+        self.content_damage(id);
+    }
+
+    /// Neuer Inhalt: nur zeichnen, wenn man ihn auch sieht. Eine App im Hintergrund (Video auf
+    /// einer anderen Fläche, unter einem großen Fenster) kostete sonst bei jedem ihrer Bilder Zeit.
+    fn content_damage(&mut self, id: u32) {
+        let now = self.frame_now;
+        let Some(i) = self.windows.iter().position(|w| w.id == id) else { return };
+        let w = &self.windows[i];
+        let f = self.visual_frame_of(w, now);
+        let calm = |w: &Window| !w.closing && !w.gliding(now) && !w.open.running(now);
+        let sliding = self.ws_anim.running(now);
+        let away = w.ws != self.ws && !sliding || !w.drawn(now) || self.overview.is_some() && !self.overview_moving;
+        let covered = || {
+            w.popup.is_none()
+                && !sliding
+                && calm(w)
+                && self.windows[i + 1..].iter().any(|o| o.ws == w.ws && o.popup.is_none() && !o.minimized && o.opaque && o.content.is_some() && calm(o) && o.pending.is_none() && self.body_rect(o).inset(self.px(20.0)).intersect(&f) == f)
+        };
+        if away || covered() {
+            if let Some(u) = &mut self.under {
+                u.stale(f);
+            }
+        } else {
+            self.damage_window(id);
+        }
     }
 
     pub fn set_title(&mut self, id: u32, title: &str) {
@@ -4728,21 +4756,20 @@ fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius:
     }
     let zone = (radius * 1.2).ceil() as i32 + 1;
     let bottom = body.bottom();
-    for py in dst.y..dst.bottom() {
+    let stride = cv.stride as usize;
+    lucent_ui::par::bands(cv.px, stride, dst.y..dst.bottom(), dst.w as usize, |ys, px| for (py, line) in ys.zip(px.chunks_mut(stride)) {
         let corner_row = py >= bottom - zone || (top && py < body.y + zone);
         let srow = ((py - y) * img.w) as usize;
         if opaque && !corner_row {
-            let row = (py * cv.stride) as usize;
             let (a, b) = (dst.x, dst.right());
-            cv.px[row + a as usize..row + b as usize].copy_from_slice(&img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
+            line[a as usize..b as usize].copy_from_slice(&img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
             continue;
         }
         // Dazwischen am Stück mischen, nur an den Ecken rechnen
         let side = if corner_row { zone } else { 0 };
         let a = (x + side).clamp(dst.x, dst.right().max(dst.x));
         let b = (body.right() - side).clamp(a, dst.right().max(a));
-        let row = (py * cv.stride) as usize;
-        lucent_ui::rows::blend(&mut cv.px[row + a as usize..row + b as usize], &img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
+        lucent_ui::rows::blend(&mut line[a as usize..b as usize], &img.px[srow + (a - x) as usize..srow + (b - x) as usize]);
         for px in (dst.x..a).chain(b..dst.right()) {
             let mut s = img.px[srow + (px - x) as usize];
             if corner_row && (px < x + zone || px >= body.right() - zone) {
@@ -4752,10 +4779,9 @@ fn blit_rounded(cv: &mut Canvas, img: &Image, body: Rect, shape: &RRect, radius:
                 }
                 s = lucent_ui::canvas::scale_px(s, (c * 256.0) as u32);
             }
-            let i = (py * cv.stride + px) as usize;
-            cv.px[i] = lucent_ui::canvas::blend(cv.px[i], s);
+            line[px as usize] = lucent_ui::canvas::blend(line[px as usize], s);
         }
-    }
+    });
 }
 
 /// Netzwerkzustand für die Leiste.

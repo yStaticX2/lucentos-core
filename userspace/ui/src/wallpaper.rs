@@ -4,6 +4,7 @@
 use crate::canvas::{Color, Image};
 use crate::glass;
 use crate::living::{self, Fit, Painted};
+use crate::par;
 use crate::scenes;
 
 /// (Kennung, Anzeigename)
@@ -95,34 +96,40 @@ pub fn cover(img: &Image, w: i32, h: i32) -> Image {
     // Waagerecht: nur die Zeilen, die gleich gebraucht werden
     let wide = w as usize;
     let mut mid = vec![[0f32; 4]; wide * (last - first)];
-    for (y, out) in (first..last).zip(mid.chunks_exact_mut(wide)) {
-        let line = &src.px[y * src.w as usize..(y + 1) * src.w as usize];
-        for (o, (from, weights)) in out.iter_mut().zip(&cols) {
-            for (p, f) in line[*from..].iter().zip(weights) {
-                for (c, v) in o.iter_mut().enumerate() {
-                    *v += ((p >> (8 * c)) & 255) as f32 * f;
+    let src = &*src;
+    par::bands(&mut mid, wide, 0..(last - first) as i32, 16 * wide, |ys, px| {
+        for (y, out) in ys.zip(px.chunks_exact_mut(wide)) {
+            let y = first + y as usize;
+            let line = &src.px[y * src.w as usize..(y + 1) * src.w as usize];
+            for (o, (from, weights)) in out.iter_mut().zip(&cols) {
+                for (p, f) in line[*from..].iter().zip(weights) {
+                    for (c, v) in o.iter_mut().enumerate() {
+                        *v += ((p >> (8 * c)) & 255) as f32 * f;
+                    }
                 }
             }
         }
-    }
+    });
     let mut out = Image::new(w, h);
-    let mut acc = vec![[0f32; 4]; wide];
-    for (line, (from, weights)) in out.px.chunks_exact_mut(wide).zip(&rows) {
-        acc.fill([0.0; 4]);
-        for (i, f) in weights.iter().enumerate() {
-            let at = (from + i - first) * wide;
-            for (a, m) in acc.iter_mut().zip(&mid[at..at + wide]) {
-                for c in 0..4 {
-                    a[c] += m[c] * f;
+    par::bands(&mut out.px, wide, 0..h, 16 * wide, |ys, px| {
+        let mut acc = vec![[0f32; 4]; wide];
+        for (line, (from, weights)) in px.chunks_exact_mut(wide).zip(&rows[ys.start as usize..]) {
+            acc.fill([0.0; 4]);
+            for (i, f) in weights.iter().enumerate() {
+                let at = (from + i - first) * wide;
+                for (a, m) in acc.iter_mut().zip(&mid[at..at + wide]) {
+                    for c in 0..4 {
+                        a[c] += m[c] * f;
+                    }
                 }
             }
+            for (d, a) in line.iter_mut().zip(&acc) {
+                let al = (a[3] + 0.5).clamp(0.0, 255.0) as u32;
+                let ch = |v: f32| ((v + 0.5).clamp(0.0, 255.0) as u32).min(al);
+                *d = al << 24 | ch(a[2]) << 16 | ch(a[1]) << 8 | ch(a[0]);
+            }
         }
-        for (d, a) in line.iter_mut().zip(&acc) {
-            let al = (a[3] + 0.5).clamp(0.0, 255.0) as u32;
-            let ch = |v: f32| ((v + 0.5).clamp(0.0, 255.0) as u32).min(al);
-            *d = al << 24 | ch(a[2]) << 16 | ch(a[1]) << 8 | ch(a[0]);
-        }
-    }
+    });
     out
 }
 

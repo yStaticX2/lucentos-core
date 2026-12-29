@@ -930,14 +930,15 @@ fn copy_region(img: &Image, b: &Buffer, r: Rect) {
     if r.is_empty() {
         return;
     }
-    for y in r.y..r.bottom() {
-        let src = &img.px[(y * img.w + r.x) as usize..(y * img.w + r.right()) as usize];
-        let dst_off = y as usize * b.pitch_px + r.x as usize;
-        if (dst_off + src.len()) * 4 > b.size {
-            break;
+    // Der Puffer liegt in `map`, so weit `size` reicht; niemand sonst schreibt hinein
+    let screen = unsafe { std::slice::from_raw_parts_mut(b.map, b.size / 4) };
+    let pitch = b.pitch_px;
+    let rows = (screen.len() / pitch) as i32;
+    lucent_ui::par::bands(screen, pitch, r.y..r.bottom().min(rows), r.w as usize, |ys, px| {
+        for (y, row) in ys.zip(px.chunks_mut(pitch)) {
+            row[r.x as usize..r.right() as usize].copy_from_slice(&img.px[(y * img.w + r.x) as usize..(y * img.w + r.right()) as usize]);
         }
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), b.map.add(dst_off), src.len()) };
-    }
+    });
 }
 
 /// Mauszeiger: klassischer Pfeil, weiß mit dunklem Rand, kantengeglättet.
