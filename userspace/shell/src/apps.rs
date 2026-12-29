@@ -82,9 +82,22 @@ pub const APP_DIR: &str = "/usr/share/lucent/apps";
 /// Von lucent-box erzeugte Einträge für Apps aus dem Arch-Container
 pub const BOX_DIR: &str = "/data/box/apps";
 
-/// Hat Flatpak seit dem letzten Einlesen etwas geändert? Wer `flatpak install` selbst im Terminal
-/// ruft, geht an lucent-box vorbei. Antwort: Zeitpunkt der Änderung
-pub fn flatpak_news(marks: &[String], exported: &str) -> Option<std::time::SystemTime> {
+/// Hier ändert sich etwas, wenn ein Launcher ein Spiel installiert oder entfernt (gelesen werden
+/// die Listen von `box/src/games.rs`)
+pub fn game_marks(home: &str) -> Vec<String> {
+    let app = |id: &str| format!("{home}/.var/app/{id}");
+    let mut v: Vec<String> = [format!("{home}/.local/share"), app("com.valvesoftware.Steam/.local/share")].map(|d| format!("{d}/Steam/steamapps")).into();
+    v.extend([format!("{home}/.local/share"), app("org.prismlauncher.PrismLauncher/data")].map(|d| format!("{d}/PrismLauncher/instances")));
+    for d in [format!("{home}/.config"), app("com.heroicgameslauncher.hgl/config")] {
+        v.extend(["legendaryConfig/legendary/installed.json", "gog_store/installed.json", "nile_config/nile/installed.json", "zoom_store/installed.json", "sideload_apps/library.json"].map(|f| format!("{d}/heroic/{f}")));
+    }
+    v.push(format!("{home}/.local/share/applications"));
+    v
+}
+
+/// Hat sich seit dem letzten Einlesen etwas geändert? Wer `flatpak install` selbst im Terminal
+/// ruft oder ein Spiel installiert, geht an lucent-box vorbei. Antwort: Zeitpunkt der Änderung
+pub fn app_news(marks: &[String], exported: &str) -> Option<std::time::SystemTime> {
     let at = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let new = marks.iter().filter_map(|p| at(p)).max()?;
     // Kurz warten: Meist liest lucent-box gerade selbst neu ein
@@ -212,12 +225,13 @@ fn log_dir() -> Option<std::path::PathBuf> {
 
 /// Name des Protokolls: das Programm selbst, nicht das `lucent-box` davor
 fn log_name(exec: &str) -> String {
-    let mut p = exec.split_whitespace();
+    let words = lucent_ui::argv::split(exec);
+    let mut p = words.iter().map(String::as_str);
     let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
     let mut name = base(p.next().unwrap_or(""));
     if name == "lucent-box" {
         match p.next() {
-            Some("run") => name = p.map(|a| a.trim_matches('"')).find(|a| *a != "env" && !a.contains('=') && !a.starts_with('-')).map(base).unwrap_or(name),
+            Some("run") => name = p.find(|a| *a != "env" && !a.contains('=') && !a.starts_with('-')).map(base).unwrap_or(name),
             Some("steam") => name = "steam".into(),
             _ => {}
         }
@@ -246,7 +260,7 @@ pub fn trim_logs() {
 }
 
 pub fn launch(exec: &str) {
-    let mut parts = exec.split_whitespace();
+    let mut parts = lucent_ui::argv::split(exec).into_iter();
     let Some(cmd) = parts.next() else { return };
     let mut c = std::process::Command::new(cmd);
     c.args(parts).stdin(std::process::Stdio::null());
@@ -334,7 +348,7 @@ mod tests {
         let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
         let now = std::time::SystemTime::now();
         let put = |n: &str, ago: u64| std::fs::File::create(p(n)).unwrap().set_modified(now - std::time::Duration::from_secs(ago)).unwrap();
-        let ask = || flatpak_news(&[p("eigen"), p("system")], &p("fertig")).is_some();
+        let ask = || app_news(&[p("eigen"), p("system")], &p("fertig")).is_some();
         put("eigen", 100);
         assert!(!ask(), "noch nie eingelesen: Das macht der Start der Shell");
         put("fertig", 50);

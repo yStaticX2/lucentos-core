@@ -402,7 +402,7 @@ impl Desktop {
             }
             QAct::Net(ssid, true) => {
                 // Passwort eingeben geht in den Einstellungen
-                self.actions.push(Action::Launch(format!("/bin/lucent-settings netzwerk {ssid}")));
+                self.actions.push(Action::Launch(lucent_ui::argv::join(&["/bin/lucent-settings", "netzwerk", &ssid])));
                 self.close_overlay(now);
             }
             QAct::Net(ssid, false) => {

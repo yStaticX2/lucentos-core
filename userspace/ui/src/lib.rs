@@ -14,6 +14,7 @@
 
 pub mod air;
 pub mod anim;
+pub mod argv;
 pub mod canvas;
 pub mod deflate;
 pub mod font;

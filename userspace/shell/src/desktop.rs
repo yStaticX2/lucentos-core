@@ -331,7 +331,8 @@ pub struct Desktop {
     zone: Zone,
     pub apps: Vec<App>,
     /// Letzte Änderung von Flatpak, die schon eingelesen wurde
-    pub(super) flatpak_seen: Option<std::time::SystemTime>,
+    /// Zuletzt gesehene Änderung an Flatpak-Apps und an Spielen
+    pub(super) apps_seen: [Option<std::time::SystemTime>; 2],
     pub windows: Vec<Window>,
     pub pointer: (f32, f32),
     pub sw_cursor: bool,
@@ -517,7 +518,7 @@ impl Desktop {
             shadows: Vec::new(),
             zone: Zone::load(),
             apps: apps::load(),
-            flatpak_seen: None,
+            apps_seen: [None; 2],
             windows: Vec::new(),
             pointer: (w as f32 / 2.0, h as f32 / 2.0),
             sw_cursor: false,
@@ -1262,7 +1263,7 @@ impl Desktop {
     fn start_overlay(&mut self, now: u64) {
         self.close_peek(now);
         // Neu installierte Apps (lucent-box) sofort zeigen
-        self.check_flatpak();
+        self.check_new_apps();
         self.apps = apps::load();
         // Beim Schließen erneut geöffnet: vom jetzigen Zustand aus weiter
         let again = std::mem::take(&mut self.ov_closing);

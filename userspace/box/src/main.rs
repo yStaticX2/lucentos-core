@@ -11,6 +11,7 @@
 //! jedem Start in den Container übernommen).
 
 mod disks;
+mod games;
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -28,6 +29,8 @@ const DONE: &str = ".lucent-box";
 const INSIDE_APPS: &str = "/.lucent-box-apps";
 /// Zeichen für die Shell, dass die Einträge vollständig sind (`shell/src/main.rs`)
 const DONE_APPS: &str = ".fertig";
+/// Spiele beim letzten Einlesen: `apps --spiele` tut nichts, solange sich daran nichts ändert
+const SEEN_GAMES: &str = ".spiele";
 /// Gruppen des Desktop-Benutzers im Grundsystem (tty, video, input, audio) – für /dev
 const DEV_GROUPS: [u32; 4] = [5, 44, 97, 92];
 
@@ -1179,6 +1182,8 @@ fn setup(root: &str, apps: &str, u: &User) {
 
 /// .desktop-Einträge des Containers als LucentOS-Apps (Startmenü) bereitstellen
 fn export_apps(root: &str, out: &str) {
+    // Vor dem Aufräumen: Beim ersten Mal werden hier Titelbilder gerechnet
+    let games = games_with_icons(root);
     let src = Path::new(root).join("usr/share/applications");
     let _ = std::fs::create_dir_all(out);
     if let Ok(rd) = std::fs::read_dir(out) {
@@ -1239,6 +1244,18 @@ fn export_apps(root: &str, out: &str) {
             n += 1;
         }
     }
+    for (g, own) in &games {
+        if let Some(p) = own {
+            plain.push((Path::new(&g.icon).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), p.clone()));
+        }
+        let themed = |names: &[String]| theme.as_ref().and_then(|t| themed_icon(t, names));
+        let icon = themed(&icon_names(&g.icon, &g.id, &g.class, "")).or_else(|| own.clone()).or_else(|| themed(&[g.launcher.to_string()])).or_else(|| icon_file(root, g.launcher)).unwrap_or_default();
+        let body = format!("name = {}\nexec = {}\nicon = {icon}\nkeywords = {}\nwmclass = {}\ncategory = {}\n", g.name, lucent_ui::argv::join(&g.exec), g.keywords, g.class, g.category);
+        if std::fs::write(Path::new(out).join(format!("box-{}.app", g.id)), body).is_ok() {
+            n += 1;
+        }
+    }
+    let _ = std::fs::write(Path::new(out).join(SEEN_GAMES), format!("{games:?}"));
     if root == "/" {
         export_mono("/usr/share/icons", &plain);
         export_pack(theme.as_ref());
@@ -1248,15 +1265,35 @@ fn export_apps(root: &str, out: &str) {
     eprintln!("    {n} Apps im Startmenü");
 }
 
+/// Installierte Spiele aller Benutzer, dazu ihr eigenes Symbol (fertiges PNG oder Titelbild)
+fn games_with_icons(root: &str) -> Vec<(games::Game, Option<String>)> {
+    let all = homes().into_iter().flat_map(|h| games::find(Path::new(root), &h));
+    all.map(|g| {
+        let own = icon_file(root, &g.icon).or_else(|| g.art.iter().find_map(|a| cover_icon(&g.id, a)));
+        (g, own)
+    })
+    .collect()
+}
+
+fn cover_icon(id: &str, art: &Path) -> Option<String> {
+    let file = format!("{ICONS}/{id}.png");
+    let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if at(Path::new(&file)) < at(art) {
+        std::fs::create_dir_all(ICONS).ok()?;
+        std::fs::write(&file, games::cover(art)?).ok()?;
+    }
+    Some(format!("{ROOT}{file}"))
+}
+
+/// Benutzerordner. /home teilen Container und Grundsystem: immer den echten Pfad nehmen
+fn homes() -> Vec<std::path::PathBuf> {
+    std::fs::read_dir("/home").into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
 /// Export-Ordner von Flatpak (systemweit und pro Benutzer)
 fn flatpak_export_dirs(root: &str) -> Vec<std::path::PathBuf> {
     let mut v = vec![Path::new(root).join("var/lib/flatpak/exports")];
-    // /home teilen Container und Grundsystem: immer den echten Pfad nehmen
-    if let Ok(rd) = std::fs::read_dir("/home") {
-        for e in rd.flatten() {
-            v.push(e.path().join(".local/share/flatpak/exports"));
-        }
-    }
+    v.extend(homes().iter().map(|h| h.join(".local/share/flatpak/exports")));
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
 
@@ -1466,7 +1503,8 @@ echo; echo "== Ende"
 fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
     let sub = rest.first().map(String::as_str).unwrap_or("");
     let ids: Vec<String> = rest.iter().skip(1).cloned().collect();
-    if ids.iter().any(|i| !valid_app_id(i)) {
+    // Nach „starten ID“ folgen Wörter für die App selbst (ein Spiel in Heroic oder Prism)
+    if ids.iter().take(if sub == "starten" { 1 } else { usize::MAX }).any(|i| !valid_app_id(i)) {
         die("ungültige App-ID");
     }
     let has_flatpak = Path::new(root).join("usr/bin/flatpak").exists();
@@ -1541,6 +1579,7 @@ fn flathub_command(root: &str, apps: &str, u: &User, rest: &[String]) -> i32 {
             if is_electron(&Path::new(&u.home).join(".local/share/flatpak/app").join(id).join("current/active/files"), 5) {
                 args.extend(["--disable-gpu-compositing", "--use-gl=angle", "--use-angle=swiftshader"]);
             }
+            args.extend(ids[1..].iter().map(String::as_str));
             let mut c = flat(&args);
             // Ausgaben mitschreiben: daran sieht `lucent-box bericht`, warum etwas nicht startet
             if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
@@ -1580,13 +1619,9 @@ fn icon_file(root: &str, name: &str) -> Option<String> {
     let file = format!("{ICONS}/{stem}.png");
     let newer = |a: &str, b: &str| Some(std::fs::metadata(a).ok()?.modified().ok()? >= std::fs::metadata(b).ok()?.modified().ok()?);
     if newer(&file, &svg) != Some(true) {
-        // Das SVG kommt von einer fremden App: ohne Rechte rechnen, nur das Ergebnis speichern
-        let mut c = Command::new("/usr/bin/rsvg-convert");
-        // (über die Eingabe: den Benutzerordner, in dem Flatpaks liegen, dürfte es nicht lesen)
-        c.args(["-w", "128", "-h", "128", "-a"]).env_clear().uid(65534).gid(65534).current_dir("/").stdin(std::fs::File::open(&svg).ok()?);
-        let o = c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG"))?;
+        let data = svg_png(&svg)?;
         std::fs::create_dir_all(ICONS).ok()?;
-        std::fs::write(&file, o.stdout).ok()?;
+        std::fs::write(&file, data).ok()?;
     }
     Some(format!("{ROOT}{file}"))
 }
@@ -1612,15 +1647,23 @@ fn themed_icon(t: &IconTheme, names: &[String]) -> Option<String> {
     Some(format!("{ROOT}{file}"))
 }
 
-/// SVG aus einem fremden Thema zu PNG: ohne Rechte rechnen und über die Eingabe (den
-/// Benutzerordner dürfte es nicht lesen)
 fn svg_png(f: &str) -> Option<Vec<u8>> {
+    rsvg(std::fs::read(f).ok()?)
+}
+
+/// Fremdes SVG zu PNG: ohne Rechte rechnen und über die Eingabe (den Benutzerordner dürfte es
+/// nicht lesen)
+fn rsvg(svg: Vec<u8>) -> Option<Vec<u8>> {
+    use std::process::Stdio;
     let mut c = Command::new("/usr/bin/rsvg-convert");
-    c.args(["-w", "128", "-h", "128", "-a"]).env_clear().current_dir("/").stdin(std::fs::File::open(f).ok()?).stderr(std::process::Stdio::null());
+    c.args(["-w", "128", "-h", "128", "-a"]).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if lsys::geteuid() == 0 {
         c.uid(65534).gid(65534);
     }
-    c.output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG")).map(|o| o.stdout)
+    let mut child = c.spawn().ok()?;
+    // Schreibt erst, wenn alles gelesen ist; ein Abbruch zeigt sich am Ergebnis
+    let _ = std::io::Write::write_all(&mut child.stdin.take()?, &svg);
+    child.wait_with_output().ok().filter(|o| o.status.success() && o.stdout.starts_with(b"\x89PNG")).map(|o| o.stdout)
 }
 
 /// Gerechnete Symbole (im Container; die Shell liest sie unter /data/arch/…)
@@ -1658,9 +1701,9 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
             cands.push(format!("/usr/share/icons/hicolor/{size}/apps/{name}.png"));
         }
         // Flathub-Apps: Symbole aus den Export-Ordnern (Pfad im Grundsystem)
-        for d in flatpak_export_dirs(root) {
+        for d in flatpak_export_dirs(root).iter().map(|d| d.join("share")).chain(homes().iter().map(|h| h.join(".local/share"))) {
             for size in ["128x128", "96x96", "64x64", "256x256", "512x512", "48x48"] {
-                let p = d.join(format!("share/icons/hicolor/{size}/apps/{name}.png"));
+                let p = d.join(format!("icons/hicolor/{size}/apps/{name}.png"));
                 if simple_png(&p) {
                     let p = p.to_string_lossy().into_owned();
                     // Im Container (root "/") liegt das Systemverzeichnis im Grundsystem unter ROOT
@@ -1670,7 +1713,7 @@ fn find_icon(root: &str, name: &str) -> Option<String> {
         }
         cands.push(format!("/usr/share/pixmaps/{name}.png"));
     }
-    cands.into_iter().filter(|c| c.ends_with(".png")).find(|c| Path::new(root).join(c.trim_start_matches('/')).is_file()).map(|c| format!("{ROOT}{c}"))
+    cands.into_iter().filter(|c| c.ends_with(".png")).find(|c| Path::new(root).join(c.trim_start_matches('/')).is_file()).map(|c| if c.starts_with("/home/") { c } else { format!("{ROOT}{c}") })
 }
 
 /// Kann die Shell dieses PNG lesen (mindestens 8 Bit je Farbe, ohne Zeilensprung)?
@@ -1744,12 +1787,7 @@ fn desktop_entry(text: &str) -> Option<(String, String, String, String, String)>
         return None;
     }
     let name = get("Name")?;
-    let exec: Vec<String> = kv
-        .get("Exec")?
-        .split_whitespace()
-        .filter(|w| !(w.len() == 2 && w.starts_with('%')))
-        .map(|w| w.trim_matches('"').replace("%%", "%"))
-        .collect();
+    let exec: Vec<String> = lucent_ui::argv::split(kv.get("Exec")?).into_iter().filter(|w| !(w.len() == 2 && w.starts_with('%'))).map(|w| w.replace("%%", "%")).collect();
     if exec.is_empty() {
         return None;
     }
@@ -1757,7 +1795,7 @@ fn desktop_entry(text: &str) -> Option<(String, String, String, String, String)>
     if let Some(g) = get("GenericName") {
         kw = format!("{kw} {g}");
     }
-    Some((name, exec.join(" "), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase(), kv.get("StartupWMClass").cloned().unwrap_or_default()))
+    Some((name, lucent_ui::argv::join(&exec), kv.get("Icon").cloned().unwrap_or_default(), kw.trim().to_lowercase(), kv.get("StartupWMClass").cloned().unwrap_or_default()))
 }
 
 // ---------------------------------------------------------------------- Steam
@@ -2533,6 +2571,9 @@ fn main() {
             }
             let _ = std::fs::write(&mark, build);
             enter(root, apps);
+            if rest.first().is_some_and(|a| a == "--spiele") && std::fs::read_to_string(format!("{INSIDE_APPS}/{SEEN_GAMES}")).is_ok_and(|s| s == format!("{:?}", games_with_icons("/"))) {
+                return;
+            }
             export_apps("/", INSIDE_APPS);
         }
         "suche" | "installieren" | "entfernen" | "aktualisieren" => {

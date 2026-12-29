@@ -1564,7 +1564,7 @@ impl App {
                 Some(Action::SoundDefault(id)) => self.sound_load(Some(id)),
                 Some(Action::FlatRun(id)) => {
                     if let Some(e) = self.store.exec(&id) {
-                        let mut p = e.split_whitespace();
+                        let mut p = lucent_ui::argv::split(&e).into_iter();
                         let _ = p.next().map(|c| Command::new(c).args(p).stdin(Stdio::null()).spawn());
                     } else {
                         let _ = Command::new(box_bin()).args(["flathub", "starten", &id]).stdin(Stdio::null()).spawn();

@@ -297,21 +297,27 @@ impl Desktop {
         }
     }
 
-    /// Im Terminal mit `flatpak` installiert? Dann Einträge und Symbole erzeugen lassen
-    pub(super) fn check_flatpak(&mut self) {
+    /// Im Terminal mit `flatpak` oder in einem Launcher installiert? Dann Einträge und Symbole
+    /// erzeugen lassen
+    pub(super) fn check_new_apps(&mut self) {
         let home = std::env::var("HOME").unwrap_or_default();
-        let marks = [format!("{home}/.local/share/flatpak/.changed"), "/data/arch/var/lib/flatpak/.changed".into()];
-        let news = apps::flatpak_news(&marks, &format!("{}/.fertig", apps::BOX_DIR));
-        // Jede Änderung nur einmal, auch wenn das Einlesen scheitert
-        if news.is_some() && news != self.flatpak_seen {
-            self.flatpak_seen = news;
-            apps::launch("/bin/lucent-box apps");
+        let flatpak = vec![format!("{home}/.local/share/flatpak/.changed"), "/data/arch/var/lib/flatpak/.changed".into()];
+        let todo = [(flatpak, "/bin/lucent-box apps"), (apps::game_marks(&home), "/bin/lucent-box apps --spiele")];
+        for ((marks, cmd), seen) in todo.iter().zip(&mut self.apps_seen) {
+            let news = apps::app_news(marks, &format!("{}/.fertig", apps::BOX_DIR));
+            // Jede Änderung nur einmal, auch wenn das Einlesen scheitert
+            if news.is_some() && news != *seen {
+                *seen = news;
+                apps::launch(cmd);
+                // Zwei Läufe zugleich kämen sich in die Quere; der Rest in einer Minute
+                return;
+            }
         }
     }
 
-    /// Minütlich: Papierkorb gefüllt? Akkustand? Neue Flatpak-Apps?
+    /// Minütlich: Papierkorb gefüllt? Akkustand? Neue Apps und Spiele?
     pub(super) fn refresh_dock(&mut self) {
-        self.check_flatpak();
+        self.check_new_apps();
         self.prepare_strip();
         let home = std::env::var("HOME").unwrap_or_default();
         let full = std::fs::read_dir(format!("{home}/.local/share/Trash/files")).is_ok_and(|mut d| d.next().is_some());
