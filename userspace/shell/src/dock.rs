@@ -400,12 +400,12 @@ impl Desktop {
         out
     }
 
-    /// Schrift hell oder dunkel, je nachdem was dahinter liegt
-    fn menubar_ink(&self) -> Color {
-        let (w, h) = (self.wallpaper.w, self.bar_h().min(self.wallpaper.h));
+    /// Schrift hell oder dunkel, je nachdem was dort vom Hintergrundbild dahinter liegt
+    pub(super) fn wall_ink(&self, r: Rect) -> Color {
+        let w = self.wallpaper.w;
         let (mut sum, mut n) = (0.0, 0.0f32);
-        for y in (0..h).step_by(6) {
-            for x in (0..w).step_by(24) {
+        for y in (r.y.max(0)..r.bottom().min(self.wallpaper.h)).step_by(6) {
+            for x in (r.x.max(0)..r.right().min(w)).step_by(24) {
                 let p = self.wallpaper.px[(y * w + x) as usize];
                 sum += Color::rgb((p >> 16) as u8, (p >> 8) as u8, p as u8).luminance();
                 n += 1.0;
@@ -423,7 +423,7 @@ impl Desktop {
         let now = self.frame_now;
         self.sync_bars(now);
         let rise = self.enter_rise(false);
-        let base_ink = self.menubar_ink();
+        let base_ink = self.wall_ink(Rect::new(0, 0, self.w, h));
         let titles = self.menu_titles();
         let open = match self.overlay {
             Overlay::Menu { which, .. } if !self.ov_closing => Some(which),

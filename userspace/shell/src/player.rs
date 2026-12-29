@@ -373,7 +373,7 @@ impl Desktop {
 
     /// Bild ohne Bewegliches, ohne eigenen Hintergrund (Rand für den Schatten des Covers)
     fn player_base(&mut self, r: Rect, m: &Media, edge: i32) -> Image {
-        let s = self.s;
+        let (s, ink) = (self.s, self.wall_ink(r));
         let mut out = Image::new(r.w + 2 * edge, r.h + 2 * edge);
         // Alles Folgende rechnet mit der Lage im Bild samt Rand
         let r = Rect::new(edge, edge, r.w, r.h);
@@ -398,17 +398,17 @@ impl Desktop {
         let tx = (c.right() + self.px(14.0)) as f32;
         let maxw = self.player_buttons(r)[0].x as f32 - 8.0 * s - tx;
         if let Some(f) = self.fonts.bold() {
-            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 27.0 * s), &f.ellipsize(title, 15.5 * s, maxw), 15.5 * s, self.pal.text);
+            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 27.0 * s), &f.ellipsize(title, 15.5 * s, maxw), 15.5 * s, ink);
         }
         if let Some(f) = self.fonts.ui() {
-            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 47.0 * s), &f.ellipsize(sub, 13.0 * s, maxw), 13.0 * s, self.pal.fg.with_alpha(0.8));
+            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 47.0 * s), &f.ellipsize(sub, 13.0 * s, maxw), 13.0 * s, ink.with_alpha(0.8));
         }
         out
     }
 
     /// Schrift direkt auf dem Hintergrundbild: ein weicher Saum in der Gegenfarbe hält sie lesbar
     fn text_on_wall(&self, cv: &mut Canvas, f: &lucent_ui::font::Font, (x, y): (f32, f32), text: &str, size: f32, ink: Color) {
-        let halo = if self.pal.dark { Color::BLACK } else { Color::WHITE }.with_alpha(0.16 * ink.a);
+        let halo = if ink.luminance() > 0.5 { Color::BLACK } else { Color::WHITE }.with_alpha(0.16 * ink.a);
         for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0), (-1.0, 1.0), (1.0, 1.0)] {
             f.draw(cv, x + dx * self.s, y + dy * self.s, text, size, halo);
         }
@@ -443,16 +443,17 @@ impl Desktop {
         }
         self.player.base = Some(base);
         // Tasten
+        let fg = self.wall_ink(home);
         let b = self.player_buttons(r);
         let pop = self.player.pop.value(now);
         for (i, icon) in [Icon::Prev, if m.playing { Icon::Pause } else { Icon::Play }, Icon::Next].into_iter().enumerate() {
             let g = self.player.glow[i].value(now).clamp(0.0, 1.2);
             let (cx, cy) = (b[i].x as f32 + b[i].w as f32 / 2.0, b[i].y as f32 + b[i].h as f32 / 2.0);
-            let ink = self.pal.fg.with_alpha(show * if self.player_can(i) { 1.0 } else { 0.28 });
+            let ink = fg.with_alpha(show * if self.player_can(i) { 1.0 } else { 0.28 });
             if i == 1 {
-                cv.fill_circle(cx, cy, b[i].w as f32 / 2.0 * (1.0 + 0.07 * g), self.pal.fg.with_alpha(show * (0.13 + 0.10 * g)));
+                cv.fill_circle(cx, cy, b[i].w as f32 / 2.0 * (1.0 + 0.07 * g), fg.with_alpha(show * (0.13 + 0.10 * g)));
             } else if g > 0.01 {
-                cv.fill_circle(cx, cy, b[i].w as f32 / 2.0 * (0.8 + 0.2 * g), self.pal.fg.with_alpha(show * 0.14 * g));
+                cv.fill_circle(cx, cy, b[i].w as f32 / 2.0 * (0.8 + 0.2 * g), fg.with_alpha(show * 0.14 * g));
             }
             let isz = self.px(if i == 1 { 20.0 * pop } else { 18.0 } * (1.0 + 0.06 * g)).max(2);
             self.icons.draw(cv, icon, (cx - isz as f32 / 2.0).round() as i32, (cy - isz as f32 / 2.0).round() as i32, isz, ink);
@@ -463,13 +464,13 @@ impl Desktop {
             let y = r.y + self.px(152.0);
             let bar = Rect::new(r.x + self.px(16.0), y, r.w - self.px(32.0), self.px(4.0).max(2));
             let rad = bar.h as f32 / 2.0;
-            cv.fill_rrect(bar, rad, &Paint::Solid(self.pal.fg.with_alpha(0.16 * show)), false);
+            cv.fill_rrect(bar, rad, &Paint::Solid(fg.with_alpha(0.16 * show)), false);
             let w = bar.w as f64 * pos as f64 / m.len as f64;
             if w >= 1.0 {
-                cv.fill_rrect(Rect::new(bar.x, bar.y, (w as i32).max(bar.h), bar.h), rad, &Paint::Solid(self.player.colors.0.mix(self.pal.fg, 0.35).with_alpha(show)), false);
+                cv.fill_rrect(Rect::new(bar.x, bar.y, (w as i32).max(bar.h), bar.h), rad, &Paint::Solid(self.player.colors.0.mix(fg, 0.35).with_alpha(show)), false);
             }
             if let Some(f) = self.fonts.ui() {
-                let (size, ink) = (11.0 * s, self.pal.fg.with_alpha(0.75 * show));
+                let (size, ink) = (11.0 * s, fg.with_alpha(0.75 * show));
                 let (a, e) = (minutes(pos), minutes(m.len));
                 let base = (y + self.px(18.0)) as f32;
                 self.text_on_wall(cv, f, (bar.x as f32, base), &a, size, ink);

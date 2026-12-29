@@ -1,3 +1,22 @@
+# Beta v0.12.0: Flüssigere Fenster, Spiele als eigene Apps (29.12.2026)
+
+- Ruckeln, Ursache: Jede Bewegung zeichnete alle Glasfenster unter dem vordersten neu, die Übersicht auch Verdecktes, und scharfe Vorschaubilder (bis 20 ms) entstanden im Hauptfaden.
+  Jetzt: Vorrat unter dem vordersten Fenster (`shell/src/under.rs`, Kacheln zu 64 px), drei Helferfäden für Zeilenarbeit (`ui/src/par.rs`, auf den Punkt gleiches Bild), Vorschaubilder im
+  Nebenfaden (`overview.rs` `Shrinker`), Verdecktes auslassen (`uncovered`). Größe ändern: höchstens eine offene Größe je App, die neueste nach ihrem Bild oder nach 100 ms (`resize_tick`).
+- Gemessen mit `--bench 1920x1080` und den Einstellungen des Nutzers, Schnitt in ms (165 Hz = 6,06 ms): Ziehen mit 8 Fenstern 18,1 → 0,9, Größe ändern mit 8 Fenstern 20,4 → 1,3,
+  Übersicht öffnen 9,5 → 3,2, schließen 25,7 → 2,8, Maus in der Übersicht zu spät 40 → 0 von 300. Einzelne Spitzen bleiben: Alt+Tab öffnen rund 20 ms, Übersicht schließen 12 bis 20 ms.
+- Protokoll: Hänger über 100 ms nennen jetzt den Schritt, nach dem Ziehen steht eine Zeile mit verpassten Bildern (`Watch`).
+- Spiele: `box/src/games.rs` liest Steam (`appmanifest_*.acf` aller Bibliotheken, ohne Proton und Laufzeiten), Heroic (Listen je Laden), Prism (Instanzen) und Einträge der Kategorie Game aus
+  `~/.local/share/applications`. Symbol: `steam_icon_ID`, sonst Titelbild (`cover`, gerechnet von `rsvg-convert` ohne Rechte), sonst Symbol des Launchers.
+  Auslöser `check_new_apps` (minütlich und beim Öffnen des Startmenüs) ruft `lucent-box apps --spiele`; ohne Änderung (`.spiele`) passiert nichts.
+  Grenzen: GOG, Amazon, Zoom und eigene Spiele in Heroic nur nach dessen Programmcode gebaut, nicht mit echten Daten geprüft. Lutris, Bottles und itch nur über Verknüpfungen, die sie selbst anlegen.
+  Liegt eine Steam-Bibliothek auf einer anderen Platte, löst erst die Änderung im Hauptordner das Einlesen aus.
+- Startbefehle: `ui/src/argv.rs` trennt und verbindet Wörter mit Anführungszeichen (Shell, Einstellungen, lucent-box).
+- Mitwechseln (`move_to_ws`), Namen der Bildschirmfotos (`shot.rs`), Player ohne Hintergrund mit Schriftfarbe nach dem Bild (`dock.rs` `wall_ink`), Register-Symbol im Dock.
+- Enthält 0.11.2. Geprüft: Tests aller geänderten Programme, Vorschaubilder, echte Launcher-Ordner eingelesen. Offen: alles am echten PC, Spielstart aus dem Menü.
+
+---
+
 # Beta v0.11.2: Alt klemmt in Spielen nach Alt+Tab nicht mehr (27.12.2026)
 
 - Beim Wechsel mit Alt+Tab bekam ein Spiel „Alt gedrückt“, aber nie „Alt los“: Der X-Fokus war weg, bevor Xwayland die Tasten losließ. Jetzt merkt sich `wl.rs` die Tasten je App (`down`)

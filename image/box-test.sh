@@ -164,6 +164,15 @@ I="$(sed -n 's/^icon = //p' /data/box/apps/box-org.vitreos.Probe.app)"
 file "$I" | grep -q 'PNG image data, 128 x 128' || { fehler "Flatpak ohne Symbol: $I"; cat "$OUT/flatpak-symbole.log"; }
 rm "$EX/applications/org.vitreos.Probe.desktop" "$EX/icons/hicolor/scalable/apps/org.vitreos.Probe.svg"; lucent-box apps > /dev/null 2>&1
 
+# ---- Spiele: Eine Instanz in Prism bekommt einen eigenen Eintrag und verschwindet wieder
+G="$HOME/.local/share/PrismLauncher/instances/Probe 1"; mkdir -p "$G"; echo 'name=Probe 1' > "$G/instance.cfg"
+E=/data/box/apps/box-spiel-prism-Probe_1.app
+lucent-box apps --spiele > /dev/null 2>&1
+grep -qx 'exec = /bin/lucent-box run prismlauncher --launch "Probe 1"' "$E" || { fehler "Spiel nicht im Startmenü"; cat "$E"; }
+[ -f "$(sed -n 's/^icon = //p' "$E")" ] || fehler "Spiel ohne Symbol"
+rm -r "$G"; lucent-box apps --spiele > /dev/null 2>&1
+[ -e "$E" ] && fehler "gelöschtes Spiel noch im Startmenü"
+
 # ---- Liegengebliebene Sperre von pacman: verschwindet von selbst, eine benutzte bleibt
 LCK=/data/arch/var/lib/pacman/db.lck
 sudo touch -d '1 hour ago' $LCK

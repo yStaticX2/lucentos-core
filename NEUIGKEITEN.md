@@ -3,6 +3,15 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 29.12.2026
+- Spiele bekommen einen eigenen Eintrag im Startmenü und im App-Register, sobald sie installiert sind: aus Steam, Heroic (Epic, GOG, Amazon) und Prism Launcher. Aus anderen Launchern, wenn sie eine Verknüpfung anlegen. Es dauert höchstens etwa eine Minute; deinstallierte Spiele verschwinden wieder
+- Fenster ziehen und in der Größe ändern läuft deutlich flüssiger, vor allem mit vielen offenen Fenstern. Auch die Maus in der Übersicht aller Fenster hängt nicht mehr hinterher
+- Schiebst du ein Fenster auf eine andere Arbeitsfläche, wechselst du direkt mit
+- Bildschirmfotos heißen jetzt nach dem, was darauf ist, zum Beispiel „Ausschnitt Firefox“ mit Datum und Uhrzeit. Der Name steht schon beim Auswählen am Rahmen
+- Der Player auf dem Desktop hat keinen Hintergrund mehr. Schrift und Tasten richten sich nach dem Bild dahinter
+- Dock: Das Symbol des App-Registers bekommt beim Anklicken keinen grauen Hintergrund mehr und wird wieder klein, wenn die Maus weg ist
+- Behoben: Apps, deren Pfad ein Leerzeichen enthält, ließen sich nicht starten. Dasselbe galt für WLANs mit Leerzeichen im Namen, wenn das Passwort gefragt war
+
 ## 27.12.2026
 - Behoben: Nach dem Wechsel mit Alt+Tab hielten manche Spiele die Alt-Taste weiter für gedrückt und reagierten nicht mehr richtig
 
