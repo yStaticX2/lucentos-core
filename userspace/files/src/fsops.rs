@@ -145,7 +145,7 @@ pub fn icon_for(e: &Entry) -> Icon {
     match ext {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" | "avif" => Icon::Image,
         "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" | "aac" => Icon::Music,
-        "mp4" | "mkv" | "webm" | "mov" | "avi" => Icon::Video,
+        _ if lucent_ui::photo::is_video(&e.path) => Icon::Video,
         "txt" | "md" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "csv" | "xlsx" | "ods" | "pptx" => Icon::Doc,
         _ => Icon::File,
     }
@@ -169,8 +169,8 @@ pub fn open_with_app(p: &Path) -> Result<String, String> {
     if is_text(p) {
         return edit_text(p);
     }
-    if lucent_ui::photo::readable(p) {
-        return std::process::Command::new("/bin/lucent-apps").arg("bilder").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "Bilder".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
+    if lucent_ui::photo::readable(p) || lucent_ui::photo::is_video(p) {
+        return std::process::Command::new("/bin/lucent-apps").arg("bilder").arg(p).stdin(std::process::Stdio::null()).spawn().map(|_| "der Medienvorschau".to_string()).map_err(|e| format!("Öffnen fehlgeschlagen: {e}"));
     }
     if !Path::new("/data/arch/usr/bin/xdg-open").exists() {
         return Err("Zum Öffnen fehlt ein Programm – unter Einstellungen → Apps z. B. „xdg-utils“ und einen Bildbetrachter installieren".into());

@@ -117,8 +117,11 @@ pub mod toplevel {
     pub const REQ_SET_TITLE: u16 = 2;
     pub const REQ_SET_APP_ID: u16 = 3;
     pub const REQ_MOVE: u16 = 5;
+    pub const REQ_SET_FULLSCREEN: u16 = 11;
+    pub const REQ_UNSET_FULLSCREEN: u16 = 12;
     pub const EV_CONFIGURE: u16 = 0;
     pub const EV_CLOSE: u16 = 1;
     pub const STATE_MAXIMIZED: u32 = 1;
+    pub const STATE_FULLSCREEN: u32 = 2;
     pub const STATE_ACTIVATED: u32 = 4;
 }

@@ -4534,6 +4534,16 @@ impl Desktop {
         was_off
     }
 
+    /// Ist eine Ruhezeit um?
+    pub fn idle_due(&self, now: u64) -> bool {
+        ["power.dim_after", "power.screen_off_after", "power.sleep_after"].iter().any(|k| self.idle_at(k).is_some_and(|t| now >= t))
+    }
+
+    /// Fenster auf dieser Arbeitsfläche, nicht minimiert und nicht hinter dem Sperrbildschirm
+    pub fn in_view(&self, id: u32) -> bool {
+        self.lock.is_none() && self.windows.iter().any(|w| w.id == id && w.ws == self.ws && !w.minimized && !w.closing)
+    }
+
     /// Prüft die Ruhezeiten. Gibt true zurück, wenn der Bildschirm jetzt ausgehen soll.
     pub fn idle_tick(&mut self, now: u64) -> bool {
         self.control_tick(now);

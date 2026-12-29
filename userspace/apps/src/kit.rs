@@ -27,6 +27,8 @@ pub trait App {
     fn draw(&mut self, ui: &mut Ui, cv: &mut Canvas);
     fn press(&mut self, _ui: &mut Ui, _id: u32) {}
     fn drag(&mut self, _ui: &mut Ui) {}
+    /// Zeiger bewegt sich (ohne gedrückte Taste)
+    fn motion(&mut self, _ui: &mut Ui) {}
     fn release(&mut self, _ui: &mut Ui) {}
     /// Mausrad. true = die App hat es selbst verwendet
     fn scroll(&mut self, _ui: &mut Ui, _dy: f32) -> bool {
@@ -67,6 +69,10 @@ pub struct Ui {
     pub copy: Option<String>,
     pub want_paste: bool,
     pub quit: bool,
+    /// Wünsche an das Fenster: Vollbild, Bildschirm wach halten, Zeiger ausblenden
+    pub full: bool,
+    pub awake: bool,
+    pub blind: bool,
     /// Bewegliche Markierungen und Schalter, nach Namen
     moves: HashMap<u32, Anim>,
     /// Plätze von Zeilen, nach Namen
@@ -124,6 +130,9 @@ impl Ui {
             copy: None,
             want_paste: false,
             quit: false,
+            full: false,
+            awake: false,
+            blind: false,
             moves: HashMap::new(),
             places: Springs::default(),
             scrolls: HashMap::new(),
@@ -480,12 +489,22 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
     let mut title = app.title();
     let mut win = Window::open_with(&title, app_id, w, h, true)?;
     let mut pressed = false;
+    // Vollbild: zuletzt verlangt, zuletzt gemeldet. Zeiger: gerade ausgeblendet?
+    let (mut asked, mut told, mut blind) = (false, false, false);
     loop {
         let wait = if ui.dirty && win.can_draw() { 0 } else { app.timeout() };
         for ev in win.wait(wait, &mut [])? {
             match ev {
                 Event::Close => ui.quit |= app.close(&mut ui),
-                Event::Configure { .. } | Event::Focus(true) => ui.dirty = true,
+                Event::Configure { .. } => {
+                    ui.dirty = true;
+                    // Auch die Shell kann das Vollbild beenden (Super+F)
+                    if win.fullscreen != told {
+                        told = win.fullscreen;
+                        (ui.full, asked) = (told, told);
+                    }
+                }
+                Event::Focus(true) => ui.dirty = true,
                 Event::Focus(false) => ui.mods = Mods::default(),
                 Event::Scale(k) => {
                     ui.k = k;
@@ -496,9 +515,10 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
                     let at = ui.at(ui.pointer.0, ui.pointer.1);
                     if pressed {
                         app.drag(&mut ui);
-                    } else if at != ui.hover {
+                    } else {
+                        ui.dirty |= at != ui.hover;
                         ui.hover = at;
-                        ui.dirty = true;
+                        app.motion(&mut ui);
                     }
                 }
                 Event::PointerLeave => {
@@ -553,6 +573,15 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
         }
         if ui.quit {
             return Ok(());
+        }
+        if ui.full != asked {
+            asked = ui.full;
+            win.set_fullscreen(asked);
+        }
+        win.keep_awake(ui.awake);
+        if ui.blind != blind {
+            blind = ui.blind;
+            win.hide_pointer(blind);
         }
         if title != app.title() {
             title = app.title();

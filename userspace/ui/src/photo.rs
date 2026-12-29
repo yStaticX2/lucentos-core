@@ -29,6 +29,11 @@ pub fn readable(p: &Path) -> bool {
     matches!(e.as_str(), "png" | "jpg" | "jpeg" | "jfif") || helper(&e).is_some_and(|h| Path::new("/data/arch/usr/bin").join(h).exists())
 }
 
+/// Video, das die Medienvorschau abspielt
+pub fn is_video(p: &Path) -> bool {
+    matches!(ext(p).as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi")
+}
+
 /// Bilddaten lesen, aufrecht gedreht
 pub fn read(d: &[u8]) -> Result<Image, String> {
     if crate::jpeg::is_jpeg(d) {

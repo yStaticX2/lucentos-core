@@ -39,6 +39,7 @@ const GLOBALS: &[(u32, &str, u32)] = &[
     (11, "wp_cursor_shape_manager_v1", 1),
     (12, "zwp_relative_pointer_manager_v1", 1),
     (13, "zwp_pointer_constraints_v1", 1),
+    (17, "zwp_idle_inhibit_manager_v1", 1),
 ];
 
 /// Nur für den Dienst, der den Bildschirm an Discord, Browser usw. weiterreicht
@@ -261,6 +262,9 @@ enum Obj {
     RelPointer,
     Constraints,
     Constraint(Hold),
+    IdleManager,
+    /// Hält den Bildschirm wach, solange diese Oberfläche zu sehen ist
+    Inhibitor(u32),
     CapSources,
     CapSource,
     CapManager,
@@ -338,6 +342,8 @@ fn kind(o: &Obj) -> &'static str {
         Obj::RelPointer => "rel_pointer",
         Obj::Constraints => "constraints",
         Obj::Constraint(_) => "constraint",
+        Obj::IdleManager => "idle_manager",
+        Obj::Inhibitor(_) => "inhibitor",
         Obj::CapSources => "cap_sources",
         Obj::CapSource => "cap_source",
         Obj::CapManager => "cap_manager",
@@ -384,6 +390,8 @@ fn is_destructor(k: &str, op: u16) -> bool {
             | ("rel_pointer", 0)
             | ("constraints", 0)
             | ("constraint", 0)
+            | ("idle_manager", 0)
+            | ("inhibitor", 0)
             | ("cap_sources", 1)
             | ("cap_source", 0)
             | ("cap_manager", 2)
@@ -1146,6 +1154,11 @@ impl Server {
                 self.caps.push(Cap { cid, frame: m.obj, session, buf, cursor: *cursor, wait: *seen, since: now });
             }
 
+            ("idle_manager", 1) => {
+                let (id, surface) = (r.u(), r.u());
+                c.objs.insert(id, Ent { o: Obj::Inhibitor(surface), v: ver });
+            }
+
             // ---------------------------------------------------------- Maussperre
             ("rel_manager", 1) => {
                 let id = r.u();
@@ -1513,6 +1526,16 @@ impl Server {
         }
     }
 
+    /// Spielt gerade ein sichtbares Fenster etwas ab, bei dem der Bildschirm nicht ausgehen soll?
+    pub fn awake(&self, desk: &Desktop) -> bool {
+        self.clients.iter().enumerate().any(|(ci, c)| {
+            c.objs.values().any(|e| {
+                let Obj::Inhibitor(s) = e.o else { return false };
+                c.surf(self.root_of(ci, s)).and_then(|s| s.window).is_some_and(|w| desk.in_view(w))
+            })
+        })
+    }
+
     fn bind(&mut self, ci: usize, name: u32, v: u32, id: u32) {
         let (w, h, mhz) = (self.out_w, self.out_h, self.refresh_mhz);
         let scale_int = self.scale.ceil() as i32;
@@ -1555,6 +1578,7 @@ impl Server {
             11 => Obj::ShapeManager,
             12 => Obj::RelManager,
             13 => Obj::Constraints,
+            17 => Obj::IdleManager,
             14 => Obj::CapSources,
             15 => Obj::CapManager,
             16 => {

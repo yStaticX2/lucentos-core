@@ -196,7 +196,7 @@ struct Done {
 /// Programm im Container, das aus dieser Datei ein Bild macht: Videos und PDFs
 fn painter(p: &Path) -> Option<&'static str> {
     let h = match p.extension()?.to_string_lossy().to_lowercase().as_str() {
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => "ffmpeg",
+        _ if photo::is_video(p) => "ffmpeg",
         "pdf" => "pdftoppm",
         _ => return None,
     };

@@ -817,6 +817,10 @@ fn run() -> Result<(), String> {
             // lucent-init startet den Desktop mit dem vorherigen Modus neu
             return Ok(());
         }
+        // Ein Video läuft: nicht abdunkeln, nicht ausschalten, nicht schlafen
+        if desk.idle_due(now_ms()) && server.awake(&desk) {
+            desk.activity(now_ms());
+        }
         // Ruhezustand: nach der eingestellten Zeit Bildschirm aus und (mit Passwort) sperren
         if desk.idle_tick(now_ms()) {
             if desk.lock.is_none() && init_request("haspass").as_deref() == Some("yes") {
@@ -1167,6 +1171,7 @@ fn headless(args: &[String]) -> Result<(), String> {
                     // Wie eine echte Maus: relative Bewegung
                     Some("rel") => moved |= move_pointer(&mut desk, &mut server, (num(1), num(2)), (num(1), num(2))),
                     Some("bilder") => eprintln!("lucent-shell: Bilder direkt {}, gezeichnet {}, GPU-Puffer auf dem Schirm: {}", counts.0, counts.1, screen.is_some()),
+                    Some("wach") => eprintln!("lucent-shell: Bildschirm wach halten: {}", server.awake(&desk)),
                     Some("pos") => eprintln!("lucent-shell: Zeiger {} {}, Form {}", desk.pointer.0, desk.pointer.1, desk.cursor_shape(server.pointer_shape)),
                     Some("click") => {
                         moved = true;

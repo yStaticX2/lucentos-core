@@ -65,6 +65,11 @@ pub struct Window {
     pending_active: bool,
     frame_cb: Option<u32>,
     pub configured: bool,
+    /// Vollbild, wie es der Compositor zuletzt gemeldet hat
+    pub fullscreen: bool,
+    /// zwp_idle_inhibit_manager_v1 und die laufende Bitte, den Bildschirm anzulassen
+    idle_mgr: u32,
+    inhibitor: u32,
     events: Vec<Event>,
     /// Physische Pixel je logischem Pixel (vom Compositor, wp_fractional_scale)
     pub scale: f32,
@@ -165,6 +170,9 @@ impl Window {
             pending_active: false,
             frame_cb: None,
             configured: false,
+            fullscreen: false,
+            idle_mgr: 0,
+            inhibitor: 0,
             events: Vec::new(),
             scale: 1.0,
             lw: w,
@@ -223,6 +231,7 @@ impl Window {
         win.shm = bind(&mut win, shm::NAME, 1)?;
         win.wm_base = bind(&mut win, wm_base::NAME, 3)?;
         win.seat = bind(&mut win, seat::NAME, 5).unwrap_or(0);
+        win.idle_mgr = bind(&mut win, "zwp_idle_inhibit_manager_v1", 1).unwrap_or(0);
 
         win.surface = win.new_id();
         win.conn.send(win.compositor, compositor::REQ_CREATE_SURFACE, Args::new().u(win.surface));
@@ -329,7 +338,9 @@ impl Window {
                     let h = r.i();
                     let states = r.arr();
                     self.pending_size = (w, h);
-                    self.pending_active = states.chunks_exact(4).any(|c| u32::from_ne_bytes(c.try_into().unwrap()) == toplevel::STATE_ACTIVATED);
+                    let on = |s: u32| states.chunks_exact(4).any(|c| u32::from_ne_bytes(c.try_into().unwrap()) == s);
+                    self.pending_active = on(toplevel::STATE_ACTIVATED);
+                    self.fullscreen = on(toplevel::STATE_FULLSCREEN);
                 }
                 toplevel::EV_CLOSE => self.events.push(Event::Close),
                 _ => {}
@@ -608,6 +619,41 @@ impl Window {
         self.shape = shape;
         self.conn.send(self.shape_dev, 1, Args::new().u(self.enter_serial).u(shape));
         self.conn.flush();
+    }
+
+    pub fn set_fullscreen(&mut self, on: bool) {
+        if on {
+            self.conn.send(self.toplevel, toplevel::REQ_SET_FULLSCREEN, Args::new().u(0));
+        } else {
+            self.conn.send(self.toplevel, toplevel::REQ_UNSET_FULLSCREEN, Args::new());
+        }
+        self.conn.flush();
+    }
+
+    /// Bildschirm nicht abdunkeln, solange das Fenster zu sehen ist
+    pub fn keep_awake(&mut self, on: bool) {
+        if self.idle_mgr == 0 || on == (self.inhibitor != 0) {
+            return;
+        }
+        if on {
+            self.inhibitor = self.new_id();
+            self.conn.send(self.idle_mgr, 1, Args::new().u(self.inhibitor).u(self.surface));
+        } else {
+            self.conn.send(self.inhibitor, 0, Args::new());
+            self.inhibitor = 0;
+        }
+        self.conn.flush();
+    }
+
+    /// Zeiger über dem Fenster ausblenden oder wieder zeigen
+    pub fn hide_pointer(&mut self, hide: bool) {
+        if hide {
+            self.shape = 0;
+            self.conn.send(self.pointer, 0, Args::new().u(self.enter_serial).u(0).i(0).i(0));
+            self.conn.flush();
+        } else {
+            self.set_cursor_shape(1);
+        }
     }
 
     /// Text in die Zwischenablage legen (für alle Programme)
