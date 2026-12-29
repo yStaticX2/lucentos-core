@@ -209,7 +209,7 @@ impl Desktop {
             let (a, b) = (self.slide_dock.get("<", now).0, self.slide_dock.get(">", now).0);
             let d = Rect::new(d.x + a.min(0), d.y, d.w - a.min(0) + b.max(0), d.h);
             let m = self.px(40.0);
-            self.add_damage(Rect::new(d.x - m, d.y - m, d.w + 2 * m, self.h - d.y + m));
+            self.damage_over(Rect::new(d.x - m, d.y - m, d.w + 2 * m, self.h - d.y + m));
         }
     }
 

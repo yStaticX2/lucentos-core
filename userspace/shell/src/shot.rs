@@ -10,6 +10,30 @@ pub(super) struct Shot {
     fade: Anim,
 }
 
+/// Was aufgenommen wird; davon hängt der Dateiname ab
+#[derive(Clone, Copy, PartialEq)]
+pub enum Taken {
+    Window,
+    Area,
+    Screen,
+}
+
+/// Ohne Pfadtrenner und Steuerzeichen, damit es in einen Dateinamen passt
+fn plain(t: &str) -> String {
+    let t: String = t.chars().map(|c| if c == '/' || c.is_control() { ' ' } else { c }).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Teil eines Dateinamens: nicht versteckt, höchstens 40 Zeichen
+fn clean(t: &str) -> String {
+    let t = plain(t);
+    let t = t.trim_start_matches('.').trim();
+    if t.chars().count() <= 40 {
+        return t.to_string();
+    }
+    format!("{}…", t.chars().take(39).collect::<String>().trim_end())
+}
+
 impl Desktop {
     /// Home (Pos1) und Druck lösen aus. true = Taste verbraucht
     pub(super) fn shot_hotkey(&mut self, code: u16, pressed: bool) -> bool {
@@ -32,14 +56,14 @@ impl Desktop {
         self.shot_held = Some(code);
         if self.shot.is_some() {
             // Noch einmal gedrückt: ganzer Bildschirm
-            self.shot_take(self.screen());
+            self.shot_take(self.screen(), Taken::Screen);
         } else {
             self.actions.push(Action::Shot);
         }
         true
     }
 
-    fn screen(&self) -> Rect {
+    pub(super) fn screen(&self) -> Rect {
         Rect::new(0, 0, self.w, self.h)
     }
 
@@ -83,12 +107,12 @@ impl Desktop {
         self.damage_all();
     }
 
-    fn shot_take(&mut self, r: Rect) {
+    fn shot_take(&mut self, r: Rect, kind: Taken) {
         let Some(s) = self.shot.take() else { return };
         self.damage_all();
         let img = s.img.crop(r);
         if img.w > 0 && img.h > 0 {
-            self.shot_done = Some(img);
+            self.shot_done = Some((img, self.shown_name(r, kind)));
             self.actions.push(Action::ShotSave);
         }
     }
@@ -97,20 +121,54 @@ impl Desktop {
     pub fn shot_result(&mut self) -> Option<(Image, String)> {
         let t = now_unix();
         let d = DateTime::from_unix(t + self.zone.offset_at(t) as i64);
-        let name = format!("Bildschirmfoto {}-{:02}-{:02} {:02}.{:02}.{:02}.png", d.year, d.month, d.day, d.hour, d.minute, d.second);
-        Some((self.shot_done.take()?, name))
+        let (img, what) = self.shot_done.take()?;
+        Some((img, format!("{what} {}-{:02}-{:02} {:02}.{:02}.{:02}.png", d.year, d.month, d.day, d.hour, d.minute, d.second)))
+    }
+
+    /// Das Fenster, von dem in `r` am meisten zu sehen ist (Menüs zählen zu ihrem Fenster)
+    fn main_window(&self, r: Rect) -> Option<&Window> {
+        const N: i32 = 48;
+        let mut seen: Vec<(u32, u32)> = Vec::new();
+        for k in 0..N * N {
+            let (x, y) = (r.x + (2 * (k % N) + 1) * r.w / (2 * N), r.y + (2 * (k / N) + 1) * r.h / (2 * N));
+            let Some(w) = self.window_at(x as f32, y as f32).map(|i| &self.windows[i]) else { continue };
+            let id = w.popup.unwrap_or(w.id);
+            match seen.iter_mut().find(|s| s.0 == id) {
+                Some(s) => s.1 += 1,
+                None => seen.push((id, 1)),
+            }
+        }
+        let id = seen.iter().max_by_key(|s| s.1)?.0;
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// Was in `r` zu sehen ist, als Anfang des Dateinamens
+    fn shown_name(&self, r: Rect, kind: Taken) -> String {
+        let win = self.main_window(r);
+        let app = win.map(|w| clean(self.apps.iter().find(|a| a.matches(&w.app_id)).map_or(&w.title, |a| &a.name))).filter(|n| !n.is_empty());
+        let app = app.unwrap_or_else(|| if win.is_some() { "Fenster" } else { "Desktop" }.into());
+        match kind {
+            Taken::Area => format!("Ausschnitt {app}"),
+            Taken::Screen => format!("Bildschirm {app}"),
+            Taken::Window => {
+                // „Plan.md – Texteditor“: Der Name der App steht schon vorn
+                let title = win.map(|w| plain(&w.title).replace(&app, "")).unwrap_or_default();
+                let title = clean(title.trim_matches(|c: char| c.is_whitespace() || "-–—|·:".contains(c)));
+                if title.is_empty() { app } else { format!("{app} – {title}") }
+            }
+        }
     }
 
     /// Was bei der jetzigen Zeigerstellung aufgenommen würde
-    fn shot_area(&self) -> Option<Rect> {
+    fn shot_area(&self) -> Option<(Rect, Taken)> {
         let (x, y) = self.pointer;
         if let Some((a, b)) = self.shot.as_ref()?.from {
             let (w, h) = ((x - a).abs() as i32, (y - b).abs() as i32);
             if w > 4 || h > 4 {
-                return Some(Rect::new(a.min(x) as i32, b.min(y) as i32, w + 1, h + 1).intersect(&self.screen()));
+                return Some((Rect::new(a.min(x) as i32, b.min(y) as i32, w + 1, h + 1).intersect(&self.screen()), Taken::Area));
             }
         }
-        self.window_at(x, y).map(|i| self.windows[i].frame.intersect(&self.screen()))
+        self.window_at(x, y).map(|i| (self.windows[i].frame.intersect(&self.screen()), Taken::Window))
     }
 
     pub(super) fn shot_button(&mut self, code: u16, pressed: bool) {
@@ -124,21 +182,23 @@ impl Desktop {
                 s.from = Some(p);
             }
         } else if self.shot.as_ref().is_some_and(|s| s.from.is_some()) {
-            let r = self.shot_area().unwrap_or(self.screen());
-            self.shot_take(r);
+            let (r, kind) = self.shot_area().unwrap_or((self.screen(), Taken::Screen));
+            self.shot_take(r, kind);
         }
     }
 
     pub(super) fn shot_key(&mut self, key: Key) {
         match key {
             Key::Escape => self.shot_cancel(),
-            Key::Enter => self.shot_take(self.screen()),
+            Key::Enter => self.shot_take(self.screen(), Taken::Screen),
             _ => {}
         }
     }
 
     pub(super) fn draw_shot(&mut self, cv: &mut Canvas, now: u64) {
         let area = self.shot_area();
+        let name = area.map(|(r, kind)| self.shown_name(r, kind));
+        let area = area.map(|a| a.0);
         let s = self.s;
         let Some(shot) = &self.shot else { return };
         let clip = cv.clip();
@@ -157,11 +217,19 @@ impl Desktop {
         }
         let dragging = shot.from.is_some();
         let label = match area {
-            Some(r) if dragging => format!("{} × {}", r.w, r.h),
+            Some(r) if dragging => format!("{}   ·   {} × {}", name.as_deref().unwrap_or_default(), r.w, r.h),
             _ => "Bereich ziehen   ·   Fenster anklicken   ·   Enter: ganzer Bildschirm   ·   Esc: abbrechen".to_string(),
         };
         let Some(f) = self.fonts.ui() else { return };
         let size = 14.0 * s;
+        // Schild oben am Fenster: so heißt das Foto
+        if let (Some(a), Some(n), false) = (area, &name, dragging) {
+            let (w, h) = (f.measure(n, size) as i32 + self.px(28.0), self.px(30.0));
+            let tag = Rect::new((a.x + (a.w - w) / 2).clamp(0, (self.w - w).max(0)), a.y + self.px(12.0), w, h);
+            cv.fill_rrect(tag, h as f32 / 2.0, &Paint::Solid(self.pal.accent), true);
+            let base = tag.y as f32 + h as f32 / 2.0 + (f.ascent(size) + f.descent(size)) / 2.0;
+            f.draw(cv, tag.x as f32 + self.px(14.0) as f32, base, n, size, Color::WHITE);
+        }
         let w = f.measure(&label, size) as i32 + self.px(36.0);
         let h = self.px(38.0);
         let r = match area.filter(|_| dragging) {
@@ -205,8 +273,32 @@ mod tests {
     fn size(d: &mut Desktop) -> (i32, i32) {
         assert_eq!(d.actions.last(), Some(&Action::ShotSave));
         let (i, name) = d.shot_result().unwrap();
-        assert!(name.starts_with("Bildschirmfoto 20") && name.ends_with(".png"));
+        assert!(name.contains(" 20") && name.ends_with(".png"), "{name}");
         (i.w, i.h)
+    }
+
+    #[test]
+    fn namen_sagen_was_drauf_ist() {
+        let mut d = Desktop::new(1000, 600, "");
+        d.apps = vec![crate::apps::parse("editor", "name = Texteditor\nexec = x\n", None).unwrap()];
+        let all = d.screen();
+        assert_eq!(d.shown_name(all, Taken::Screen), "Bildschirm Desktop");
+        let a = d.add_window("Plan.md – Texteditor", "editor", 300, 300, true, 0);
+        let b = d.add_window("Sim/Rail\u{7}", "steam_app_1", 300, 300, true, 0);
+        d.finish_animations();
+        for (id, x) in [(a, 100), (b, 500)] {
+            d.windows.iter_mut().find(|w| w.id == id).unwrap().frame = Rect::new(x, 100, 300, 300);
+        }
+        let f = |d: &Desktop, id: u32| d.windows.iter().find(|w| w.id == id).unwrap().frame;
+        assert_eq!(d.shown_name(f(&d, a), Taken::Window), "Texteditor – Plan.md");
+        assert_eq!(d.shown_name(f(&d, b), Taken::Window), "Sim Rail");
+        // Von A ist mehr im Bereich
+        assert_eq!(d.shown_name(Rect::new(150, 100, 450, 200), Taken::Area), "Ausschnitt Texteditor");
+        // B liegt vor A: Verdecktes zählt nicht
+        d.windows.iter_mut().find(|w| w.id == b).unwrap().frame = Rect::new(120, 100, 300, 300);
+        assert_eq!(d.shown_name(f(&d, a), Taken::Area), "Ausschnitt Sim Rail");
+        assert_eq!(clean("..versteckt"), "versteckt");
+        assert_eq!(clean(&"x".repeat(80)).chars().count(), 40);
     }
 
     #[test]

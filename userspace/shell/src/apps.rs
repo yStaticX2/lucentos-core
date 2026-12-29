@@ -128,7 +128,7 @@ pub fn load() -> Vec<App> {
     apps
 }
 
-fn parse(id: &str, text: &str, source: Option<String>) -> Option<App> {
+pub fn parse(id: &str, text: &str, source: Option<String>) -> Option<App> {
     let mut a = App { id: id.into(), name: String::new(), exec: String::new(), icon: id.into(), keywords: String::new(), pinned: false, wmclass: String::new(), image: None, category: String::new(), source, package: None, flatpak: None };
     for l in text.lines() {
         if let Some((k, v)) = l.split_once('=') {

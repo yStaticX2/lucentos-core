@@ -940,11 +940,6 @@ impl Desktop {
 
     /// Symbol im Dock: durchsichtig, nur das Raster; leuchtet, solange das Register offen ist
     pub(super) fn draw_register_button(&mut self, cv: &mut Canvas, x: i32, y: i32, sz: i32) {
-        let r = Rect::new(x, y, sz, sz);
-        let open = self.register.as_ref().map_or(0.0, |r| if r.closing { 0.0 } else { r.shown.value(self.frame_now).clamp(0.0, 1.0) });
-        if open > 0.01 {
-            cv.fill_rrect(r, sz as f32 * 0.233, &Paint::Solid(Color::WHITE.with_alpha(0.18 * open)), true);
-        }
         let dot = sz as f32 * 0.07;
         let gap = sz as f32 * 0.2;
         let (cx, cy) = (x as f32 + sz as f32 / 2.0, y as f32 + sz as f32 / 2.0);
@@ -1101,5 +1096,18 @@ mod tests {
         // Eingebaute Ersatz-App ohne .app-Datei: gar kein Eintrag
         d.ctx = Some((dock::Ctx::Register("settings".into()), 10, 10));
         assert!(d.menu_entries(dock::CTX).is_empty());
+    }
+
+    /// Bei offenem Register blieb das Symbol im Dock groß, auch wenn die Maus längst weg war
+    #[test]
+    fn dock_symbol_wird_wieder_klein() {
+        let mut d = Desktop::new(1920, 1080, "/gibt/es/nicht");
+        d.settings.set("bar.style", "mac");
+        let r = d.bar_items().iter().find(|i| i.kind == BarKind::Register).expect("Knopf im Dock").rect;
+        d.pointer_motion((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        assert!(d.bar_hover.is_some());
+        d.open_register(1);
+        d.pointer_motion(900.0, 400.0);
+        assert!(d.register_open() && d.bar_hover.is_none());
     }
 }

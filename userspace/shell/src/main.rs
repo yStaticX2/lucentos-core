@@ -1458,6 +1458,96 @@ fn bench(args: &[String]) {
     run(&mut d, &mut now, "Mission Control schließen");
     d.preview_enter(now);
     run(&mut d, &mut now, "Anmelden");
+    // Alle Fenster auf einen Blick, acht große; zwei davon zeichnen laufend neu (Browser, Video)
+    let mut second = Image::new(w, h);
+    let many: Vec<u32> = (0..6).map(|i| d.add_window(&format!("Fenster {i}"), "files", w * 9 / 10, h * 8 / 10, true, now)).collect();
+    for &m in &many {
+        let body = d.body_rect(d.windows.iter().find(|w| w.id == m).unwrap());
+        d.set_content(m, page(body.w, body.h));
+    }
+    d.finish_animations();
+    // Das vorderste über die anderen ziehen, dann seine Größe ändern
+    {
+        let id = *many.last().unwrap();
+        let small = lucent_ui::Rect::new(w / 6, h / 6, w / 2, h / 2);
+        d.set_frame(id, small);
+        let body = d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap());
+        d.set_content(id, page(body.w, body.h));
+        d.damage_all();
+        let dmg = d.take_damage();
+        d.render(&mut second.canvas(), dmg, now);
+        let (mut x, mut y) = ((small.x + small.w / 2) as f32, (small.y + 15) as f32);
+        d.pointer_motion(x, y);
+        d.button(0x110, true, now);
+        for (name, grow) in [("Ziehen mit 8 Fenstern", false), ("Größe ändern mit 8 Fenstern", true)] {
+            let mut t = Vec::new();
+            for i in 0..150i32 {
+                now += 6;
+                let step = if (i / 40) % 2 == 0 { 7 } else { -7 };
+                let t0 = std::time::Instant::now();
+                if grow {
+                    let f = d.windows.iter().find(|w| w.id == id).unwrap().frame;
+                    let img = page(f.w + step, d.body_rect(d.windows.iter().find(|w| w.id == id).unwrap()).h + step / 2);
+                    let t1 = t0.elapsed();
+                    d.set_frame(id, lucent_ui::Rect::new(f.x, f.y, f.w + step, f.h + step / 2));
+                    d.set_content(id, img);
+                    let _ = d.animating(now);
+                    let dmg = d.take_damage();
+                    d.render(&mut second.canvas(), dmg, now);
+                    t.push((t0.elapsed() - t1).as_secs_f64() * 1000.0);
+                } else {
+                    x += step as f32;
+                    y += step as f32 * 0.4;
+                    d.pointer_motion(x, y);
+                    let _ = d.animating(now);
+                    let dmg = d.take_damage();
+                    d.render(&mut second.canvas(), dmg, now);
+                    t.push(t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("{w}x{h}: {name}: Ø {:.2} ms, 95 % {:.2} ms, max {:.2} ms", t.iter().sum::<f64>() / t.len() as f64, t[t.len() * 95 / 100], t[t.len() - 1]);
+            d.button(0x110, false, now);
+            now += 2000;
+            let _ = d.animating(now);
+        }
+    }
+    d.bench_input(now);
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Übersicht mit 8 Fenstern öffnen");
+    {
+        let mut t = Vec::new();
+        for i in 0..300u64 {
+            now += 6;
+            if i % 3 == 0 {
+                for &m in &many[..2] {
+                    let body = d.body_rect(d.windows.iter().find(|w| w.id == m).unwrap());
+                    d.set_content(m, page(body.w, body.h));
+                }
+            }
+            let t0 = std::time::Instant::now();
+            d.pointer_motion((i * 13 % w as u64) as f32, (h / 3 + (i as i32 * 5) % (h / 2)) as f32);
+            let _ = d.animating(now);
+            if d.has_damage() {
+                let dmg = d.take_damage();
+                d.render(&mut second.canvas(), dmg, now);
+            }
+            t.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("{w}x{h}: Übersicht, Maus bewegen: Ø {:.2} ms, 95 % {:.2} ms, max {:.2} ms, zu spät {} von 300", t.iter().sum::<f64>() / 300.0, t[285], t[299], t.iter().filter(|x| **x > 6.06).count());
+    }
+    d.bench_input(now);
+    d.preview_overview(now);
+    run(&mut d, &mut now, "Übersicht mit 8 Fenstern schließen");
+    for m in many {
+        d.remove_window(m, now);
+    }
+    now += 2000;
+    let _ = d.animating(now);
+    d.damage_all();
+    let dmg = d.take_damage();
+    d.render(&mut second.canvas(), dmg, now);
     for (name, what) in [("Alt+Tab öffnen", "auf"), ("Alt+Tab weiter", "weiter"), ("Alt+Tab zurück", "weiter"), ("Alt+Tab schließen", "zu")] {
         d.bench_input(now);
         d.bench_switcher(what, now);

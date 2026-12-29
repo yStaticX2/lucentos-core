@@ -22,7 +22,7 @@ enum Event {
     /// Kopiertes; mit Vorschau, wenn es ein Bild ist
     Clip(Arc<Vec<u8>>, Option<Image>),
     /// Bildschirmfoto gespeichert (PNG und kleine Vorschau)
-    Shot(Result<(Arc<Vec<u8>>, Image), String>),
+    Shot(Result<(Arc<Vec<u8>>, Image, String), String>),
 }
 
 #[derive(Clone)]
@@ -85,6 +85,20 @@ fn run_box(args: &[String]) -> Result<String, String> {
 
 fn running(name: &str) -> bool {
     std::fs::read_dir("/proc").map(|d| d.flatten().any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))).unwrap_or(false)
+}
+
+/// Neue Datei schreiben, nie eine vorhandene überschreiben: „Name (2).png“. Antwort: der Name
+fn write_new(dir: &std::path::Path, name: &str, data: &[u8]) -> std::io::Result<String> {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    for n in 1.. {
+        let name = if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&name)) {
+            Ok(mut f) => return std::io::Write::write_all(&mut f, data).map(|_| name),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 impl System {
@@ -183,8 +197,8 @@ impl System {
             let data = lucent_ui::png::encode_small(&img);
             let home = std::env::var("HOME").unwrap_or_else(|_| "/home/lucent".into());
             let dir = std::path::Path::new(&home).join("Bilder/Bildschirmfotos");
-            let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), &data));
-            out.send(Event::Shot(r.map(|_| (Arc::new(data), lucent_ui::wallpaper::cover(&img, 160, 100))).map_err(|e| e.to_string())));
+            let r = std::fs::create_dir_all(&dir).and_then(|_| write_new(&dir, &name, &data));
+            out.send(Event::Shot(r.map(|name| (Arc::new(data), lucent_ui::wallpaper::cover(&img, 160, 100), name)).map_err(|e| e.to_string())));
         });
     }
 
@@ -268,10 +282,10 @@ impl System {
                     dim = Some(v);
                 }
                 Event::Bright(None) => {}
-                Event::Shot(Ok((data, thumb))) => {
+                Event::Shot(Ok((data, thumb, name))) => {
                     desk.actions.push(Action::Clip(data.clone(), true, true));
                     desk.clip_add(data, Some(thumb));
-                    desk.notify("files", "Bildschirmfoto gespeichert", "In Bilder und in der Zwischenablage", now);
+                    desk.notify("files", "Bildschirmfoto gespeichert", &name, now);
                 }
                 Event::Shot(Err(e)) => desk.notify("files", "Bildschirmfoto nicht gespeichert", &e, now),
                 Event::Clip(data, thumb) => {
@@ -496,5 +510,15 @@ mod tests {
         let (t, _) = parse_track("org.mpris.MediaPlayer2.x", &d(vec![("Metadata", d(vec![("mpris:length", V::N(u64::MAX))]))]));
         assert_eq!((t.len, t.playing), (0, false));
         assert_eq!(parse_track("org.mpris.MediaPlayer2.", &V::L(vec![])).0.title, "");
+    }
+
+    #[test]
+    fn foto_ueberschreibt_nichts() {
+        let dir = std::env::temp_dir().join(format!("lucent-foto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(write_new(&dir, "A 1.2.png", b"eins").unwrap(), "A 1.2.png");
+        assert_eq!(write_new(&dir, "A 1.2.png", b"zwei").unwrap(), "A 1.2 (2).png");
+        assert_eq!(std::fs::read(dir.join("A 1.2.png")).unwrap(), b"eins");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

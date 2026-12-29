@@ -371,24 +371,14 @@ impl Desktop {
 
     // ------------------------------------------------------------ Karte zeichnen
 
-    /// Karte ohne Bewegliches, ringsum durchsichtig (Rand für den Schatten)
+    /// Bild ohne Bewegliches, ohne eigenen Hintergrund (Rand für den Schatten des Covers)
     fn player_base(&mut self, r: Rect, m: &Media, edge: i32) -> Image {
         let s = self.s;
-        let rad = 22.0 * s;
-        // Glas über dem Hintergrundbild
-        let mut wall = Image::new(self.w, self.h);
-        let near = r.inset(-self.px(60.0)).intersect(&Rect::new(0, 0, self.w, self.h));
-        for y in near.y..near.bottom() {
-            let at = (y * self.w + near.x) as usize;
-            if let Some(src) = self.wallpaper.px.get(at..at + near.w as usize) {
-                wall.px[at..at + near.w as usize].copy_from_slice(src);
-            }
-        }
-        let mut cv = wall.canvas();
-        glass::panel(&mut cv, r, rad, &self.pal, true);
-        // Hauch der Farben des Covers
+        let mut out = Image::new(r.w + 2 * edge, r.h + 2 * edge);
+        // Alles Folgende rechnet mit der Lage im Bild samt Rand
+        let r = Rect::new(edge, edge, r.w, r.h);
+        let mut cv = out.canvas();
         let (a, b) = self.player.colors;
-        cv.fill_rrect(r, rad, &Paint::VGradient(vec![(0.0, a.with_alpha(0.10)), (1.0, b.with_alpha(0.16))]), true);
         let sz = self.px(64.0);
         let c = Rect::new(r.x + self.px(16.0), r.y + self.px(16.0), sz, sz);
         let shape = RRect::new(c.x as f32, c.y as f32, sz as f32, sz as f32, 13.0 * s, true);
@@ -408,19 +398,21 @@ impl Desktop {
         let tx = (c.right() + self.px(14.0)) as f32;
         let maxw = self.player_buttons(r)[0].x as f32 - 8.0 * s - tx;
         if let Some(f) = self.fonts.bold() {
-            f.draw(&mut cv, tx, c.y as f32 + 27.0 * s, &f.ellipsize(title, 15.5 * s, maxw), 15.5 * s, self.pal.text);
+            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 27.0 * s), &f.ellipsize(title, 15.5 * s, maxw), 15.5 * s, self.pal.text);
         }
         if let Some(f) = self.fonts.ui() {
-            f.draw(&mut cv, tx, c.y as f32 + 47.0 * s, &f.ellipsize(sub, 13.0 * s, maxw), 13.0 * s, self.pal.fg.with_alpha(0.68));
+            self.text_on_wall(&mut cv, f, (tx, c.y as f32 + 47.0 * s), &f.ellipsize(sub, 13.0 * s, maxw), 13.0 * s, self.pal.fg.with_alpha(0.8));
         }
-        // Ausschneiden und auf einen Schatten setzen
-        let mut out = Image::new(r.w + 2 * edge, r.h + 2 * edge);
-        let inner = Rect::new(edge, edge, r.w, r.h);
-        out.canvas().shadow(inner, rad, 26.0 * s, 8.0 * s, Color::BLACK.with_alpha(0.34));
-        let card = wall.crop(r);
-        let shape = RRect::new(edge as f32, edge as f32, r.w as f32, r.h as f32, rad, true);
-        blit_rounded(&mut out.canvas(), &card, inner, &shape, rad, true, false);
         out
+    }
+
+    /// Schrift direkt auf dem Hintergrundbild: ein weicher Saum in der Gegenfarbe hält sie lesbar
+    fn text_on_wall(&self, cv: &mut Canvas, f: &lucent_ui::font::Font, (x, y): (f32, f32), text: &str, size: f32, ink: Color) {
+        let halo = if self.pal.dark { Color::BLACK } else { Color::WHITE }.with_alpha(0.16 * ink.a);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0), (-1.0, 1.0), (1.0, 1.0)] {
+            f.draw(cv, x + dx * self.s, y + dy * self.s, text, size, halo);
+        }
+        f.draw(cv, x, y, text, size, ink);
     }
 
     /// Unter den Fenstern, gleich über dem Hintergrundbild
@@ -477,11 +469,11 @@ impl Desktop {
                 cv.fill_rrect(Rect::new(bar.x, bar.y, (w as i32).max(bar.h), bar.h), rad, &Paint::Solid(self.player.colors.0.mix(self.pal.fg, 0.35).with_alpha(show)), false);
             }
             if let Some(f) = self.fonts.ui() {
-                let (size, ink) = (11.0 * s, self.pal.fg.with_alpha(0.6 * show));
+                let (size, ink) = (11.0 * s, self.pal.fg.with_alpha(0.75 * show));
                 let (a, e) = (minutes(pos), minutes(m.len));
                 let base = (y + self.px(18.0)) as f32;
-                f.draw(cv, bar.x as f32, base, &a, size, ink);
-                f.draw(cv, bar.right() as f32 - f.measure(&e, size), base, &e, size, ink);
+                self.text_on_wall(cv, f, (bar.x as f32, base), &a, size, ink);
+                self.text_on_wall(cv, f, (bar.right() as f32 - f.measure(&e, size), base), &e, size, ink);
             }
         }
     }

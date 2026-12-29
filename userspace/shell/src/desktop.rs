@@ -48,6 +48,8 @@ use slide::{Ghost, Slide};
 pub use dock::TrayApp;
 #[path = "overview.rs"]
 mod overview;
+#[path = "under.rs"]
+mod under;
 #[path = "center.rs"]
 mod center;
 #[path = "power.rs"]
@@ -399,7 +401,7 @@ pub struct Desktop {
     clips: clip::Clips,
     shot: Option<shot::Shot>,
     shot_held: Option<u16>,
-    shot_done: Option<Image>,
+    shot_done: Option<(Image, String)>,
     /// Rückfrage nach Moduswechsel: (Modus, Frist in ms)
     mode_confirm: Option<(String, u64)>,
     /// Frage „Bildschirm übertragen?“ offen
@@ -445,6 +447,10 @@ pub struct Desktop {
     /// Arbeitsfläche wechseln: Fenster gleiten seitlich (vorherige Fläche, Fortschritt)
     ws_from: u8,
     ws_anim: Anim,
+    /// Fertiges Bild von allem unter dem vordersten Fenster
+    under: Option<under::Under>,
+    /// Fenster, das beim letzten Wechsel mitgenommen wurde
+    ws_carry: Option<u32>,
     /// Seitlicher Versatz beim Zeichnen (Übergang zwischen Arbeitsflächen)
     draw_dx: i32,
     /// Leiste: Symbol unter dem Zeiger hebt sich (Index, Fortschritt)
@@ -594,6 +600,8 @@ impl Desktop {
             dim: Anim::fixed(0.0),
             ws_from: 0,
             ws_anim: Anim::fixed(1.0),
+            under: None,
+            ws_carry: None,
             draw_dx: 0,
             bar_lift: (None, Anim::fixed(0.0)),
             bar_drop: (None, Anim::fixed(0.0)),
@@ -625,9 +633,17 @@ impl Desktop {
     }
 
     pub fn damage_all(&mut self) {
-        self.damage = Rect::new(0, 0, self.w, self.h);
+        self.add_damage(Rect::new(0, 0, self.w, self.h));
     }
     fn add_damage(&mut self, r: Rect) {
+        self.damage_over(r);
+        if let Some(u) = &mut self.under {
+            u.stale(r);
+        }
+    }
+    /// Nur etwas über den Fenstern (Leiste, Menü, Mitteilung) oder das vorderste selbst: Was
+    /// darunter liegt, bleibt gültig.
+    fn damage_over(&mut self, r: Rect) {
         self.damage = self.damage.union(&r.intersect(&Rect::new(0, 0, self.w, self.h)));
     }
     pub fn take_damage(&mut self) -> Rect {
@@ -641,11 +657,11 @@ impl Desktop {
         if full.is_none() && !self.damage.is_empty() {
             let bar = self.bar_rect().inset(-2);
             if bar.overlaps(&self.damage) {
-                self.add_damage(bar);
+                self.damage_over(bar);
             }
             let dock = self.dock_rect().inset(-2);
             if !self.classic() && dock.overlaps(&self.damage) {
-                self.add_damage(dock);
+                self.damage_over(dock);
             }
         }
         std::mem::take(&mut self.damage)
@@ -842,7 +858,7 @@ impl Desktop {
     fn dock_strip_damage(&mut self) {
         if self.dock_hides() {
             let h = self.px(self.settings.num("bar.height", 38.0) * 1.7 + 70.0);
-            self.add_damage(Rect::new(0, self.h - h, self.w, h));
+            self.damage_over(Rect::new(0, self.h - h, self.w, h));
         }
     }
 
@@ -852,7 +868,7 @@ impl Desktop {
         let m = self.bar_margin();
         let span = h + 2 * m + self.px(40.0);
         let r = if self.bar_bottom() { Rect::new(0, self.h - span, self.w, span) } else { Rect::new(0, 0, self.w, span) };
-        self.add_damage(r);
+        self.damage_over(r);
     }
 
     /// Apps in der Leiste: angeheftete (Reihenfolge aus `bar.pinned`) und geöffnete.
@@ -1191,7 +1207,7 @@ impl Desktop {
         let pad = self.px(40.0);
         let r = self.overlay_rect().inset(-pad);
         let last = self.ov_last;
-        self.add_damage(r.union(&last));
+        self.damage_over(r.union(&last));
         self.ov_last = r;
     }
 
@@ -2482,7 +2498,7 @@ impl Desktop {
             *o = Anim::new((a[i] - b[i]) as f32, 0.0, o.velocity(now), now, ms, spring);
         }
         w.shown = Some(from);
-        self.add_damage(from.inset(-self.px(48.0)));
+        self.damage_of(id, from.inset(-self.px(48.0)));
     }
 
     /// Geschwindigkeit des Zeigers in Pixeln pro ms (0, wenn er vor dem Loslassen stillstand)
@@ -2597,6 +2613,7 @@ impl Desktop {
         };
         self.ws_from = self.ws;
         self.ws = n;
+        self.ws_carry = None;
         self.ws_anim = Anim::new(from, 1.0, v, now, self.anim_ms(340), anim::FLUID);
         self.drag = None;
         self.snap = None;
@@ -2605,21 +2622,22 @@ impl Desktop {
         self.actions.push(Action::Focus(f));
     }
 
-    /// Fokussiertes Fenster auf eine andere Arbeitsfläche schieben.
+    /// Fokussiertes Fenster auf eine andere Arbeitsfläche schieben und mitgehen.
     fn move_to_ws(&mut self, n: u8) {
         if n >= WORKSPACES || n == self.ws {
             return;
         }
-        if let Some(id) = self.focused() {
-            self.damage_window(id);
-            for w in self.windows.iter_mut().filter(|w| w.id == id || w.popup == Some(id)) {
-                w.ws = n;
-            }
-            self.bar_changed();
-            let f = self.focused();
-            self.actions.push(Action::Focus(f));
+        let Some(id) = self.focused() else { return };
+        for w in self.windows.iter_mut().filter(|w| w.id == id || w.popup == Some(id)) {
+            w.ws = n;
         }
+        // Erst die Lücke auf der alten Fläche schließen, dann drüben Platz machen
         self.retile();
+        self.focus(id);
+        self.switch_ws(n);
+        self.ws_carry = Some(id);
+        self.retile();
+        self.bar_changed();
     }
 
     /// Fensterkante unter dem Zeiger (auch knapp außerhalb des Rahmens).
@@ -2741,6 +2759,15 @@ impl Desktop {
         }
     }
 
+    /// Bereich neu zeichnen, in dem sich nur dieses Fenster geändert hat
+    fn damage_of(&mut self, id: u32, r: Rect) {
+        if self.above_under(id) {
+            self.damage_over(r);
+        } else {
+            self.add_damage(r);
+        }
+    }
+
     fn damage_window(&mut self, id: u32) {
         if let Some(w) = self.windows.iter().find(|w| w.id == id) {
             // Unterwegs ist das Bild bis zum Rand deckend: Glas daneben zeigt es weichgezeichnet mit
@@ -2750,7 +2777,7 @@ impl Desktop {
                 // Weg bis zum Leisten-Symbol
                 r = r.union(&Rect::new(w.min_target.0 - pad, w.min_target.1 - pad, 2 * pad, 2 * pad));
             }
-            self.add_damage(r);
+            self.damage_of(id, r);
         }
     }
 
@@ -2759,7 +2786,7 @@ impl Desktop {
         // Leiste kann breiter/schmaler werden: großzügig neu zeichnen.
         let b = self.bar_rect();
         let r = Rect::new(0, b.y - self.px(20.0), self.w, b.h + self.px(40.0));
-        self.add_damage(r);
+        self.damage_over(r);
         self.dock_damage();
     }
 
@@ -2879,7 +2906,7 @@ impl Desktop {
 
     /// Teil von `r`, unter dem andere Fenster samt Schatten liegen; sonst ist da nur das Hintergrundbild
     fn below(&self, idx: usize, r: Rect) -> Rect {
-        if self.draw_dx != 0 || self.snap.is_some() || self.wallpaper.w != self.w || self.wallpaper.h != self.h {
+        if self.draw_dx != 0 || self.ws_anim.running(self.frame_now) || self.snap.is_some() || self.wallpaper.w != self.w || self.wallpaper.h != self.h {
             return r;
         }
         let ws = self.windows[idx].ws;
@@ -2898,6 +2925,7 @@ impl Desktop {
     /// Keine App mehr offen: Vorräte für Fenster freigeben
     pub fn slim(&mut self) {
         self.shadows = Vec::new();
+        self.under = None;
     }
 
     /// Schatten für Flächen, die gerade ihre Größe ändern: nicht in den Vorrat legen
@@ -3143,20 +3171,25 @@ impl Desktop {
         self.frame_now = now;
         // Fertig geschlossene Fenster entfernen
         self.windows.retain(|w| !(w.closing && !w.open.running(now)));
-        // Unschärfe braucht ihre Umgebung. Außerhalb von `damage` steht aber schon das fertige
-        // Bild samt Glas: dort einen Rand mitzeichnen und danach wieder zurücksetzen.
-        let wide = damage.inset(-self.px(40.0)).intersect(&cv.bounds());
-        if wide == damage || !self.glass_over_windows(damage) {
-            return self.render_in(cv, damage, now);
+        self.ringed(cv, damage, None, &mut |d, cv, r| d.render_in(cv, r, now));
+    }
+
+    /// Unschärfe braucht ihre Umgebung. Außerhalb von `area` steht aber schon das fertige
+    /// Bild samt Glas: dort einen Rand mitzeichnen und danach wieder zurücksetzen.
+    /// `skip`: dieses Fenster wird nicht gezeichnet
+    fn ringed(&mut self, cv: &mut Canvas, area: Rect, skip: Option<u32>, draw: &mut dyn FnMut(&mut Desktop, &mut Canvas, Rect)) {
+        let wide = area.inset(-self.px(40.0)).intersect(&cv.bounds());
+        if wide == area || !self.glass_over_windows(area, skip) {
+            return draw(self, cv, area);
         }
         let ring = [
-            Rect::new(wide.x, wide.y, wide.w, damage.y - wide.y),
-            Rect::new(wide.x, damage.bottom(), wide.w, wide.bottom() - damage.bottom()),
-            Rect::new(wide.x, damage.y, damage.x - wide.x, damage.h),
-            Rect::new(damage.right(), damage.y, wide.right() - damage.right(), damage.h),
+            Rect::new(wide.x, wide.y, wide.w, area.y - wide.y),
+            Rect::new(wide.x, area.bottom(), wide.w, wide.bottom() - area.bottom()),
+            Rect::new(wide.x, area.y, area.x - wide.x, area.h),
+            Rect::new(area.right(), area.y, wide.right() - area.right(), area.h),
         ];
         let old: Vec<(Rect, Image)> = ring.into_iter().filter(|r| !r.is_empty()).map(|r| (r, cv.snapshot(r))).collect();
-        self.render_in(cv, wide, now);
+        draw(self, cv, wide);
         cv.reset_clip();
         for (r, img) in old {
             cv.copy_image(&img, r.x, r.y);
@@ -3164,15 +3197,65 @@ impl Desktop {
     }
 
     /// Liegt in `r` Glas über einem Fenster (dann wird dort live weichgezeichnet)?
-    fn glass_over_windows(&self, r: Rect) -> bool {
+    fn glass_over_windows(&self, r: Rect, skip: Option<u32>) -> bool {
         if self.pal.blur <= 0.0 || self.fullscreen().is_some() {
             return false;
         }
         (0..self.windows.len()).any(|i| {
             let w = &self.windows[i];
             let f = self.visual_frame_of(w, self.frame_now).intersect(&r);
-            w.ws == self.ws && !w.minimized && w.framed() && !f.is_empty() && !self.below(i, f).is_empty()
+            Some(w.id) != skip && w.ws == self.ws && !w.minimized && w.framed() && !f.is_empty() && !self.below(i, f).is_empty()
         })
+    }
+
+    /// Alles unter den Fenstern
+    fn draw_back(&mut self, cv: &mut Canvas, now: u64) {
+        cv.copy_image(&self.wallpaper, 0, 0);
+        self.draw_player(cv, now);
+        if let Some((_, r)) = self.snap {
+            let rad = self.settings.num("windows.radius", 14.0) * self.s;
+            cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
+            cv.stroke_rrect(r, rad, 1.5, &Paint::Solid(self.pal.accent.with_alpha(0.7)), true);
+        }
+    }
+
+    fn draw_popups(&mut self, cv: &mut Canvas, now: u64) {
+        self.draw_layer(cv, true, None, now);
+    }
+
+    fn draw_windows(&mut self, cv: &mut Canvas, skip: Option<u32>, now: u64) {
+        self.draw_layer(cv, false, skip, now);
+    }
+
+    /// Alle Fenster oder alle Menüs zeichnen
+    fn draw_layer(&mut self, cv: &mut Canvas, popups: bool, skip: Option<u32>, now: u64) {
+        if self.overview.is_some() {
+            return;
+        }
+        let full = self.covering(now).map(|w| w.id);
+        // Beim Wechsel der Arbeitsfläche gleitet die alte hinaus und die neue herein
+        let t = self.ws_anim.value(now);
+        let dir = if self.ws > self.ws_from { 1 } else { -1 };
+        let gap = self.w + self.px(40.0);
+        let layers: Vec<(u8, i32)> = if self.ws_anim.running(now) {
+            vec![(self.ws_from, (-(dir * gap) as f32 * t) as i32), (self.ws, ((dir * gap) as f32 * (1.0 - t)) as i32)]
+        } else {
+            vec![(self.ws, 0)]
+        };
+        for (ws, dx) in layers {
+            for i in 0..self.windows.len() {
+                let w = &self.windows[i];
+                // verkleinerte Fenster nur, solange die Animation läuft
+                if w.ws != ws || w.popup.is_some() != popups || !w.drawn(now) || Some(w.id) == skip || !popups && full.is_some_and(|id| id != w.id) {
+                    continue;
+                }
+                // Das mitgenommene Fenster steht still, die Flächen ziehen darunter durch
+                let carried = self.ws_carry.is_some_and(|c| w.id == c || w.popup == Some(c));
+                self.draw_dx = if carried { 0 } else { dx };
+                self.draw_window(cv, i, now);
+            }
+        }
+        self.draw_dx = 0;
     }
 
     fn render_in(&mut self, cv: &mut Canvas, damage: Rect, now: u64) {
@@ -3190,45 +3273,23 @@ impl Desktop {
         } else if !covered && self.switcher_covers() {
             self.draw_switcher(cv, now);
         } else if !covered {
-            if big {
-                self.draw_enter_back(cv, now);
-            } else if fogged {
-                // Unter dem Schleier ändert sich nichts Sichtbares
-            } else if full.is_none() {
-                cv.copy_image(&self.wallpaper, 0, 0);
-                self.draw_player(cv, now);
-            }
-            if let Some((_, r)) = self.snap {
-                let rad = self.settings.num("windows.radius", 14.0) * self.s;
-                cv.fill_rrect(r, rad, &Paint::Solid(self.pal.accent.with_alpha(0.18)), true);
-                cv.stroke_rrect(r, rad, 1.5, &Paint::Solid(self.pal.accent.with_alpha(0.7)), true);
-            }
-            // Beim Wechsel der Arbeitsfläche gleitet die alte hinaus und die neue herein
-            let sliding = self.ws_anim.running(now);
-            let t = self.ws_anim.value(now);
-            let dir = if self.ws > self.ws_from { 1 } else { -1 };
-            let gap = self.w + self.px(40.0);
-            let layers: Vec<(u8, i32)> = if sliding {
-                vec![(self.ws_from, (-(dir * gap) as f32 * t) as i32), (self.ws, ((dir * gap) as f32 * (1.0 - t)) as i32)]
+            if !big && !fogged && full.is_none() {
+                self.draw_stack(cv, now);
+                self.draw_popups(cv, now);
             } else {
-                vec![(self.ws, 0)]
-            };
-            for (ws, dx) in layers.into_iter().filter(|_| self.overview.is_none() && !fogged).collect::<Vec<_>>() {
-                self.draw_dx = dx;
-                for pass in [false, true] {
-                    for i in 0..self.windows.len() {
-                        let w = &self.windows[i];
-                        if !pass && full.is_some_and(|id| id != w.id) {
-                            continue;
-                        }
-                        // verkleinerte Fenster nur, solange die Animation läuft
-                        if w.ws == ws && w.popup.is_some() == pass && w.drawn(now) {
-                            self.draw_window(cv, i, now);
-                        }
-                    }
+                if big {
+                    self.draw_enter_back(cv, now);
+                }
+                // Im Vollbild (Spiel) den Speicher freigeben
+                if full.is_some() {
+                    self.under = None;
+                }
+                // Unter dem Schleier ändert sich nichts Sichtbares
+                if !fogged {
+                    self.draw_windows(cv, None, now);
+                    self.draw_popups(cv, now);
                 }
             }
-            self.draw_dx = 0;
             self.draw_overview(cv, now);
             self.draw_register_back(cv, now);
             if self.fullscreen().is_none() {
@@ -3290,7 +3351,7 @@ impl Desktop {
         self.notes.update(now, visible, animate);
         if self.notes.animating(now) || self.notes.list.len() != before {
             let a = self.notes_geo().area();
-            self.add_damage(a);
+            self.damage_over(a);
             any |= self.notes.animating(now);
         }
         if let Some(sp) = &self.splash {
@@ -3382,7 +3443,7 @@ impl Desktop {
             let seen = self.visual_frame_of(w, now);
             // Was im letzten Bild zu sehen war und was jetzt kommt; am Ende noch ein Bild in Ruhe
             if let Some(old) = w.shown {
-                self.add_damage(old.union(&seen).inset(-self.px(48.0)));
+                self.damage_of(self.windows[i].id, old.union(&seen).inset(-self.px(48.0)));
             }
             let w = &mut self.windows[i];
             w.shown = run.then_some(seen);
@@ -3401,6 +3462,20 @@ impl Desktop {
     }
 
     // ------------------------------------------------------------------ Eingabe
+
+    /// Hover in der Leiste und im Dock
+    fn bar_motion(&mut self, x: f32, y: f32) {
+        let hover = self.bar_items().iter().position(|it| it.rect.contains(x as i32, y as i32) && !matches!(it.kind, BarKind::Sep | BarKind::Space));
+        if hover != self.bar_hover {
+            self.bar_hover = hover;
+            let (now, ms) = (self.now(), self.anim_ms(260));
+            let back = if self.bar_drop.0 == hover { self.bar_drop.1 } else { Anim::fixed(0.0) };
+            self.bar_drop = std::mem::replace(&mut self.bar_lift, (hover, back));
+            self.bar_lift.1.go(1.0, now, ms, anim::SPRING);
+            self.bar_drop.1.go(0.0, now, ms, anim::FLUID);
+            self.bar_changed();
+        }
+    }
 
     pub fn pointer_motion(&mut self, x: f32, y: f32) {
         let old = self.pointer;
@@ -3429,6 +3504,8 @@ impl Desktop {
             return;
         }
         if self.register_motion(x, y) {
+            // Das Dock liegt über dem Register und bleibt bedienbar
+            self.bar_motion(x, y);
             return;
         }
         if self.overview_open() {
@@ -3510,19 +3587,8 @@ impl Desktop {
             None => {}
         }
         self.peek_motion(x, y, now);
-        // Hover in der Leiste
-        let items = self.bar_items();
-        let hover = items.iter().position(|it| it.rect.contains(x as i32, y as i32) && !matches!(it.kind, BarKind::Sep | BarKind::Space));
+        self.bar_motion(x, y);
         self.player_motion(x, y);
-        if hover != self.bar_hover {
-            self.bar_hover = hover;
-            let (now, ms) = (self.now(), self.anim_ms(260));
-            let back = if self.bar_drop.0 == hover { self.bar_drop.1 } else { Anim::fixed(0.0) };
-            self.bar_drop = std::mem::replace(&mut self.bar_lift, (hover, back));
-            self.bar_lift.1.go(1.0, now, ms, anim::SPRING);
-            self.bar_drop.1.go(0.0, now, ms, anim::FLUID);
-            self.bar_changed();
-        }
         if self.sliding() {
             self.slide_to(x);
         }
@@ -3534,6 +3600,7 @@ impl Desktop {
             }
         }
         // Offenes Menü: Nachbarn in der Menüleiste klappen beim Darüberfahren auf
+        let items = self.bar_items();
         if let (Overlay::Menu { which, .. }, false) = (&self.overlay, self.ov_closing) {
             let over = items.iter().find(|i| i.rect.contains(x as i32, y as i32)).and_then(|i| match i.kind {
                 BarKind::Menu(m) => Some(m),
@@ -5158,6 +5225,26 @@ mod wechsler_tests {
         d.key(15, true, 1);
         assert!(!d.switcher_open());
         let _ = a;
+    }
+
+    #[test]
+    fn fenster_nimmt_die_arbeitsflaeche_mit() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("windows.tiling", "true");
+        let a = d.add_window("A", "files", 400, 300, true, 0);
+        let b = d.add_window("B", "settings", 400, 300, true, 0);
+        d.switch_ws(1);
+        let c = d.add_window("C", "terminal", 400, 300, true, 0);
+        d.switch_ws(0);
+        d.focus(b);
+        let half = d.windows.iter().find(|w| w.id == a).unwrap().frame;
+        d.actions.clear();
+        d.move_to_ws(1);
+        assert_eq!((d.ws, d.focused()), (1, Some(b)));
+        assert_eq!(d.actions.iter().rev().find(|a| matches!(a, Action::Focus(_))), Some(&Action::Focus(Some(b))));
+        let at = |id: u32| d.windows.iter().find(|w| w.id == id).map(|w| (w.ws, w.frame)).unwrap();
+        assert!(at(a).0 == 0 && at(a).1.w > half.w, "A füllt die alte Fläche wieder aus");
+        assert!(at(c).0 == 1 && !at(c).1.overlaps(&at(b).1), "B und C teilen sich die neue");
     }
 
     #[test]
