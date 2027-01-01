@@ -218,6 +218,7 @@ if ! grep -q "lucent-init: LucentOS Core startet" "$DIR/serial.log"; then
   echo "FEHLER: Das System hat den eigenen Userspace nicht erreicht." >&2
   exit 1
 fi
+grep -a -q "lucent-init: Ausweichspeicher: [1-9]" "$DIR/serial.log" || { echo "FEHLER: Ausweichspeicher (zram) nicht eingerichtet" >&2; exit 1; }
 if ! grep -a -qE "lucent-init: Gerätedatenbank: [1-9][0-9]* Ton, [1-9][0-9]* Eingabe" "$DIR/serial.log"; then
   echo "FEHLER: Gerätedatenbank ohne Soundkarte oder Eingabegeräte." >&2
   grep -a "Gerätedatenbank" "$DIR/serial.log" >&2

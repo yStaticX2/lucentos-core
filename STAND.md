@@ -1,3 +1,15 @@
+# Beta v0.13.1: Hintergrund-Apps bleiben an, Ausweichspeicher (01.01.2027)
+
+- `Action::Close` schließt nur noch das Fenster. Die Regel aus 0.8.7 (SIGTERM nach 3 s ohne Fenster) traf auch Discord und alle anderen Apps, die absichtlich weiterlaufen.
+- „Beenden“ (`Action::QuitApp`) beendet den Prozess nach 3 s, wenn er noch läuft und das Fenster noch offen ist oder er gar keins mehr hat. Öffnet er ein anderes Fenster
+  (Frage nach dem Speichern, zweite App im selben Prozess), bleibt er. X11-Apps werden nur noch gebeten: Der Prozess hinter ihren Fenstern ist Xwayland, sein Ende träfe alle X11-Apps.
+- Ausweichspeicher: `lucent-init` (`zram`) richtet `/dev/zram0` mit LZ4 ein, halb so groß wie der Arbeitsspeicher. Anlass: Am 30.12. beendete der Kernel bei vollem Speicher neunmal
+  `steamwebhelper`, Steam baute danach sein Fenster neu auf.
+- Geprüft: Tests von `lucent-shell` und `lucent-init`, Schließen und Beenden kopflos mit einem Testprogramm, Swap-Kopf gegen `mkswap`. Der QEMU-Test verlangt jetzt die Meldung „Ausweichspeicher“.
+- Offen: alles am echten PC (Discord schließen und zurückholen, `/proc/swaps`, Verhalten bei vollem Speicher).
+
+---
+
 # Beta v0.13.0: Medienvorschau und Bildschirmaufnahme (29.12.2026)
 
 - Beides braucht `ffmpeg` im Arch-Container (in `TOOLS` von `lucent-box`, kommt beim Einrichten und beim nächsten Aktualisieren mit). Fehlt es, führt ein Knopf zum Installieren.

@@ -2191,14 +2191,6 @@ impl Server {
 
     // ------------------------------------------------------------------ Fensterverwaltung
 
-    /// Fenster schließen lassen (Schließen-Knopf, Super+Q).
-    /// Prozess hinter einem Fenster (zum Beenden einer hängenden App)
-    pub fn window_pid(&self, win: u32) -> Option<i32> {
-        let &(cid, _) = self.windows.get(&win)?;
-        let ci = self.ci(cid)?;
-        lsys::peer_pid(self.clients[ci].conn.fd)
-    }
-
     /// Prozess hinter einem echten Wayland-Toplevel (nicht X11, nicht Popup).
     /// X11-Fenster gehören Xwayland – dessen Prozess darf hier nicht getroffen werden.
     pub fn toplevel_pid(&self, win: u32) -> Option<i32> {
@@ -2233,6 +2225,7 @@ impl Server {
         self.windows.values().any(|&(c, _)| c == cid)
     }
 
+    /// Fenster schließen lassen (Schließen-Knopf, Super+Q).
     pub fn close(&mut self, win: u32) -> bool {
         let Some(&(cid, sid)) = self.windows.get(&win) else { return false };
         let Some(ci) = self.ci(cid) else { return false };

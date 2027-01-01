@@ -3,6 +3,10 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 01.01.2027
+- Schließt du ein Fenster, läuft die App im Hintergrund weiter, wenn sie das selbst so vorsieht, zum Beispiel Discord. Bisher wurde sie nach 3 Sekunden beendet. Ganz beenden geht über ihr Symbol in der Leiste oder „Beenden“ in der Liste laufender Apps
+- Wird der Arbeitsspeicher knapp, packt VitreOS selten Gebrauchtes zusammen, statt gleich Programme zu beenden. Bisher konnte dabei zum Beispiel mitten im Spiel das Steam-Fenster aufgehen
+
 ## 29.12.2026
 - Bildschirmaufnahme: Super+Umschalt+R startet und beendet sie, im Kontrollzentrum gibt es dafür eine Kachel. In der Leiste läuft ein roter Punkt mit der Zeit mit, ein Klick darauf beendet die Aufnahme. Aufgenommen wird der ganze Bildschirm mit Ton, auf Wunsch auch das Mikrofon. Die Videos liegen in „Videos/Bildschirmaufnahmen“
 - Aus der App „Bilder“ wird die „Medienvorschau“: Sie zeigt jetzt auch Videos, mit Vollbild (F oder Doppelklick), Springen (←/→) und Lautstärke (↑/↓). Solange ein Video läuft, bleibt der Bildschirm an

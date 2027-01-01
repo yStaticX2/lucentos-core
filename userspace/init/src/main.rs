@@ -57,6 +57,10 @@ fn main() {
     let mut auth = auth::Auth::new(if persistent { "/data/system/shadow" } else { "/run/lucent/shadow" });
     fix_device_permissions();
     tune_for_games();
+    match zram() {
+        Ok(mb) => log(&format!("Ausweichspeicher: {mb} MB komprimiert im Arbeitsspeicher")),
+        Err(e) => log(&format!("Kein Ausweichspeicher: {e}")),
+    }
 
     let sigfd = make_signal_fd();
     // Strg+Alt+Entf nicht sofort neu starten, sondern als SIGINT an uns schicken.
@@ -331,6 +335,29 @@ fn tune_for_games() {
     let _ = lsys::set_nofile(1024, 524_288);
 }
 
+/// Kopf eines Swap-Bereichs, wie ihn `mkswap` schreibt (Seiten zu 4 KB)
+fn swap_header(bytes: u64) -> [u8; 4096] {
+    let mut h = [0u8; 4096];
+    h[1024..1028].copy_from_slice(&1u32.to_ne_bytes()); // Version
+    h[1028..1032].copy_from_slice(&((bytes / 4096 - 1) as u32).to_ne_bytes()); // letzte Seite
+    h[4086..].copy_from_slice(b"SWAPSPACE2");
+    h
+}
+
+/// Komprimierter Ausweichspeicher, halb so groß wie der Arbeitsspeicher: Wird es eng, packt der
+/// Kernel selten Gebrauchtes zusammen, statt gleich Programme zu beenden. Gibt die Größe in MB zurück.
+fn zram() -> Result<u64, String> {
+    let mem = std::fs::read_to_string("/proc/meminfo").map_err(|e| e.to_string())?;
+    let kb: u64 = mem.split_whitespace().nth(1).and_then(|n| n.parse().ok()).ok_or("Größe des Arbeitsspeichers unbekannt")?;
+    let mb = kb / 2048;
+    std::fs::write("/sys/block/zram0/disksize", format!("{mb}M")).map_err(|e| format!("zram: {e}"))?;
+    std::fs::OpenOptions::new().write(true).open("/dev/zram0").and_then(|mut f| std::io::Write::write_all(&mut f, &swap_header(mb << 20))).map_err(|e| format!("zram: {e}"))?;
+    lsys::swapon("/dev/zram0").map_err(|e| format!("swapon: {e:?}"))?;
+    // Einzelne Seiten zurückholen: Vorauslesen lohnt nur bei Datenträgern
+    let _ = std::fs::write("/proc/sys/vm/page-cluster", "0");
+    Ok(mb)
+}
+
 /// hidraw nur für Spielecontroller freigeben: über Tastaturen ließe sich sonst mitlesen
 fn is_gamepad_hid(uevent: &str) -> bool {
     const VENDORS: [&str; 5] = ["054C", "057E", "28DE", "045E", "2DC8"]; // Sony, Nintendo, Valve, Microsoft, 8BitDo
@@ -450,5 +477,15 @@ fn unmount_all() {
             continue;
         }
         let _ = lsys::umount(t, lsys::MNT_DETACH);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn swap_kopf() {
+        let h = super::swap_header(1 << 20);
+        assert_eq!(h[1024..1032], [1, 0, 0, 0, 255, 0, 0, 0]); // Version 1, letzte von 256 Seiten
+        assert_eq!(&h[4086..], b"SWAPSPACE2");
     }
 }

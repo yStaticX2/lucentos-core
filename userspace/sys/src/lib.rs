@@ -78,6 +78,7 @@ pub mod nr {
     pub const STATFS: usize = 137;
     pub const MOUNT: usize = 165;
     pub const UMOUNT2: usize = 166;
+    pub const SWAPON: usize = 167;
     pub const REBOOT: usize = 169;
     pub const SETHOSTNAME: usize = 170;
     pub const CLOCK_GETTIME: usize = 228;
@@ -109,6 +110,7 @@ pub mod nr {
     pub const MOUNT: usize = 40;
     pub const FTRUNCATE: usize = 46;
     pub const CHROOT: usize = 51;
+    pub const SWAPON: usize = 224;
     pub const PIVOT_ROOT: usize = 41;
     pub const OPENAT: usize = 56;
     pub const CLOSE: usize = 57;
@@ -544,6 +546,10 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: usize, data: &str) ->
 pub fn umount(target: &str, flags: usize) -> Result<usize> {
     let t = CPath::new(target);
     unsafe { syscall(nr::UMOUNT2, t.ptr(), flags, 0) }
+}
+pub fn swapon(path: &str) -> Result<usize> {
+    let p = CPath::new(path);
+    unsafe { syscall(nr::SWAPON, p.ptr(), 0, 0) }
 }
 /// Freier und gesamter Platz des Dateisystems, in dem `path` liegt (Bytes)
 pub fn disk_space(path: &str) -> Option<(u64, u64)> {
