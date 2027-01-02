@@ -1,0 +1,41 @@
+name: Browser testen
+
+on:
+  push:
+    branches: ['version-*', main]
+    paths: ['userspace/browser/**', 'image/browser-test.sh', '.github/workflows/browser.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools libgtk-4-dev libwebkitgtk-6.0-dev zstd unzip
+          rustup target add x86_64-unknown-linux-musl
+      - uses: actions/cache@v4
+        with:
+          path: |
+            userspace/target
+            ~/.cargo/registry
+          key: browser-${{ hashFiles('userspace/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: browser-${{ hashFiles('userspace/Cargo.lock') }}-
+      - name: Bauen
+        run: |
+          bash userspace/browser/bauen.sh out/lucent-browser
+          cd userspace && cargo build --release --target x86_64-unknown-linux-musl -p lucent-shell -p lucent-box -p lucent-fetch -p lsh -p lucent-term
+          mkdir -p ../work/fonts && cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ../work/fonts/Inter-Regular.ttf && cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf ../work/fonts/Inter-SemiBold.ttf && cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ../work/fonts/JetBrainsMono-Regular.ttf
+      - name: Testen
+        run: bash image/browser-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser
+          path: out/browser

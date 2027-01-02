@@ -417,6 +417,7 @@ fn run() -> Result<(), String> {
     drm.move_cursor(desk.pointer.0 as i32, desk.pointer.1 as i32);
     // Letzte Stelle von Tablets und USB-Zeigern, für die Bewegung bei Maussperre
     let mut abs_last = desk.pointer;
+    let mut guide_since = 0;
 
     // Bis dahin gelten Tastendrücke als Wecken aus dem Ruhemodus
     let mut wake_until = 0u64;
@@ -718,6 +719,8 @@ fn run() -> Result<(), String> {
                     desk.button(code, pressed, now)
                 }
                 input::Event::Scroll(dx, dy) => desk.scroll(dx, dy),
+                input::Event::Guide(true) => guide_since = now,
+                input::Event::Guide(false) => desk.guide(now.saturating_sub(guide_since) >= 800, now),
                 input::Event::Key(_, true) if now < wake_until => {}
                 input::Event::Key(code, pressed) => {
                     // Notausgang: Strg+Alt+Rücktaste beendet die Shell (init startet sie neu).

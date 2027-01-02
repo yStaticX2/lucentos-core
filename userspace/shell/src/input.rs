@@ -25,6 +25,7 @@ const ABS_MT_POSITION_X: u16 = 0x35;
 pub const BTN_LEFT: u16 = 0x110;
 pub const BTN_RIGHT: u16 = 0x111;
 pub const BTN_MIDDLE: u16 = 0x112;
+const BTN_MODE: u16 = 0x13c;
 const BTN_TOUCH: u16 = 0x14a;
 const BTN_TOOL_FINGER: u16 = 0x145;
 const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
@@ -40,6 +41,8 @@ pub enum Event {
     /// Scrollen in „Zeilen“ (positiv = nach unten / rechts)
     Scroll(f32, f32),
     Key(u16, bool),
+    /// Home-Taste eines Controllers
+    Guide(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,6 +51,8 @@ enum Kind {
     Mouse,
     Touchpad,
     Tablet,
+    /// Nur für die Home-Taste, alles andere filtert der Kernel (siehe `only_guide`)
+    Gamepad,
     Other,
 }
 
@@ -257,6 +262,9 @@ fn open_device(path: &str) -> Opened {
     };
     // Spielecontroller gehören den Spielen – nie exklusiv übernehmen
     let gamepad = has_abs && !has_rel && !has_keys && bit(&keybits, 0x130);
+    if gamepad && only_guide(fd, &keybits) {
+        return Opened::Ours(Box::new(Device::new(fd, path, Kind::Gamepad)));
+    }
     if kind == Kind::Other || gamepad {
         close_later(fd);
         return Opened::Other;
@@ -273,30 +281,59 @@ fn open_device(path: &str) -> Opened {
     unsafe {
         let _ = ioctl(fd, EVIOCGRAB, 1);
     }
-    Opened::Ours(Box::new(Device {
-        fd,
-        path: path.to_string(),
-        kind,
-        abs_x,
-        abs_y,
-        dx: 0.0,
-        dy: 0.0,
-        sx: 0.0,
-        hx: 0.0,
-        hy: 0.0,
-        sy: 0.0,
-        ax: None,
-        ay: None,
-        touching: false,
-        fingers: 0,
-        last: None,
-        touch_start_ms: 0,
-        touch_moved: 0.0,
-        max_fingers: 0,
-    }))
+    Opened::Ours(Box::new(Device { abs_x, abs_y, ..Device::new(fd, path, kind) }))
+}
+
+/// Vom Controller nur die Home-Taste durchlassen: Sonst weckt jede Stickbewegung im Spiel die Shell.
+/// false = keine Home-Taste oder der virtuelle Controller von Steam
+fn only_guide(fd: i32, keys: &[u8]) -> bool {
+    #[repr(C)]
+    struct Mask {
+        ty: u32,
+        size: u32,
+        ptr: u64,
+    }
+    let mut id = [0u16; 4];
+    unsafe {
+        let _ = ioctl(fd, ioc(2, b'E', 0x02, 8), id.as_mut_ptr() as usize);
+    }
+    if !bit(keys, BTN_MODE) || (id[1], id[2]) == (0x28de, 0x11ff) {
+        return false;
+    }
+    let mut only = [0u8; 96];
+    only[BTN_MODE as usize / 8] = 1 << (BTN_MODE % 8);
+    let none = [0u8; 96];
+    [(EV_KEY, &only), (EV_ABS, &none), (4 /* EV_MSC */, &none)].iter().all(|(ty, bits)| {
+        let m = Mask { ty: *ty as u32, size: bits.len() as u32, ptr: bits.as_ptr() as u64 };
+        unsafe { ioctl(fd, iow(b'E', 0x93, 16), &m as *const Mask as usize).is_ok() }
+    })
 }
 
 impl Device {
+    fn new(fd: i32, path: &str, kind: Kind) -> Device {
+        Device {
+            fd,
+            path: path.to_string(),
+            kind,
+            abs_x: (0, 1, 1),
+            abs_y: (0, 1, 1),
+            dx: 0.0,
+            dy: 0.0,
+            sx: 0.0,
+            hx: 0.0,
+            hy: 0.0,
+            sy: 0.0,
+            ax: None,
+            ay: None,
+            touching: false,
+            fingers: 0,
+            last: None,
+            touch_start_ms: 0,
+            touch_moved: 0.0,
+            max_fingers: 0,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn event(&mut self, ty: u16, code: u16, value: i32, now: u64, speed: f32, natural: bool, out: &mut Vec<Event>) {
         match (ty, self.kind) {
@@ -334,6 +371,11 @@ impl Device {
                 }
                 _ => {}
             },
+            (EV_KEY, Kind::Gamepad) => {
+                if code == BTN_MODE && value != 2 {
+                    out.push(Event::Guide(value == 1));
+                }
+            }
             (EV_KEY, _) => {
                 if matches!(code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) {
                     out.push(Event::Button(code, value != 0));

@@ -4377,6 +4377,26 @@ impl Desktop {
         }
     }
 
+    /// Home-Taste des Controllers: Konsolen-Modus starten oder nach vorn holen. Im Spiel nur
+    /// nach langem Druck, der kurze gehört dort Steam.
+    pub fn guide(&mut self, long: bool, now: u64) {
+        let game = self.focused().and_then(|id| self.windows.iter().find(|w| w.id == id)).is_some_and(|w| apps::is_game(&w.app_id) || w.app_id.eq_ignore_ascii_case("steam"));
+        if self.lock.is_some() || game && !long {
+            return;
+        }
+        if !matches!(self.overlay, Overlay::None) {
+            self.close_overlay(now);
+        }
+        self.close_register(now, false);
+        match self.windows.iter().find(|w| w.app_id == "konsole" && !w.closing).map(|w| (w.id, w.ws)) {
+            Some((id, ws)) => {
+                self.switch_ws(ws);
+                self.restore(id, now);
+            }
+            None => self.actions.push(Action::Launch("/bin/lucent-apps konsole".into())),
+        }
+    }
+
     fn key_inner(&mut self, code: u16, pressed: bool, now: u64) -> bool {
         let was_mod = self.mods.update(code, pressed);
         if self.lock.is_some() {
@@ -5054,6 +5074,20 @@ mod mac_tests {
             keys(&mut d, &[(125, true), (42, true), (1, true), (1, false), (42, false), (125, false)]);
             assert!(matches!(d.overlay, Overlay::Menu { .. }) && starts(&d) == 0);
         }
+    }
+
+    #[test]
+    fn home_taste_holt_die_konsole() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        let starts = |d: &Desktop| d.actions.iter().filter(|a| matches!(a, Action::Launch(c) if c.ends_with("konsole"))).count();
+        d.guide(false, 0);
+        assert_eq!(starts(&d), 1);
+        let k = d.add_window("Konsolen-Modus", "konsole", 400, 300, true, 0);
+        let g = d.add_window("Spiel", "steam_app_42", 400, 300, true, 0);
+        d.guide(false, 0);
+        assert_eq!(d.focused(), Some(g), "kurz gehört im Spiel Steam");
+        d.guide(true, 0);
+        assert_eq!((starts(&d), d.focused()), (1, Some(k)));
     }
 
     #[test]

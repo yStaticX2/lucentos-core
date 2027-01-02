@@ -295,7 +295,7 @@ fn build(root: &str, apps: &str) {
     // Oberfläche für GPU-Puffer: Es braucht die Grafiktreiber von hier.
     let _ = std::fs::create_dir_all(format!("{root}/usr/local/bin"));
     let own = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    for (src, name) in [(own.as_str(), "lucent-box"), ("/bin/lucent-gpu", "lucent-gpu")] {
+    for (src, name) in [(own.as_str(), "lucent-box"), ("/bin/lucent-gpu", "lucent-gpu"), ("/bin/lucent-browser", "lucent-browser")] {
         if !Path::new(src).exists() {
             continue;
         }
@@ -1808,6 +1808,24 @@ fn steam_installed(root: &str) -> bool {
     Path::new(root).join("usr/bin/steam").exists() && Path::new(root).join("usr/bin/Xwayland").exists()
 }
 
+const BROWSER_PKGS: [&str; 4] = ["webkitgtk-6.0", "gst-plugins-good", "gst-plugins-bad", "gst-libav"];
+
+fn browser_installed(root: &str) -> bool {
+    Path::new(root).join("usr/lib/libwebkitgtk-6.0.so.4").exists()
+}
+
+fn browser_setup(u: &User) {
+    say(&format!("Browser einrichten: {}", BROWSER_PKGS.join(" ")));
+    eprintln!("    (sudo fragt nach deinem Passwort – dasselbe wie beim Sperrbildschirm)");
+    let mut c = Command::new("sudo");
+    c.args(["pacman", "-Syu", "--needed", "--noconfirm"]).args(BROWSER_PKGS);
+    as_user(&mut c, u);
+    if !run(&mut c).success() {
+        die("Installation fehlgeschlagen");
+    }
+    export_apps("/", INSIDE_APPS);
+}
+
 /// Vulkan-/Mesa-Treiber passend zur Grafikkarte (64 und 32 Bit)
 fn gpu_packages() -> Vec<&'static str> {
     let mut vendors = Vec::new();
@@ -2402,6 +2420,7 @@ fn help() {
          \x20 lucent-box shell             Kommandozeile im Container\n\
          \x20 lucent-box apps              Startmenü-Einträge neu erzeugen\n\
          \x20 lucent-box steam            Steam einrichten (einmalig) und starten\n\
+         \x20 lucent-box browser [ADRESSE]  Browser einrichten (einmalig) und starten\n\
          \x20 lucent-box icloud           iCloud Drive einrichten (Anmeldung im Terminal)\n\
          \x20 lucent-box bericht          Bericht für die Fehlersuche (Bericht.txt im eigenen Ordner)\n\
          \x20 lucent-box bt status        Bluetooth (an, aus, suchen, koppeln/verbinden/trennen/entfernen MAC)\n\
@@ -2449,6 +2468,12 @@ fn main() {
     if cmd == "steam" && !steam_installed(root) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let mut t = Command::new("/bin/lucent-term");
         t.args(["-e", "/bin/lucent-box", "steam"]).uid(u.uid).gid(u.gid);
+        let e = t.exec();
+        die(&format!("Terminal: {e}"));
+    }
+    if cmd == "browser" && !browser_installed(root) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let mut t = Command::new("/bin/lucent-term");
+        t.args(["-e", "/bin/lucent-box", "browser"]).args(&rest).uid(u.uid).gid(u.gid);
         let e = t.exec();
         die(&format!("Terminal: {e}"));
     }
@@ -2647,6 +2672,28 @@ fn main() {
                 say("Fertig – Steam startet jetzt. Ab dem nächsten Mal direkt über das Startmenü.");
             }
             std::process::exit(steam_run(&u, &rest));
+        }
+        "browser" => {
+            if !ready(root) {
+                say("Zuerst wird der Arch-Container eingerichtet (einmalig, ~1 GB)");
+                let st = Command::new("/bin/lucent-box").arg("einrichten").uid(u.uid).status();
+                if !st.map(|s| s.success()).unwrap_or(false) {
+                    die("Einrichten fehlgeschlagen");
+                }
+            }
+            let fresh = !browser_installed(root);
+            enter(root, apps);
+            sync_password(&u);
+            if fresh {
+                browser_setup(&u);
+                say("Fertig – der Browser startet jetzt. Ab dem nächsten Mal direkt über das Startmenü.");
+            }
+            session_services(&u);
+            let mut c = Command::new("/usr/local/bin/lucent-browser");
+            c.args(&rest);
+            as_user(&mut c, &u);
+            let e = c.exec();
+            die(&format!("Browser: {e}"));
         }
         "pacman" | "yay" | "run" | "shell" => {
             if !ready(root) {

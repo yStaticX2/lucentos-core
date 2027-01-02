@@ -23,7 +23,8 @@ jobs:
           sudo apt-get install -y -qq build-essential bc flex bison libelf-dev libssl-dev \
             ccache dosfstools exfatprogs ntfs-3g e2fsprogs mtools fdisk zstd cpio jq unzip musl-tools xorriso grub-common grub-efi-amd64-bin \
             qemu-system-x86 ovmf socat netpbm \
-            foot gtk-4-examples xwayland x11-apps dbus python3-dbus python3-gi libxkbcommon-tools wireless-regdb xxd
+            foot gtk-4-examples xwayland x11-apps dbus python3-dbus python3-gi libxkbcommon-tools wireless-regdb xxd \
+            libgtk-4-dev libwebkitgtk-6.0-dev
           rustup target add x86_64-unknown-linux-musl
           # KVM für schnelle Tests freigeben (falls der Runner es anbietet)
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
@@ -119,7 +120,7 @@ jobs:
             HOME=$RUNNER_TEMP SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt timeout 90 userspace/target/release/lucent-settings --preview out/preview/$p.png $p work/fonts || true
           done
           cargo build --release -p lucent-apps --manifest-path userspace/Cargo.toml
-          for a in text notizen kalender monitor monitor-prozesse mail mail-konto laufwerke laufwerke-neu; do
+          for a in text notizen kalender monitor monitor-prozesse mail mail-konto laufwerke laufwerke-neu konsole konsole-apps konsole-wlan konsole-tastatur konsole-system; do
             HOME=$RUNNER_TEMP userspace/target/release/lucent-apps --preview out/preview/app-$a.png $a work/fonts
           done
 

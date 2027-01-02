@@ -38,6 +38,12 @@ pub trait App {
     fn context(&mut self, _ui: &mut Ui, _id: u32) {}
     fn key(&mut self, _ui: &mut Ui, _key: Key) {}
     fn paste(&mut self, _ui: &mut Ui, _text: &str) {}
+    /// Fenster bekommt oder verliert die Eingaben
+    fn focus(&mut self, _ui: &mut Ui, _on: bool) {}
+    /// Weitere Quellen, bei denen `tick` laufen soll
+    fn fds(&self) -> Vec<i32> {
+        Vec::new()
+    }
     /// Regelmäßig und nach jedem Ereignis
     fn tick(&mut self, _ui: &mut Ui) {}
     /// Spätestens nach so vielen ms wieder `tick` (-1 = nie)
@@ -493,7 +499,8 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
     let (mut asked, mut told, mut blind) = (false, false, false);
     loop {
         let wait = if ui.dirty && win.can_draw() { 0 } else { app.timeout() };
-        for ev in win.wait(wait, &mut [])? {
+        let mut extra: Vec<_> = app.fds().into_iter().map(lsys::PollFd::new).collect();
+        for ev in win.wait(wait, &mut extra)? {
             match ev {
                 Event::Close => ui.quit |= app.close(&mut ui),
                 Event::Configure { .. } => {
@@ -504,8 +511,14 @@ pub fn run(mut app: impl App, app_id: &str, w: i32, h: i32) -> Result<(), String
                         (ui.full, asked) = (told, told);
                     }
                 }
-                Event::Focus(true) => ui.dirty = true,
-                Event::Focus(false) => ui.mods = Mods::default(),
+                Event::Focus(true) => {
+                    ui.dirty = true;
+                    app.focus(&mut ui, true);
+                }
+                Event::Focus(false) => {
+                    ui.mods = Mods::default();
+                    app.focus(&mut ui, false);
+                }
                 Event::Scale(k) => {
                     ui.k = k;
                     ui.dirty = true;
