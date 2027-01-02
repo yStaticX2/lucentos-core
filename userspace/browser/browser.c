@@ -930,25 +930,25 @@ static char *system_opt(const char *key) { // aus den Einstellungen von VitreOS
 }
 
 static const char STYLE[] =
-    "window{background:@bg;color:@fg;font-family:Inter,sans-serif;font-size:13px}"
-    ".side{background:@leiste;padding:8px}"
-    ".side button,.tab{border-radius:10px;border:none;background:none;box-shadow:none;color:@fg;min-height:0;transition:background 180ms cubic-bezier(.25,1,.5,1),opacity 180ms cubic-bezier(.25,1,.5,1)}"
-    ".side button{padding:8px}.side button:hover,.tab:hover{background:alpha(@fg,.08)}"
-    ".side button:disabled{opacity:.3}"
-    ".side button.adresse{background:alpha(@fg,.07);padding:8px 12px}.side button.adresse:hover{background:alpha(@fg,.12)}"
-    ".tab{padding:0 8px 0 11px}.tab.an{background:alpha(@akzent,.24)}.tab.schlaeft{opacity:.55}"
-    ".tab.pin{background:alpha(@fg,.06);padding:0 11px}.tab.pin.an{background:alpha(@akzent,.34)}"
-    ".side .tab button.zu{padding:3px;opacity:0;border-radius:6px}.tab:hover button.zu,.tab button.zu:focus-visible{opacity:.8}"
-    "flowboxchild{padding:0;border-radius:10px}"
-    ".omni{background:@karte;border-radius:18px;padding:8px;box-shadow:0 18px 60px rgba(0,0,0,.45);border:1px solid alpha(@fg,.12)}"
-    ".omni entry{background:none;border:none;box-shadow:none;outline:none;font-size:18px;min-height:44px;color:@fg}"
-    ".vorschau{background:@karte;border-radius:14px;padding:8px;box-shadow:0 10px 36px rgba(0,0,0,.4);border:1px solid alpha(@fg,.10)}"
-    ".vorschau picture{border-radius:8px}.leise{opacity:.6}"
-    ".meldung{background:@karte;border-radius:999px;padding:10px 18px;box-shadow:0 8px 28px rgba(0,0,0,.35)}"
-    ".finden{background:@karte;border-radius:12px;padding:6px}"
-    ".einstellungen{padding:22px}.leer{opacity:.45;font-size:15px}"
-    "popover contents{border-radius:14px;padding:6px;background:@karte;color:@fg}popover button label{font-weight:normal}"
-    "switch:checked,scale highlight{background:@akzent}";
+    "window{background:@bg;color:@fg;font-family:Inter,sans-serif;font-size:13px;}"
+    ".side{background:@leiste;padding:8px;}"
+    ".side button,.tab{border-radius:10px;border:none;background:none;box-shadow:none;color:@fg;min-height:0;transition:background 180ms cubic-bezier(.25,1,.5,1),opacity 180ms cubic-bezier(.25,1,.5,1);}"
+    ".side button{padding:8px;}.side button:hover,.tab:hover{background:alpha(@fg,.08);}"
+    ".side button:disabled{opacity:.3;}"
+    ".side button.adresse{background:alpha(@fg,.07);padding:8px 12px;}.side button.adresse:hover{background:alpha(@fg,.12);}"
+    ".tab{padding:0 8px 0 11px;}.tab.an{background:alpha(@akzent,.24);}.tab.schlaeft{opacity:.55;}"
+    ".tab.pin{background:alpha(@fg,.06);padding:0 11px;}.tab.pin.an{background:alpha(@akzent,.34);}"
+    ".side .tab button.zu{padding:3px;opacity:0;border-radius:6px;}.tab:hover button.zu,.tab button.zu:focus-visible{opacity:.8;}"
+    "flowboxchild{padding:0;border-radius:10px;}"
+    ".omni{background:@karte;border-radius:18px;padding:8px;box-shadow:0 18px 60px rgba(0,0,0,.45);border:1px solid alpha(@fg,.12);}"
+    ".omni entry{background:none;border:none;box-shadow:none;outline:none;font-size:18px;min-height:44px;color:@fg;}"
+    ".vorschau{background:@karte;border-radius:14px;padding:8px;box-shadow:0 10px 36px rgba(0,0,0,.4);border:1px solid alpha(@fg,.10);}"
+    ".vorschau picture{border-radius:8px;}.leise{opacity:.6;}"
+    ".meldung{background:@karte;border-radius:999px;padding:10px 18px;box-shadow:0 8px 28px rgba(0,0,0,.35);}"
+    ".finden{background:@karte;border-radius:12px;padding:6px;}"
+    ".einstellungen{padding:22px;}.leer{opacity:.45;font-size:15px;}"
+    "popover contents{border-radius:14px;padding:6px;background:@karte;color:@fg;}popover button label{font-weight:normal;}"
+    "switch:checked,scale highlight{background:@akzent;}";
 
 static void style(void) {
     g_autofree char *mode = opt("farben"), *accent = opt("akzent"), *sys = system_opt("appearance.scheme"), *sys_accent = system_opt("appearance.accent");
@@ -962,10 +962,10 @@ static void style(void) {
     g_string_append(s, dark ? "@define-color bg #18181C;@define-color leiste #1E1E24;@define-color karte #2A2A32;@define-color fg #F5F5F7;"
                             : "@define-color bg #F5F5F7;@define-color leiste #E9E9EE;@define-color karte #FFFFFF;@define-color fg #1D1D1F;");
     g_string_append(s, STYLE);
-    g_string_append_printf(s, ".tab{min-height:%dpx}", h);
+    g_string_append_printf(s, ".tab{min-height:%dpx;}", h);
     for (guint i = 1; i < jars->len; i++) {
         Jar *j = jars->pdata[i];
-        g_string_append_printf(s, ".tab.jar-%s{box-shadow:inset 3px 0 %s}", j->id, j->color);
+        g_string_append_printf(s, ".tab.jar-%s{box-shadow:inset 3px 0 %s;}", j->id, j->color);
     }
     gtk_css_provider_load_from_string(css, s->str);
 }
