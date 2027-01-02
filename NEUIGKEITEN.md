@@ -3,6 +3,9 @@
 Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Desktop.
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
+## 02.01.2027
+- Die Windows-Taste öffnet und schließt das App-Register. Kürzel wie Super+A und das Ziehen mit gehaltener Taste gehen weiter wie bisher
+
 ## 01.01.2027
 - Schließt du ein Fenster, läuft die App im Hintergrund weiter, wenn sie das selbst so vorsieht, zum Beispiel Discord. Bisher wurde sie nach 3 Sekunden beendet. Ganz beenden geht über ihr Symbol in der Leiste oder „Beenden“ in der Liste laufender Apps
 - Wird der Arbeitsspeicher knapp, packt VitreOS selten Gebrauchtes zusammen, statt gleich Programme zu beenden. Bisher konnte dabei zum Beispiel mitten im Spiel das Steam-Fenster aufgehen

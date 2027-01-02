@@ -361,6 +361,8 @@ pub struct Desktop {
     overlay: Overlay,
     /// App-Register und Bedenkzeit vor dem Ausschalten
     register: Option<Box<register::Register>>,
+    /// Windows-Taste gedrückt und seitdem nichts anderes: Loslassen öffnet das App-Register
+    super_tap: bool,
     countdown: Option<power::Countdown>,
     /// Suche: Federn für Höhe, Zeilen und Auswahl, Zeitpunkt jedes getippten Zeichens, Lupe
     sfx: anim::Springs,
@@ -543,6 +545,7 @@ impl Desktop {
             close_hover: None,
             overlay: Overlay::None,
             register: None,
+            super_tap: false,
             countdown: None,
             sfx: Default::default(),
             typed: Vec::new(),
@@ -3700,6 +3703,7 @@ impl Desktop {
     }
 
     pub fn button(&mut self, code: u16, pressed: bool, now: u64) {
+        self.super_tap = false;
         if let Some(l) = &self.lock {
             // Ohne Passwort: Klick meldet an
             if pressed && !l.has_pw && !l.leaving {
@@ -4055,8 +4059,22 @@ impl Desktop {
         }
     }
 
+    fn tap_allowed(&self) -> bool {
+        self.lock.is_none() && self.shot.is_none() && self.capture.is_none() && !self.countdown_open() && !self.asking() && !self.news_open() && !self.switcher_open() && !self.overview_open()
+    }
+
     /// Tastendruck. Gibt true zurück, wenn der Desktop die Taste verbraucht hat.
     pub fn key(&mut self, code: u16, pressed: bool, now: u64) -> bool {
+        let tapped = std::mem::replace(&mut self.super_tap, false);
+        if matches!(code, 125 | 126) && !self.settings.bool("input.mac") {
+            if pressed {
+                self.super_tap = !(self.mods.ctrl || self.mods.alt || self.mods.shift);
+            } else if tapped && self.tap_allowed() {
+                self.key_inner(code, false, now);
+                self.toggle_register(now);
+                return true;
+            }
+        }
         if !pressed {
             if let Some(i) = self.short_held.iter().position(|c| *c == code) {
                 self.short_held.remove(i);
@@ -5036,6 +5054,25 @@ mod mac_tests {
             keys(&mut d, &[(125, true), (42, true), (1, true), (1, false), (42, false), (125, false)]);
             assert!(matches!(d.overlay, Overlay::Menu { .. }) && starts(&d) == 0);
         }
+    }
+
+    #[test]
+    fn windows_taste_oeffnet_das_register() {
+        let mut d = Desktop::new(1280, 800, "/gibt/es/nicht");
+        d.settings.set("input.mac", "false");
+        d.add_window("Text", "gedit", 400, 300, true, 0);
+        // Auch die App erfährt, dass Super wieder los ist
+        assert_eq!(keys(&mut d, &[(125, true), (125, false)]), vec![(125, true), (125, false)]);
+        assert!(d.register_open() && !d.mods.logo);
+        keys(&mut d, &[(125, true), (125, false)]);
+        assert!(!d.register_open());
+        d.key(125, true, 0);
+        d.button(0x110, true, 0);
+        d.button(0x110, false, 0);
+        d.key(125, false, 0);
+        assert!(!d.register_open(), "Super + Ziehen verschiebt ein Fenster");
+        keys(&mut d, &[(125, true), (30, true), (30, false), (125, false)]);
+        assert!(!d.register_open(), "Super+A ist ein Kürzel");
     }
 
     #[test]

@@ -129,6 +129,7 @@ Fehler kannst du unter [Issues](https://github.com/yStaticX2/lucentos-core/issue
 
 | Tasten | Wirkung |
 |---|---|
+| Windows-Taste allein | App-Register |
 | Alt+R | Suche |
 | Alt+Tab | Fenster wechseln |
 | Super+Tab | Alle Fenster zeigen |

@@ -6,6 +6,7 @@
 - Ausweichspeicher: `lucent-init` (`zram`) richtet `/dev/zram0` mit LZ4 ein, halb so groß wie der Arbeitsspeicher. Anlass: Am 30.12. beendete der Kernel bei vollem Speicher neunmal
   `steamwebhelper`, Steam baute danach sein Fenster neu auf.
 - Geprüft: Tests von `lucent-shell` und `lucent-init`, Schließen und Beenden kopflos mit einem Testprogramm, Swap-Kopf gegen `mkswap`. Der QEMU-Test verlangt jetzt die Meldung „Ausweichspeicher“.
+- Windows-Taste allein gedrückt und losgelassen öffnet und schließt das App-Register (`super_tap` in `desktop.rs`). Andere Taste oder Maustaste dazwischen: kein Öffnen. Nicht mit „Tastenkürzel wie am Mac“.
 - Offen: alles am echten PC (Discord schließen und zurückholen, `/proc/swaps`, Verhalten bei vollem Speicher).
 
 ---
