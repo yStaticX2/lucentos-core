@@ -22,9 +22,10 @@
 
 - **Glas überall:** durchscheinende Fenster, Dock, Menüleiste und Kontrollzentrum. Stil, Stärke und Farben stellst du selbst ein.
 - **Echte Federn:** Jede Bewegung lässt sich unterbrechen und behält ihren Schwung. Fenster kommen wie bei einer Wunderlampe aus dem Dock.
-- **Eigene Apps:** Dateien, Terminal, Notizen, Kalender, Mail, Bilder, Texteditor, Aufgabenmanager, Laufwerke, Store und Einstellungen.
+- **Eigene Apps:** Browser, Dateien, Terminal, Notizen, Kalender, Mail, Bilder, Texteditor, Aufgabenmanager, Laufwerke, Store und Einstellungen.
 - **Tausende weitere Apps:** aus dem Store (Flathub) oder aus Arch Linux und dem AUR.
 - **Spiele:** Steam, Heroic und Windows-Spiele über Proton, auf Wunsch gleich im Vollbild.
+- **Konsolen-Modus:** Spiele, Apps und Einstellungen im Vollbild, bedienbar mit dem Controller.
 - **Sparsam:** Wenn sich nichts bewegt, wird nichts gezeichnet.
 - **Sichere Updates:** signiert und mit einem Klick. Startet eins nicht richtig, kommt von selbst die alte Version zurück.
 

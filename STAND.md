@@ -1,3 +1,18 @@
+# Beta v0.14.0: Konsolen-Modus und eigener Browser (02.01.2027)
+
+- Konsolen-Modus: `lucent-apps konsole` (`apps/src/konsole.rs`), eigenes Vollbildfenster mit Spiele, Apps, WLAN, Bluetooth, System und Bildschirmtastatur. Controller liest `apps/src/pad.rs`
+  direkt über evdev, nie exklusiv und nur, solange das Fenster die Eingaben hat. Der virtuelle Controller von Steam (28de:11ff) zählt nicht, sonst käme jeder Druck doppelt.
+- Home-Taste: Die Shell öffnet Controller jetzt auch, lässt den Kernel aber alles außer `BTN_MODE` wegfiltern (`only_guide`, EVIOCSMASK). Kurz: Konsole öffnen oder nach vorn holen.
+  In Spielen und Steam erst ab 0,8 s, der kurze Druck gehört dort Steam.
+- Eigene Auswahl steht in `~/.config/lucent/konsole.conf` (`+id` dazu, `-id` weg). Startdateien aus `~/Spiele` laufen im Arch-Container. Windows-Spiele (.exe) gehen so nicht, sie gehören in Steam.
+- Browser: `userspace/browser/browser.c`, GTK 4 und WebKitGTK 6, läuft im Arch-Container (`lucent-box browser`, richtet die Pakete beim ersten Mal ein). Die Oberfläche ist eigen, die Engine nicht.
+- Sparen: Tabs ohne Ansicht haben keinen Web-Prozess. Wiederhergestellte Tabs laden erst beim Anklicken, unbenutzte schlafen nach 10 Minuten (einstellbar). Halb ausgefüllte Formulare gehen dabei verloren.
+- Container: je eine eigene `WebKitNetworkSession` mit eigenen Cookies und Daten. Werbeblocker: kurze feste Liste, kein Ersatz für uBlock. Erweiterungen, Verlauf und Lesezeichen gibt es nicht.
+- Test: `image/browser-test.sh` im Ablauf „Browser testen“.
+- Offen: alles am echten PC, vor allem Controller, Steam Big Picture, Videos und Anmeldungen im Browser.
+
+---
+
 # Beta v0.13.1: Hintergrund-Apps bleiben an, Ausweichspeicher (01.01.2027)
 
 - `Action::Close` schließt nur noch das Fenster. Die Regel aus 0.8.7 (SIGTERM nach 3 s ohne Fenster) traf auch Discord und alle anderen Apps, die absichtlich weiterlaufen.

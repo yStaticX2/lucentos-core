@@ -932,7 +932,7 @@ static char *system_opt(const char *key) { // aus den Einstellungen von VitreOS
 static const char STYLE[] =
     "window{background:@bg;color:@fg;font-family:Inter,sans-serif;font-size:13px}"
     ".side{background:@leiste;padding:8px}"
-    ".side button,.tab{border-radius:10px;border:none;background:none;box-shadow:none;color:@fg;min-height:0;transition:background 120ms}"
+    ".side button,.tab{border-radius:10px;border:none;background:none;box-shadow:none;color:@fg;min-height:0;transition:background 180ms cubic-bezier(.25,1,.5,1),opacity 180ms cubic-bezier(.25,1,.5,1)}"
     ".side button{padding:8px}.side button:hover,.tab:hover{background:alpha(@fg,.08)}"
     ".side button:disabled{opacity:.3}"
     ".side button.adresse{background:alpha(@fg,.07);padding:8px 12px}.side button.adresse:hover{background:alpha(@fg,.12)}"

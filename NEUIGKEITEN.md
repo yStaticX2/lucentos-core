@@ -4,6 +4,9 @@ Der oberste Abschnitt erscheint nach einem Update einmal als Fenster auf dem Des
 Neue Punkte kommen oben in den aktuellen Abschnitt; ein neuer Tag bekommt einen neuen Abschnitt.
 
 ## 02.01.2027
+- Konsolen-Modus: Spiele, Apps, WLAN, Bluetooth und Lautstärke im Vollbild, komplett mit dem Controller bedienbar. Er startet über die Home-Taste des Controllers oder das Startmenü. Steam öffnet dort direkt Big Picture. Im Spiel holt dich ein langer Druck auf die Home-Taste zurück
+- Eigene Spiele im Konsolen-Modus: unter „Apps“ jede App dazunehmen oder Startdateien (.sh, .AppImage, .x86_64) in den Ordner „Spiele“ legen
+- Neue App „Browser“: Tabs in einer Leiste links, rechts, oben oder unten, auch kompakt oder ausgeblendet. Mit Vorschau, angepinnten Tabs, Containern für getrennte Anmeldungen und einem privaten Container. Unbenutzte Tabs schlafen ein und geben ihren Speicher frei. Beim ersten Start richtet er sich einmal ein
 - Die Windows-Taste öffnet und schließt das App-Register. Kürzel wie Super+A und das Ziehen mit gehaltener Taste gehen weiter wie bisher
 
 ## 01.01.2027

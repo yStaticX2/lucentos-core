@@ -1,13 +1,17 @@
 #!/bin/bash
 # Browser im Arch-Container unter dem kopflosen Compositor: Einrichten, Bilder aller Ansichten,
 # Wiederherstellen, Schlafen und Speicherverbrauch. Ergebnis in out/browser.
+# Aufruf: browser-test.sh start|ansichten|schlafen (voneinander unabhängig, in GitHub gleichzeitig)
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/userspace/target/x86_64-unknown-linux-musl/release"
 OUT="$ROOT/out/browser"
+TEIL="${1:?start, ansichten oder schlafen}"
 mkdir -p "$OUT"
 FEHLER=0
 fehler() { echo "FEHLER: $*" >&2; FEHLER=1; }
+# Vor dem Einrichten: Der Container wird einmal aufgebaut und dann geteilt
+sudo install -m 0755 "$ROOT/out/lucent-browser" /bin/lucent-browser
 if [ ! -d /data/arch/usr ]; then
   sudo install -o root -g root -m 4755 "$BIN/lucent-box" /usr/local/bin/lucent-box
   [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
@@ -15,7 +19,6 @@ if [ ! -d /data/arch/usr ]; then
   sudo install -m 0755 "$BIN/lucent-fetch" "$BIN/lsh" /usr/bin/
   lucent-box einrichten > "$OUT/einrichten.log" 2>&1 || { fehler "einrichten"; tail -20 "$OUT/einrichten.log"; exit 1; }
 fi
-sudo install -m 0755 "$ROOT/out/lucent-browser" /bin/lucent-browser
 export XDG_RUNTIME_DIR="$(mktemp -d)" WAYLAND_DISPLAY=wayland-0
 chmod 700 "$XDG_RUNTIME_DIR"
 H="$HOME/browsertest"; rm -rf "$H"; mkdir -p "$H/.config/lucent" "$H/.local/share/lucent-browser"
@@ -38,10 +41,14 @@ speicher() { # PSS aller Teile in MB, ohne doppelt gezählte Bibliotheken
   sudo sh -c 'for p in $(pgrep -f "lucent-browser|WebKit(Web|Network|GPU)Process" ); do grep -h ^Pss: /proc/$p/smaps_rollup 2>/dev/null; done' | awk '{s+=$2} END {printf "%d MB\n", s/1024}'
 }
 
+conf() { printf '[browser]\n%s\n[container]\nc1=Arbeit;#FF9F0A;\n' "$1" > "$H/.config/lucent/browser.conf"; }
+
 echo "== Erster Start: Pakete einrichten"
 script -qec "env XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache lucent-box browser $U/1.html" "$OUT/einrichtung.log" < /dev/null > /dev/null 2>&1 &
 for _ in $(seq 240); do laeuft && break; sleep 1; done
 warte 8
+case "$TEIL" in
+start)
 cmd shot voll; sleep 1
 echo "Eine Seite: $(speicher), Web-Prozesse: $(seiten)" | tee "$OUT/speicher.txt"
 for i in 2 3 4; do start "$U/$i.html"; sleep 3; done
@@ -61,19 +68,22 @@ grep -q '^angepinnt=true' "$H/.local/share/lucent-browser/tabs" || fehler "Anpin
 laeuft || fehler "Browser ist abgestürzt"
 ende
 
+;;
+ansichten)
+ende
 echo "== Wiederherstellen: nur der offene Tab lädt"
-conf() { printf '[browser]\n%s\n[container]\nc1=Arbeit;#FF9F0A;\n' "$1" > "$H/.config/lucent/browser.conf"; }
-printf '[0000]\nuri=%s/5.html\ntitel=Arbeit\ncontainer=c1\nangepinnt=false\noffen=false\n' "$U" > "$H/mehr"
-sed 's/^\[0000\]/[0009]/' "$H/mehr" >> "$H/.local/share/lucent-browser/tabs"
+for i in 1 2 3 4; do printf '[%04d]\nuri=%s/%s.html\ntitel=Seite %s\ncontainer=%s\nangepinnt=%s\noffen=%s\n' $i "$U" $i $i "$([ $i = 4 ] && echo c1 || echo standard)" "$([ $i = 1 ] && echo true || echo false)" "$([ $i = 2 ] && echo true || echo false)"; done > "$H/vorlage"
 for a in "position=rechts" "ansicht=kompakt" "position=oben" "position=unten;ansicht=kompakt" "ansicht=versteckt" "farben=light;dichte=hoch;akzent=#FF375F"; do
   conf "$(echo "$a" | tr ';' '\n')"
-  start; warte 5
+  cp "$H/vorlage" "$H/.local/share/lucent-browser/tabs"; start; warte 5
   n=$(seiten); [ "$n" = 1 ] || fehler "$a: $n Web-Prozesse statt 1"
   cmd shot "ansicht-$(echo "$a" | tr -c 'a-zA-Z0-9\n' '-')"; sleep 1
   ende
 done
-echo "Fünf Tabs wiederhergestellt: siehe Web-Prozesse oben (1)"
 
+;;
+schlafen)
+ende
 echo "== Schlafen"
 conf "schlaf=1"
 start "$U/1.html" ; warte 4
@@ -85,6 +95,8 @@ echo "Web-Prozesse vor dem Schlafen: $a, danach: $b; Speicher danach: $(speicher
 cmd down 29; cmd key 2; cmd up 29; sleep 4; cmd shot aufgewacht; sleep 1
 laeuft || fehler "Browser ist beim Aufwecken abgestürzt"
 ende
+;;
+esac
 kill -0 $SPID 2>/dev/null || fehler "Compositor ist abgestürzt"
 grep -iE 'critical|assert' "$OUT/browser.log" "$OUT/einrichtung.log" | sort | uniq -c | head -20
 exit $FEHLER
