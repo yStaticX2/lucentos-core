@@ -69,7 +69,8 @@ grep -q '^angepinnt=true' "$H/.local/share/lucent-browser/tabs" || fehler "Anpin
 # Zeiger auf einen anderen Tab: Vorschau. Dann Container-Menü, Rechtsklick und Einstellungen
 cmd move 150 265; sleep 3; cmd shot vorschau; sleep 1
 cmd click 144 740; sleep 2; cmd shot container; sleep 1; cmd key 1; sleep 1
-cmd click 274 740; sleep 2; cmd shot einstellungen; sleep 1
+cmd click 700 300; sleep 1; cmd down 29; cmd key 51; cmd up 29; sleep 2; cmd shot einstellungen; sleep 1
+cmd click 640 760; sleep 1
 laeuft || fehler "Browser ist abgestürzt"
 ende
 echo "== Zum Vergleich: Firefox mit derselben Seite"
@@ -78,14 +79,6 @@ lucent-box run firefox --no-remote --new-instance "$U/1.html" >> "$OUT/firefox.l
 sleep 20
 echo "Firefox, eine Seite: $(speicher '^/usr/lib/firefox/')" | tee -a "$OUT/speicher.txt"
 pkill -x firefox; sleep 2
-echo "== Zeichenarten im Vergleich"
-for v in A=1 GSK_RENDERER=gl GSK_RENDERER=cairo "GSK_RENDERER=gl WEBKIT_SKIA_ENABLE_CPU_RENDERING=1"; do
-  rm -f "$H/.local/share/lucent-browser/tabs"
-  lucent-box run env $v lucent-browser "$U/1.html" >> "$OUT/browser.log" 2>&1 &
-  warte 8
-  echo "$v: $(speicher "$WIR")" | tee -a "$OUT/speicher.txt"
-  ende
-done
 ;;
 ansichten)
 ende

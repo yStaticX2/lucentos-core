@@ -8,6 +8,7 @@
 - Browser: `userspace/browser/browser.c`, GTK 4 und WebKitGTK 6, läuft im Arch-Container (`lucent-box browser`, richtet die Pakete beim ersten Mal ein). Die Oberfläche ist eigen, die Engine nicht.
 - Sparen: Tabs ohne Ansicht haben keinen Web-Prozess. Wiederhergestellte Tabs laden erst beim Anklicken, unbenutzte schlafen nach 10 Minuten (einstellbar). Halb ausgefüllte Formulare gehen dabei verloren.
 - Container: je eine eigene `WebKitNetworkSession` mit eigenen Cookies und Daten. Werbeblocker: kurze feste Liste, kein Ersatz für uBlock. Erweiterungen, Verlauf und Lesezeichen gibt es nicht.
+- Speicher (GitHub, ohne Grafikkarte, eine einfache Seite, PSS): Browser 385 bis 436 MB, Firefox 626 MB. Jede weitere Seite rund 120 MB, schlafend 0. Mit `GSK_RENDERER=cairo` rund 50 MB weniger, aber mehr CPU bei Videos.
 - Test: `image/browser-test.sh` im Ablauf „Browser testen“.
 - Offen: alles am echten PC, vor allem Controller, Steam Big Picture, Videos und Anmeldungen im Browser.
 
