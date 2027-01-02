@@ -1,0 +1,15 @@
+pfetch-rs	3.1.1-1	0	A rewrite of the pfetch system information tool in Rust
+pfetch	aur/1.11.0-1	0	A pretty system information tool written in POSIX sh.
+pfetch-git	aur/r340.e18a095-1	0	A pretty system information tool written in POSIX sh.
+ipfetch-git	aur/r62.a9cf53c-1	0	Neofetch like tool that can lookup IPs
+dripfetch	aur/0.5.0-1	0	A customizable terminal system information display with animated rain
+ppfetch-git	aur/1.09.8fd1ae9-2	0	Info script written in BASH, alternative for ufetch and neofetch.
+redfetch-git	aur/r0.g000649b-1	0	A fast fetch written in C, with the ppfetch Ascii Art.
+scrapfetch-git	aur/r9.9650db3-3	0	A tool for fetching system information. Written in C for Linux.
+cppfetch	aur/0.1.4-0	0	A system fetch tool made in cpp
+imapfetch	aur/0.2.4-1	0	Download all e-mails from an IMAP4 mailserver and store them locally in maildir format.
+imapfetch-git	aur/v1.0.0.r0.geca6b92-1	0	Download all e-mails from an IMAP4 mailserver and store them locally in maildir format.
+mippfetch	aur/0.1.0-1	0	A minimal Rust-based system fetch tool like neofetch
+ppfetch-rs-git	aur/2.0.0.r0.gbb6974c-1	0	ppfetch, but written in Rust.
+scrapfetch-pkg	aur/1.0-1	0	A tool for fetching system information. Written in C for Linux.
+scrapfetch-rs	aur/0.1.5-1	0	Small system info splash

@@ -1,0 +1,176 @@
+[1;34m==>[0m [1mBericht wird erstellt – dauert höchstens ein paar Minuten[0m
+
+== System (5 ms)
+7.0.0-1018-aws
+ 02:57:37 up 28 min,  1 user,  load average: 0,24, 0,29, 0,42
+              gesamt       benutzt     frei      gemns.  Puffer/Cache verfügbar
+Speicher:      15701        1239        3333          59       11524       14461
+Swap:           3071           0        3071
+/dev/mapper/cow-root  145G     68G   78G   47% /home
+
+== Prozessor (830 ms)
+model name	: Intel(R) Xeon(R) 6975P-C
+bash: Zeile 1: cd: /sys/devices/system/cpu/cpu0/cpufreq: Datei oder Verzeichnis nicht gefunden
+Rechentest: 825 ms
+cat: scaling_cur_freq: Datei oder Verzeichnis nicht gefunden
+
+== Last (9 ms)
+0.24 0.29 0.42 1/355 59405
+/proc/pressure/cpu:some avg10=0.00 avg60=0.04 avg300=0.20 total=43034151
+/proc/pressure/cpu:full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+/proc/pressure/io:some avg10=0.00 avg60=0.19 avg300=0.65 total=56183960
+/proc/pressure/io:full avg10=0.00 avg60=0.18 avg300=0.63 total=53736038
+/proc/pressure/memory:some avg10=0.00 avg60=0.00 avg300=0.00 total=189724
+/proc/pressure/memory:full avg10=0.00 avg60=0.00 avg300=0.00 total=189222
+%CPU ELAPSED STAT COMMAND
+ 4.1     197 Sl   lucent-shell
+ 0.7    1700 Sl   provjobd2858446
+ 0.4    1635 Sl   Runner.Worker
+ 0.2      14 Sl   xdg-desktop-por
+ 0.2     425 I    kworker/u16:1-ext4-rsv-conversion
+ 0.2     256 Ss   gpg-agent
+ 0.1    1722 Ss   systemd
+
+== Datenträger (7 ms)
+/dev/mapper/cow-root auf /sys/class/block/cow-root
+grep: /sys/class/block/cow-root/queue/rotational: Datei oder Verzeichnis nicht gefunden
+grep: /sys/class/block/cow-root/queue/scheduler: Datei oder Verzeichnis nicht gefunden
+grep: /sys/class/block/cow-root/device/model: Datei oder Verzeichnis nicht gefunden
+grep: /sys/class/block/cow-root/device/transport: Datei oder Verzeichnis nicht gefunden
+
+== Grafik (4 ms)
+insgesamt 0
+drwxr-xr-x 2 root root     60  2. Jan 02:29 by-path
+crw-rw---- 1 root   44 226, 0  2. Jan 02:29 card0
+cat: /sys/class/drm/card0/device/vendor: Datei oder Verzeichnis nicht gefunden
+cat: /sys/class/drm/card0/device/device: Datei oder Verzeichnis nicht gefunden
+
+== Startzeit (4 ms)
+dmesg: Lesen des Kernelpuffers ist fehlgeschlagen: Die Operation ist nicht erlaubt
+2027-01-02 02:28:56
+
+== Ruhemodus (5 ms)
+cat: /sys/power/mem_sleep: Datei oder Verzeichnis nicht gefunden
+dmesg: Lesen des Kernelpuffers ist fehlgeschlagen: Die Operation ist nicht erlaubt
+/sys/power/suspend_stats/success:0
+/sys/power/suspend_stats/fail:0
+
+== Kernelmeldungen (3 ms)
+dmesg: Lesen des Kernelpuffers ist fehlgeschlagen: Die Operation ist nicht erlaubt
+
+== Anzeige (3 ms)
+DISPLAY= WAYLAND=wayland-0
+ls: Zugriff auf '/usr/bin/Xwayland' nicht möglich: Datei oder Verzeichnis nicht gefunden
+/tmp/.X11-unix:
+insgesamt 0
+srwxrwxrwx 1 runner runner 0  2. Jan 02:35 X0
+
+== Eingabe (3 ms)
+N: Name="Power Button"
+U: Uniq=
+H: Handlers=kbd event0 
+N: Name="Sleep Button"
+U: Uniq=
+H: Handlers=kbd event1 
+N: Name="AT Translated Set 2 keyboard"
+U: Uniq=
+H: Handlers=sysrq kbd event2 leds 
+N: Name="ImPS/2 Generic Wheel Mouse"
+U: Uniq=
+H: Handlers=mouse0 event3 
+ls: Zugriff auf '/dev/hidraw*' nicht möglich: Datei oder Verzeichnis nicht gefunden
+ls: Zugriff auf '/dev/ntsync' nicht möglich: Datei oder Verzeichnis nicht gefunden
+crw------- 1 root root 10, 239  2. Jan 02:29 /dev/uhid
+
+== Eingabe-beim-Start (4 ms)
+dmesg: Lesen des Kernelpuffers ist fehlgeschlagen: Die Operation ist nicht erlaubt
+
+== Einhängungen (2 ms)
+fusectl /sys/fs/fuse/connections fusectl rw,nosuid,nodev,noexec,relatime 0 0
+portal /tmp/tmp.tTTEvgzA6M/doc fuse.portal rw,nosuid,nodev,relatime,user_id=1001,group_id=1001 0 0
+
+== Prozesse (7 ms)
+     47    1722 S    -                    oom_reaper
+    980    1709 Ss   -                    dbus-daemon
+   1420    1706 Ssl  -                    dockerd
+  45777     274 S    do_wait              bash
+  45778     274 S    do_wait              bash
+  51402     229 Ss   ep_poll              dbus-daemon
+  57844     210 Ss   ep_poll              dbus-daemon
+  57927     203 Ssl  ep_poll              pipewire
+  57929     203 Ssl  ep_poll              pipewire-pulse
+  58151     196 Ss   ep_poll              dbus-daemon
+  58152     196 Ssl  ep_poll              pipewire
+  58154     196 Ssl  ep_poll              pipewire-pulse
+  59169      14 Ss   -                    fusermount3
+  59182      14 S    ep_poll              dbus-daemon
+  59379       0 S    do_wait              bash
+  59489       0 S    do_wait              bash
+
+== Sitzungsbus (3 ms)
+method return time=1798858658.571850 sender=org.freedesktop.DBus -> destination=:1.20 serial=3 reply_serial=2
+   array [
+      string "org.freedesktop.DBus"
+      string "org.freedesktop.impl.portal.desktop.gtk"
+      string ":1.7"
+      string "org.freedesktop.portal.Desktop"
+      string ":1.9"
+      string "org.a11y.Bus"
+      string ":1.20"
+      string ":1.10"
+      string "org.freedesktop.impl.portal.PermissionStore"
+      string ":1.11"
+      string ":1.12"
+      string ":1.13"
+      string ":1.0"
+      string ":1.14"
+      string ":1.1"
+      string "org.pulseaudio.Server"
+      string ":1.15"
+      string ":1.3"
+      string ":1.4"
+      string "org.freedesktop.portal.Documents"
+   ]
+
+== Bluetooth-Bus (4 ms)
+ls: Zugriff auf '/run/lucent-bt' nicht möglich: Datei oder Verzeichnis nicht gefunden
+/run/dbus:
+insgesamt 0
+drwxr-xr-x 2  101 root 40  2. Jan 02:29 containers
+srw-rw-rw- 1 root root  0  2. Jan 02:29 system_bus_socket
+Failed to open connection to "system" message bus: Failed to connect to socket /run/lucent-bt/bus: No such file or directory
+
+== Portal (3 ms)
+method return time=1798858658.582030 sender=:1.9 -> destination=:1.21 serial=134 reply_serial=2
+
+== Flatpak-Liste (2 ms)
+bash: Zeile 1: flatpak: Kommando nicht gefunden
+
+== Netz (871 ms)
+state=connecting
+grep: /run/lucent/wifi: Datei oder Verzeichnis nicht gefunden
+lucent-box: lucent-net: No such file or directory (os error 2)
+tail: '/run/log/net.log' kann nicht zum Lesen geöffnet werden: Datei oder Verzeichnis nicht gefunden
+ping: socktype: SOCK_RAW
+ping: socket: Die Operation ist nicht erlaubt
+ping: fehlende cap_net_raw+p Fähigkeit oder setuid?
+36683254 Byte/s, Name 0.098883 s, Antwort 0.109741 s
+6985309 Byte/s, Name 0.019852 s, Antwort 0.674472 s
+
+== Flatpak leer starten (3 ms)
+
+== Flatpak ohne Protokoll (2 ms)
+bash: Zeile 1: flatpak: Kommando nicht gefunden
+
+== Vulkan (3 ms)
+bash: Zeile 1: flatpak: Kommando nicht gefunden
+
+== App-Protokolle (2 ms)
+-- /home/runner/.cache/lucent/apps/test.log
+Startzeile
+
+== Letzter Spielstart (Heroic) (3 ms)
+ls: Zugriff auf '/home/runner/.var/app/com.heroicgameslauncher.hgl/.local/state/Heroic/logs/games/*/launch.log' nicht möglich: Datei oder Verzeichnis nicht gefunden
+
+== Ende
+[1;34m==>[0m [1mGespeichert als Bericht.txt im eigenen Ordner (Dateien)[0m

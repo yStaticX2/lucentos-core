@@ -1,0 +1,4 @@
+warn: wayland.c:1500: no primary selection available
+warn: wayland.c:1503: no XDG activation support; bell.urgent will fall back to coloring the window margins red
+warn: wayland.c:1523: text input interface not implemented by compositor; IME will be disabled
+warn: terminal.c:1802: slave exited with signal 1 (Hangup)
