@@ -323,6 +323,18 @@ static void set_icon(Tab *t, GdkTexture *x) {
     else gtk_image_set_from_icon_name(GTK_IMAGE(t->icon), "web-browser-symbolic");
 }
 
+// Angepinnte nebeneinander: oben und unten in einer Reihe, seitlich zu viert, kompakt untereinander
+static void fit_pins(void) {
+    int n = 0;
+    for (guint i = 0; i < tabs->len; i++) n += ((Tab *)tabs->pdata[i])->pinned;
+    gboolean flat = is("position", "oben") || is("position", "unten");
+    int per = flat ? MAX(n, 1) : is("ansicht", "kompakt") ? 1 : 4;
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(pins), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(pins), per);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(pins), per);
+    gtk_widget_set_visible(pins, n > 0);
+}
+
 static void place_row(Tab *t) { // an die Stelle, die `tabs` vorgibt
     g_object_ref(t->row);
     GtkWidget *par = gtk_widget_get_parent(t->row);
@@ -341,8 +353,7 @@ static void place_row(Tab *t) { // an die Stelle, die `tabs` vorgibt
         gtk_widget_set_focusable(gtk_widget_get_parent(t->row), FALSE);
     } else gtk_box_insert_child_after(GTK_BOX(list), t->row, before);
     g_object_unref(t->row);
-    GtkWidget *first = gtk_widget_get_first_child(pins);
-    gtk_widget_set_visible(pins, first != NULL);
+    fit_pins();
 }
 
 // ------------------------------------------------------------------ Vorschau beim Überfahren
@@ -616,7 +627,7 @@ static void close_tab(Tab *t) {
     drop_view(t);
     if (t->pinned) gtk_flow_box_remove(GTK_FLOW_BOX(pins), gtk_widget_get_parent(t->row));
     else gtk_box_remove(GTK_BOX(list), t->row);
-    gtk_widget_set_visible(pins, gtk_widget_get_first_child(pins) != NULL);
+    fit_pins();
     free_tab(t);
     save_soon();
 }
@@ -988,8 +999,10 @@ static void layout(void) {
     gtk_orientable_set_orientation(GTK_ORIENTABLE(nav), small && !flat ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
     gtk_orientable_set_orientation(GTK_ORIENTABLE(foot), small && !flat ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), flat ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER, flat ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
-    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(pins), flat ? 30 : small ? 1 : 4);
-    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(pins), flat ? 30 : small ? 1 : 4);
+    fit_pins();
+    // Liegt die Leiste quer, gehört der Platz den Tabs
+    gtk_widget_set_hexpand(nav, !flat);
+    gtk_widget_set_hexpand(foot, !flat);
     gtk_widget_set_size_request(side, flat ? -1 : small ? 56 : num("breite"), -1);
     gtk_widget_set_visible(addr_label, !small);
     gtk_widget_set_size_request(addr, flat && !small ? 220 : -1, -1);

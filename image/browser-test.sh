@@ -39,7 +39,7 @@ warte() { for _ in $(seq 60); do laeuft && { sleep "${1:-5}"; laeuft && return; 
 ende() { pkill -TERM -x lucent-browser; sleep 2; }
 seiten() { pgrep -xc WebKitWebProces ; }
 speicher() { # PSS in MB (ohne doppelt gezählte Bibliotheken) aller Prozesse, auf deren Befehlszeile $1 passt
-  for p in $(pgrep -f "$1"); do sudo awk -v n="$(cat /proc/$p/comm)" '/^Pss:/ {printf "%s %d\n", n, $2/1024}' /proc/$p/smaps_rollup 2>/dev/null; done |
+  for p in $(pgrep -f "$1"); do sudo awk -v n="$(tr " " _ < /proc/$p/comm)" '/^Pss:/ {printf "%s %d\n", n, $2/1024}' /proc/$p/smaps_rollup 2>/dev/null; done |
     awk '$2 > 1 {s+=$2; t=t" "$1"="$2} END {printf "%d MB (%s )\n", s, t}'
 }
 WIR='^(lucent-browser|/usr/local/bin/lucent-browser|/usr/lib/webkitgtk-6.0/|/usr/bin/bwrap|/usr/bin/xdg-dbus-proxy|bwrap|xdg-dbus-proxy)'
@@ -68,8 +68,8 @@ sleep 1; cmd shot adressfeld; sleep 1; cmd key 1; sleep 2
 grep -q '^angepinnt=true' "$H/.local/share/lucent-browser/tabs" || fehler "Anpinnen nicht gesichert"
 # Zeiger auf einen anderen Tab: Vorschau. Dann Container-Menü, Rechtsklick und Einstellungen
 cmd move 150 265; sleep 3; cmd shot vorschau; sleep 1
-cmd move 144 740; cmd click; sleep 2; cmd shot container; sleep 1; cmd key 1; sleep 1
-cmd move 274 740; cmd click; sleep 2; cmd shot einstellungen; sleep 1
+cmd click 144 740; sleep 2; cmd shot container; sleep 1; cmd key 1; sleep 1
+cmd click 274 740; sleep 2; cmd shot einstellungen; sleep 1
 laeuft || fehler "Browser ist abgestürzt"
 ende
 echo "== Zum Vergleich: Firefox mit derselben Seite"
@@ -77,7 +77,15 @@ lucent-box pacman -S --noconfirm --needed firefox > "$OUT/firefox.log" 2>&1
 lucent-box run firefox --no-remote --new-instance "$U/1.html" >> "$OUT/firefox.log" 2>&1 &
 sleep 20
 echo "Firefox, eine Seite: $(speicher '^/usr/lib/firefox/')" | tee -a "$OUT/speicher.txt"
-pkill -x firefox
+pkill -x firefox; sleep 2
+echo "== Zeichenarten im Vergleich"
+for v in A=1 GSK_RENDERER=gl GSK_RENDERER=cairo "GSK_RENDERER=gl WEBKIT_SKIA_ENABLE_CPU_RENDERING=1"; do
+  rm -f "$H/.local/share/lucent-browser/tabs"
+  lucent-box run env $v lucent-browser "$U/1.html" >> "$OUT/browser.log" 2>&1 &
+  warte 8
+  echo "$v: $(speicher "$WIR")" | tee -a "$OUT/speicher.txt"
+  ende
+done
 ;;
 ansichten)
 ende
